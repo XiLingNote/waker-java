@@ -62,13 +62,13 @@ public final class KnowledgeToolFactory {
         List<String> corpora = scope == null ? null : scope.allowedCorpusIds();
         Set<String> layers = scope == null ? null : scope.layerFilter();
         WakerKnowledgeTools tools = createBoundTools(userId, agentName, projectId, corpora, layers, sourceArtifactSink);
-        if (scope != null && scope.isDisabled()) {
-            toolkit.registration()
-                    .tool(tools)
-                    .disableTools(List.of("knowledge_search"))
-                    .apply();
-        } else {
-            toolkit.registerTool(tools);
+        Toolkit staging = new Toolkit();
+        staging.registerTool(tools);
+        for (String toolName : staging.getToolNames()) {
+            if (scope != null && scope.isDisabled() && "knowledge_search".equals(toolName)) {
+                continue;
+            }
+            toolkit.registerAgentTool(staging.getTool(toolName));
         }
     }
 }

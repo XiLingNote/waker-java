@@ -1,6 +1,8 @@
 package com.waker.runtime.agent;
 
 import com.waker.common.error.WakerException;
+import com.waker.knowledge.tool.KnowledgeToolFactory;
+import com.waker.knowledge.tool.WakerKnowledgeTools;
 import com.waker.runtime.config.WakerRuntimeProperties;
 import com.waker.runtime.employee.DigitalEmployeeProfile;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
@@ -10,6 +12,8 @@ import com.waker.runtime.mcp.McpServerConfig;
 import com.waker.runtime.skills.SkillCatalog;
 import com.waker.runtime.skills.SkillMetadata;
 import com.waker.runtime.studio.AgentScopeStudioLifecycle;
+import com.waker.sandbox.adapter.SandboxToolCapabilities;
+import com.waker.sandbox.adapter.WakerSandboxToolkitFactory;
 import io.agentscope.core.hook.Hook;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.state.AgentStateStore;
@@ -47,6 +51,8 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
     private final AgentScopeStudioLifecycle studioLifecycle;
     private final McpClientManager mcpClientManager;
     private final SkillCatalog skillCatalog;
+    private final WakerSandboxToolkitFactory sandboxToolkitFactory;
+    private final KnowledgeToolFactory knowledgeToolFactory;
 
     private final ConcurrentHashMap<String, ManagedAgent> managedAgents = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ReentrantLock> employeeLocks = new ConcurrentHashMap<>();
@@ -57,7 +63,7 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             WakerRuntimeProperties properties,
             AgentStateStore stateStore,
             AgentScopeStudioLifecycle studioLifecycle) {
-        this(employeeRegistry, modelFactory, properties, stateStore, studioLifecycle, null, null);
+        this(employeeRegistry, modelFactory, properties, stateStore, studioLifecycle, null, null, null, null);
     }
 
     public DigitalEmployeeAgentFactory(
@@ -68,6 +74,28 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             AgentScopeStudioLifecycle studioLifecycle,
             McpClientManager mcpClientManager,
             SkillCatalog skillCatalog) {
+        this(
+                employeeRegistry,
+                modelFactory,
+                properties,
+                stateStore,
+                studioLifecycle,
+                mcpClientManager,
+                skillCatalog,
+                null,
+                null);
+    }
+
+    public DigitalEmployeeAgentFactory(
+            DigitalEmployeeRegistry employeeRegistry,
+            WakerLlmModelFactory modelFactory,
+            WakerRuntimeProperties properties,
+            AgentStateStore stateStore,
+            AgentScopeStudioLifecycle studioLifecycle,
+            McpClientManager mcpClientManager,
+            SkillCatalog skillCatalog,
+            WakerSandboxToolkitFactory sandboxToolkitFactory,
+            KnowledgeToolFactory knowledgeToolFactory) {
         this.employeeRegistry = Objects.requireNonNull(employeeRegistry, "employeeRegistry must not be null");
         this.modelFactory = Objects.requireNonNull(modelFactory, "modelFactory must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
@@ -75,6 +103,8 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
         this.studioLifecycle = Objects.requireNonNull(studioLifecycle, "studioLifecycle must not be null");
         this.mcpClientManager = mcpClientManager;
         this.skillCatalog = skillCatalog;
+        this.sandboxToolkitFactory = sandboxToolkitFactory;
+        this.knowledgeToolFactory = knowledgeToolFactory;
     }
 
     /**
@@ -182,6 +212,48 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
                 }
             }
 
+            SandboxToolCapabilities sandboxCaps = SandboxToolCapabilities.fromAllowedTools(profile.allowedTools());
+            boolean useWakerSandboxFs = sandboxToolkitFactory != null && sandboxCaps.filesystem();
+            boolean useWakerSandboxShell = sandboxToolkitFactory != null && sandboxCaps.shell();
+            boolean useWakerSandboxWeb = sandboxToolkitFactory != null && sandboxCaps.web();
+            if (useWakerSandboxFs || useWakerSandboxShell || useWakerSandboxWeb) {
+                if (customToolkit == null) {
+                    customToolkit = new Toolkit();
+                }
+                sandboxToolkitFactory.registerTools(customToolkit, profile.employeeId(), sandboxCaps);
+            }
+
+            boolean allowKnowledge = normalizedTools.contains("knowledge");
+            boolean allowMemory = normalizedTools.contains("memory");
+            boolean useWakerMemory = knowledgeToolFactory != null && allowMemory;
+            if (knowledgeToolFactory != null && (allowKnowledge || allowMemory)) {
+                if (customToolkit == null) {
+                    customToolkit = new Toolkit();
+                }
+                WakerKnowledgeTools knowledgeTools =
+                        knowledgeToolFactory.createBoundTools(null, profile.employeeId(), null, null, null, null);
+                Set<String> disabledKnowledgeTools = new java.util.HashSet<>();
+                if (!allowKnowledge) {
+                    disabledKnowledgeTools.add("knowledge_search");
+                }
+                if (!allowMemory) {
+                    disabledKnowledgeTools.add("memory_search");
+                    disabledKnowledgeTools.add("memory_save");
+                    disabledKnowledgeTools.add("memory_promote");
+                }
+                if (disabledKnowledgeTools.isEmpty()) {
+                    customToolkit.registerTool(knowledgeTools);
+                } else {
+                    Toolkit staging = new Toolkit();
+                    staging.registerTool(knowledgeTools);
+                    for (String toolName : staging.getToolNames()) {
+                        if (!disabledKnowledgeTools.contains(toolName)) {
+                            customToolkit.registerAgentTool(staging.getTool(toolName));
+                        }
+                    }
+                }
+            }
+
             HarnessAgent.Builder builder = HarnessAgent.builder()
                     .agentId(profile.employeeId())
                     .name(profile.name())
@@ -201,16 +273,16 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
                 builder.toolkit(customToolkit);
             }
 
-            if (!normalizedTools.contains("shell")) {
+            if (useWakerSandboxShell || (!normalizedTools.contains("shell") && !normalizedTools.contains("bash"))) {
                 builder.disableShellTool();
             }
-            if (!normalizedTools.contains("filesystem")) {
+            if (useWakerSandboxFs || !normalizedTools.contains("filesystem")) {
                 builder.disableFilesystemTools();
             }
-            if (!normalizedTools.contains("web")) {
+            if (useWakerSandboxWeb || !normalizedTools.contains("web")) {
                 builder.disableWebTools();
             }
-            if (!normalizedTools.contains("memory")) {
+            if (useWakerMemory || !allowMemory) {
                 builder.disableMemoryTools();
                 builder.disableMemoryHooks();
             }

@@ -2,6 +2,8 @@ package com.waker.runtime.config;
 
 import com.waker.runtime.mcp.McpServerConfig;
 import com.waker.runtime.skills.SkillInstaller;
+import com.waker.sandbox.SandboxProperties;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -24,7 +26,8 @@ public record WakerRuntimeProperties(
         StudioProperties studio,
         StateStoreProperties stateStore,
         McpProperties mcp,
-        SkillsProperties skills) {
+        SkillsProperties skills,
+        SandboxConfigProperties sandbox) {
 
     @ConstructorBinding
     public WakerRuntimeProperties {
@@ -52,6 +55,9 @@ public record WakerRuntimeProperties(
         if (skills == null) {
             skills = SkillsProperties.defaults();
         }
+        if (sandbox == null) {
+            sandbox = SandboxConfigProperties.defaults();
+        }
     }
 
     public WakerRuntimeProperties(String workspaceRoot, String defaultModel, int maxConcurrentLlmCalls) {
@@ -63,7 +69,8 @@ public record WakerRuntimeProperties(
                 StudioProperties.defaults(),
                 StateStoreProperties.defaults(),
                 McpProperties.defaults(),
-                SkillsProperties.defaults());
+                SkillsProperties.defaults(),
+                SandboxConfigProperties.defaults());
     }
 
     public WakerRuntimeProperties(
@@ -80,7 +87,8 @@ public record WakerRuntimeProperties(
                 studio,
                 StateStoreProperties.defaults(),
                 McpProperties.defaults(),
-                SkillsProperties.defaults());
+                SkillsProperties.defaults(),
+                SandboxConfigProperties.defaults());
     }
 
     public WakerRuntimeProperties(
@@ -98,7 +106,29 @@ public record WakerRuntimeProperties(
                 studio,
                 stateStore,
                 McpProperties.defaults(),
-                SkillsProperties.defaults());
+                SkillsProperties.defaults(),
+                SandboxConfigProperties.defaults());
+    }
+
+    public WakerRuntimeProperties(
+            String workspaceRoot,
+            String defaultModel,
+            int maxConcurrentLlmCalls,
+            LlmProperties llm,
+            StudioProperties studio,
+            StateStoreProperties stateStore,
+            McpProperties mcp,
+            SkillsProperties skills) {
+        this(
+                workspaceRoot,
+                defaultModel,
+                maxConcurrentLlmCalls,
+                llm,
+                studio,
+                stateStore,
+                mcp,
+                skills,
+                SandboxConfigProperties.defaults());
     }
 
     public static WakerRuntimeProperties defaults() {
@@ -110,7 +140,8 @@ public record WakerRuntimeProperties(
                 StudioProperties.defaults(),
                 StateStoreProperties.defaults(),
                 McpProperties.defaults(),
-                SkillsProperties.defaults());
+                SkillsProperties.defaults(),
+                SandboxConfigProperties.defaults());
     }
 
     /**
@@ -436,6 +467,133 @@ public record WakerRuntimeProperties(
                     SkillInstaller.DEFAULT_MAX_ENTRIES,
                     SkillInstaller.DEFAULT_MAX_ENTRY_BYTES,
                     SkillInstaller.DEFAULT_MAX_TOTAL_UNCOMPRESSED_BYTES);
+        }
+    }
+
+    /**
+     * Workspace sandbox execution and built-in tools configuration ({@code local} | {@code docker}).
+     */
+    public record SandboxConfigProperties(
+            Boolean enabled,
+            String mode,
+            String image,
+            String platform,
+            long memoryLimitBytes,
+            long cpuQuota,
+            long pidsLimit,
+            String networkMode,
+            int defaultTimeoutSeconds,
+            int maxTimeoutSeconds,
+            int maxOutputBytes,
+            int maxFileBytes,
+            long idleTtlSeconds,
+            String workspaceRoot,
+            String notesHostDir,
+            String notesContainerPath,
+            Boolean notesReadOnly,
+            String dockerHost) {
+
+        @ConstructorBinding
+        public SandboxConfigProperties {
+            if (enabled == null) {
+                enabled = Boolean.TRUE;
+            }
+            mode = (mode == null || mode.isBlank()) ? "local" : mode.trim();
+            image = (image == null || image.isBlank()) ? SandboxProperties.DEFAULT_IMAGE : image.trim();
+            platform = (platform == null || platform.isBlank()) ? SandboxProperties.DEFAULT_PLATFORM : platform.trim();
+            if (memoryLimitBytes <= 0L) {
+                memoryLimitBytes = SandboxProperties.DEFAULT_MEMORY_LIMIT_BYTES;
+            }
+            if (cpuQuota <= 0L) {
+                cpuQuota = SandboxProperties.DEFAULT_CPU_QUOTA;
+            }
+            if (pidsLimit <= 0L) {
+                pidsLimit = SandboxProperties.DEFAULT_PIDS_LIMIT;
+            }
+            networkMode = (networkMode == null || networkMode.isBlank())
+                    ? SandboxProperties.DEFAULT_NETWORK_MODE
+                    : networkMode.trim();
+            if (defaultTimeoutSeconds <= 0) {
+                defaultTimeoutSeconds = SandboxProperties.DEFAULT_TIMEOUT_SECONDS;
+            }
+            if (maxTimeoutSeconds <= 0) {
+                maxTimeoutSeconds = SandboxProperties.MAX_TIMEOUT_SECONDS;
+            }
+            if (maxOutputBytes <= 0) {
+                maxOutputBytes = SandboxProperties.DEFAULT_MAX_OUTPUT_BYTES;
+            }
+            if (maxFileBytes <= 0) {
+                maxFileBytes = SandboxProperties.DEFAULT_MAX_FILE_BYTES;
+            }
+            if (idleTtlSeconds <= 0L) {
+                idleTtlSeconds = SandboxProperties.DEFAULT_IDLE_TTL_SECONDS;
+            }
+            workspaceRoot = (workspaceRoot == null || workspaceRoot.isBlank()) ? null : workspaceRoot.trim();
+            notesHostDir = (notesHostDir == null || notesHostDir.isBlank()) ? null : notesHostDir.trim();
+            notesContainerPath = (notesContainerPath == null || notesContainerPath.isBlank())
+                    ? SandboxProperties.DEFAULT_NOTES_CONTAINER_PATH
+                    : notesContainerPath.trim();
+            if (notesReadOnly == null) {
+                notesReadOnly = Boolean.TRUE;
+            }
+            dockerHost = (dockerHost == null || dockerHost.isBlank())
+                    ? SandboxProperties.DEFAULT_DOCKER_HOST
+                    : dockerHost.trim();
+        }
+
+        public boolean isEnabled() {
+            return Boolean.TRUE.equals(enabled);
+        }
+
+        public SandboxProperties toSandboxProperties(String runtimeWorkspaceRoot) {
+            String effectiveRoot = workspaceRoot != null
+                    ? workspaceRoot
+                    : Path.of(runtimeWorkspaceRoot)
+                            .toAbsolutePath()
+                            .normalize()
+                            .resolve("employees")
+                            .toString();
+            return SandboxProperties.builder()
+                    .mode(mode)
+                    .image(image)
+                    .platform(platform)
+                    .memoryLimitBytes(memoryLimitBytes)
+                    .cpuQuota(cpuQuota)
+                    .pidsLimit(pidsLimit)
+                    .networkMode(networkMode)
+                    .defaultTimeoutSeconds(defaultTimeoutSeconds)
+                    .maxTimeoutSeconds(maxTimeoutSeconds)
+                    .maxOutputBytes(maxOutputBytes)
+                    .maxFileBytes(maxFileBytes)
+                    .idleTtlSeconds(idleTtlSeconds)
+                    .workspaceRoot(effectiveRoot)
+                    .notesHostDir(notesHostDir)
+                    .notesContainerPath(notesContainerPath)
+                    .notesReadOnly(Boolean.TRUE.equals(notesReadOnly))
+                    .dockerHost(dockerHost)
+                    .build();
+        }
+
+        public static SandboxConfigProperties defaults() {
+            return new SandboxConfigProperties(
+                    true,
+                    "local",
+                    SandboxProperties.DEFAULT_IMAGE,
+                    SandboxProperties.DEFAULT_PLATFORM,
+                    SandboxProperties.DEFAULT_MEMORY_LIMIT_BYTES,
+                    SandboxProperties.DEFAULT_CPU_QUOTA,
+                    SandboxProperties.DEFAULT_PIDS_LIMIT,
+                    SandboxProperties.DEFAULT_NETWORK_MODE,
+                    SandboxProperties.DEFAULT_TIMEOUT_SECONDS,
+                    SandboxProperties.MAX_TIMEOUT_SECONDS,
+                    SandboxProperties.DEFAULT_MAX_OUTPUT_BYTES,
+                    SandboxProperties.DEFAULT_MAX_FILE_BYTES,
+                    SandboxProperties.DEFAULT_IDLE_TTL_SECONDS,
+                    null,
+                    null,
+                    SandboxProperties.DEFAULT_NOTES_CONTAINER_PATH,
+                    true,
+                    SandboxProperties.DEFAULT_DOCKER_HOST);
         }
     }
 }

@@ -1,6 +1,8 @@
 package com.waker.runtime.config;
 
 import com.waker.common.limiter.PriorityLlmLimiter;
+import com.waker.knowledge.config.WakerKnowledgeAutoConfiguration;
+import com.waker.knowledge.tool.KnowledgeToolFactory;
 import com.waker.runtime.agent.DigitalEmployeeAgentFactory;
 import com.waker.runtime.agui.DigitalEmployeeAguiRegistrar;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
@@ -21,6 +23,9 @@ import com.waker.runtime.skills.SkillMutationService;
 import com.waker.runtime.state.RedisAgentStateStore;
 import com.waker.runtime.state.SpringDataRedisStateClient;
 import com.waker.runtime.studio.AgentScopeStudioLifecycle;
+import com.waker.sandbox.SandboxManager;
+import com.waker.sandbox.SandboxProperties;
+import com.waker.sandbox.adapter.WakerSandboxToolkitFactory;
 import com.waker.storage.config.WakerStorageAutoConfiguration;
 import com.waker.storage.employee.DigitalEmployeeRepository;
 import io.agentscope.core.model.transport.HttpTransport;
@@ -41,6 +46,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -54,7 +60,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
  */
 @AutoConfiguration(
         before = AguiAgentRegistryAutoConfiguration.class,
-        after = WakerStorageAutoConfiguration.class,
+        after = {WakerStorageAutoConfiguration.class, WakerKnowledgeAutoConfiguration.class},
         afterName = "org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration")
 @EnableConfigurationProperties(WakerRuntimeProperties.class)
 public class WakerRuntimeAutoConfiguration {
@@ -223,6 +229,29 @@ public class WakerRuntimeAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    public SandboxProperties sandboxProperties(WakerRuntimeProperties properties) {
+        return properties.sandbox().toSandboxProperties(properties.workspaceRoot());
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean
+    public SandboxManager sandboxManager(SandboxProperties sandboxProperties) {
+        return new SandboxManager(sandboxProperties);
+    }
+
+    @Bean
+    @ConditionalOnProperty(
+            prefix = "waker.runtime.sandbox",
+            name = "enabled",
+            havingValue = "true",
+            matchIfMissing = true)
+    @ConditionalOnMissingBean
+    public WakerSandboxToolkitFactory wakerSandboxToolkitFactory(SandboxManager sandboxManager) {
+        return new WakerSandboxToolkitFactory(sandboxManager);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
     public DigitalEmployeeAgentFactory digitalEmployeeAgentFactory(
             DigitalEmployeeRegistry employeeRegistry,
             WakerLlmModelFactory modelFactory,
@@ -230,7 +259,9 @@ public class WakerRuntimeAutoConfiguration {
             AgentStateStore agentStateStore,
             AgentScopeStudioLifecycle studioLifecycle,
             ObjectProvider<McpClientManager> mcpClientManagerProvider,
-            ObjectProvider<SkillCatalog> skillCatalogProvider) {
+            ObjectProvider<SkillCatalog> skillCatalogProvider,
+            ObjectProvider<WakerSandboxToolkitFactory> sandboxToolkitFactoryProvider,
+            ObjectProvider<KnowledgeToolFactory> knowledgeToolFactoryProvider) {
         return new DigitalEmployeeAgentFactory(
                 employeeRegistry,
                 modelFactory,
@@ -238,7 +269,9 @@ public class WakerRuntimeAutoConfiguration {
                 agentStateStore,
                 studioLifecycle,
                 mcpClientManagerProvider.getIfAvailable(),
-                skillCatalogProvider.getIfAvailable());
+                skillCatalogProvider.getIfAvailable(),
+                sandboxToolkitFactoryProvider.getIfAvailable(),
+                knowledgeToolFactoryProvider.getIfAvailable());
     }
 
     @Bean
