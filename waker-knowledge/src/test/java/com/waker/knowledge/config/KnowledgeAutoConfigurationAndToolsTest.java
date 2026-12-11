@@ -200,6 +200,15 @@ class KnowledgeAutoConfigurationAndToolsTest {
             String crossUserAttempt = invokeTool(
                     toolkit, "call-5", "knowledge_search", Map.of("query", "Toolkit", "userId", "attacker-u2"));
             assertTrue(crossUserAttempt.contains("Error") || crossUserAttempt.contains("Cross-user"));
+
+            // 6. Disabled scope omits knowledge_search while preserving memory tools
+            Toolkit disabledKbToolkit = new Toolkit();
+            KnowledgeContracts.KnowledgeScope disabledScope = new KnowledgeContracts.KnowledgeScope(
+                    "u-1", "u-1", "p-s07", null, List.of(), Map.of(), Set.of(), KnowledgeContracts.ScopeMode.DISABLED);
+            toolFactory.registerBoundToolsInto(
+                    disabledKbToolkit, "u-1", "knowledge-assistant", "p-s07", disabledScope, null);
+            assertFalse(disabledKbToolkit.getToolNames().contains("knowledge_search"));
+            assertEquals(Set.of("memory_search", "memory_save", "memory_promote"), disabledKbToolkit.getToolNames());
         }
     }
 
