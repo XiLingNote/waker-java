@@ -13,10 +13,33 @@
     <artifactId>waker-sandbox</artifactId>
     <name>Waker Sandbox</name>
 
+    <properties>
+        <docker-java.version>3.4.1</docker-java.version>
+    </properties>
+
     <dependencies>
         <dependency>
             <groupId>com.waker</groupId>
             <artifactId>waker-common</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.agentscope</groupId>
+            <artifactId>agentscope-core</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.github.docker-java</groupId>
+            <artifactId>docker-java-core</artifactId>
+            <version>${docker-java.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>com.github.docker-java</groupId>
+            <artifactId>docker-java-transport-httpclient5</artifactId>
+            <version>${docker-java.version}</version>
+        </dependency>
+        <dependency>
+            <groupId>ch.qos.logback</groupId>
+            <artifactId>logback-classic</artifactId>
+            <scope>test</scope>
         </dependency>
     </dependencies>
 </project>
