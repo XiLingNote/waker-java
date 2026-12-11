@@ -16,15 +16,33 @@ spring:
 
 waker:
   runtime:
-    workspace-root: .waker/workspace
+    workspace-root: ${WAKER_WORKSPACE_ROOT:.waker/workspace}
     default-model: ${LLM_DEFAULT_MODEL:gemini-3.5-flash-lite}
     max-concurrent-llm-calls: ${LLM_MAX_CONCURRENT_CALLS:2}
+    llm:
+      base-url: ${LLM_BASE_URL:http://127.0.0.1:4000/v1}
+      api-key: ${LLM_API_KEY:}
+      strip-reasoning-effort: ${LLM_STRIP_REASONING_EFFORT:true}
+      acquire-timeout-millis: ${LLM_ACQUIRE_TIMEOUT_MILLIS:60000}
+      stream: ${LLM_STREAM:true}
+      max-iters: ${LLM_MAX_ITERS:12}
+    studio:
+      enabled: ${AGENTSCOPE_STUDIO_ENABLED:false}
+      studio-url: ${AGENTSCOPE_STUDIO_URL:http://127.0.0.1:3000}
+      tracing-url: ${AGENTSCOPE_STUDIO_TRACING_URL:}
+      project: ${AGENTSCOPE_STUDIO_PROJECT:waker-java}
+      run-name: ${AGENTSCOPE_STUDIO_RUN_NAME:waker-runtime}
+      max-retries: 2
+      reconnect-attempts: 1
 
 agentscope:
   agui:
     path-prefix: /agui
     cors-enabled: true
     server-side-memory: true
+    default-agent-id: general-assistant
+    enable-path-routing: true
+    emit-token-usage: true
 
 management:
   endpoints:
