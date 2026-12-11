@@ -8,6 +8,9 @@ import com.waker.runtime.agui.DigitalEmployeeAguiRegistrar;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
 import com.waker.runtime.employee.InMemoryDigitalEmployeeRegistry;
 import com.waker.runtime.employee.PersistentDigitalEmployeeRegistry;
+import com.waker.runtime.hitl.HitlExecutionService;
+import com.waker.runtime.hitl.HitlToolApprovalHook;
+import com.waker.runtime.hitl.ToolApprovalPolicy;
 import com.waker.runtime.llm.DefaultWakerLlmModelFactory;
 import com.waker.runtime.llm.LlmMetricsRecorder;
 import com.waker.runtime.llm.LlmRequestBodySanitizer;
@@ -23,9 +26,13 @@ import com.waker.runtime.skills.SkillMutationService;
 import com.waker.runtime.state.RedisAgentStateStore;
 import com.waker.runtime.state.SpringDataRedisStateClient;
 import com.waker.runtime.studio.AgentScopeStudioLifecycle;
+import com.waker.runtime.team.EmployeeTeamOrchestrator;
+import com.waker.runtime.team.IndependentReviewerSelector;
 import com.waker.sandbox.SandboxManager;
 import com.waker.sandbox.SandboxProperties;
 import com.waker.sandbox.adapter.WakerSandboxToolkitFactory;
+import com.waker.storage.approval.InMemoryToolApprovalRepository;
+import com.waker.storage.approval.ToolApprovalRepository;
 import com.waker.storage.config.WakerStorageAutoConfiguration;
 import com.waker.storage.employee.DigitalEmployeeRepository;
 import io.agentscope.core.model.transport.HttpTransport;
@@ -251,6 +258,31 @@ public class WakerRuntimeAutoConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean(ToolApprovalRepository.class)
+    public ToolApprovalRepository inMemoryToolApprovalRepositoryFallback() {
+        return new InMemoryToolApprovalRepository();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public ToolApprovalPolicy toolApprovalPolicy() {
+        return new ToolApprovalPolicy();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public HitlToolApprovalHook hitlToolApprovalHook(
+            ToolApprovalRepository toolApprovalRepository,
+            ToolApprovalPolicy toolApprovalPolicy,
+            ObjectProvider<DigitalEmployeeRepository> employeeRepositoryProvider) {
+        return new HitlToolApprovalHook(
+                toolApprovalRepository,
+                toolApprovalPolicy,
+                employeeRepositoryProvider.getIfAvailable(),
+                Duration.ofHours(1));
+    }
+
+    @Bean
     @ConditionalOnMissingBean
     public DigitalEmployeeAgentFactory digitalEmployeeAgentFactory(
             DigitalEmployeeRegistry employeeRegistry,
@@ -261,7 +293,8 @@ public class WakerRuntimeAutoConfiguration {
             ObjectProvider<McpClientManager> mcpClientManagerProvider,
             ObjectProvider<SkillCatalog> skillCatalogProvider,
             ObjectProvider<WakerSandboxToolkitFactory> sandboxToolkitFactoryProvider,
-            ObjectProvider<KnowledgeToolFactory> knowledgeToolFactoryProvider) {
+            ObjectProvider<KnowledgeToolFactory> knowledgeToolFactoryProvider,
+            ObjectProvider<HitlToolApprovalHook> hitlToolApprovalHookProvider) {
         return new DigitalEmployeeAgentFactory(
                 employeeRegistry,
                 modelFactory,
@@ -271,7 +304,30 @@ public class WakerRuntimeAutoConfiguration {
                 mcpClientManagerProvider.getIfAvailable(),
                 skillCatalogProvider.getIfAvailable(),
                 sandboxToolkitFactoryProvider.getIfAvailable(),
-                knowledgeToolFactoryProvider.getIfAvailable());
+                knowledgeToolFactoryProvider.getIfAvailable(),
+                hitlToolApprovalHookProvider.getIfAvailable());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public HitlExecutionService hitlExecutionService(
+            DigitalEmployeeAgentFactory agentFactory, ToolApprovalRepository toolApprovalRepository) {
+        return new HitlExecutionService(agentFactory, toolApprovalRepository);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public IndependentReviewerSelector independentReviewerSelector(DigitalEmployeeRegistry employeeRegistry) {
+        return new IndependentReviewerSelector(employeeRegistry);
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean
+    public EmployeeTeamOrchestrator employeeTeamOrchestrator(
+            DigitalEmployeeRegistry employeeRegistry,
+            DigitalEmployeeAgentFactory agentFactory,
+            IndependentReviewerSelector independentReviewerSelector) {
+        return new EmployeeTeamOrchestrator(employeeRegistry, agentFactory, independentReviewerSelector);
     }
 
     @Bean
