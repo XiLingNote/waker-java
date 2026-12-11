@@ -3,7 +3,7 @@
 > **交接规则**：任何 Agent 开始工作前先读本文件与 `docs/DEVELOPMENT_PLAN.md`；每完成一个 Step（`S01 ~ S12`）必须更新本台账、跑通测试并 `git commit`。
 
 ## 当前状态
-- **当前已完成**：**S08 + S09 + S10 + S11（Wave 3 全量业务控制面、主动感知引擎、IM 双向协同与 HITL/协同复核全部交付验收）**
+- **当前已完成**：**S01 ~ S12（Wave 1 ~ Wave 4 全部完成并验收交付）**
   - `S08`（`waker-storage` + `waker-server`）：
     - `waker-storage` 新增 `ThreadShare*`、`RunFeedback*` JDBC 与 InMemory 仓库；`WorkspaceConfiguration` 与 `WakerStorageAutoConfiguration` 提供无库内存兜底与全量 JDBC 注册；
     - `waker-server` 迁入并完善 Projects / Documents / Trash / Uploads / Artifacts / Shares / Feedback / InputPolish / Memory / MCP / Skills 全套 REST 路由（含 `WorkspaceFileStore` 路径穿越与 symlink 拦截、CSP 沙箱预览、SHA-256 去重与乐观锁更新、Skill ZIP 安全安装与启停）；
@@ -20,8 +20,12 @@
     - `waker-runtime` 新增 `ToolApprovalPolicy`、`HitlApprovalContext`、`HitlToolApprovalHook`（基于 AgentScope `PostReasoningEvent.stopAgent()` 拦截未批准高危工具并落库 `tool_approval_requests`）、`HitlExecutionService`（CAS 并发防重放、真实 `Toolkit.callTool` 执行与 `MsgRole.TOOL` `ToolResultBlock` 喂回同 `sessionId` 恢复推理，及拒绝安全收尾）；并基于 `DigitalEmployeeAgentFactory` 保留全构造器向后兼容完成可选挂载；
     - `waker-runtime` 新增多数字员工协同引擎 `EmployeeTeamOrchestrator` & `IndependentReviewerSelector`（DAG 拓扑分层与环检测、虚拟线程层内并行、显式交接账本、硬性禁止自审 `reviewer == assignee` 抛出 `409 CONFLICT`、独立隔离 `reviewSessionId` 交叉审校、`CHANGES_REQUESTED` 打回修正再复核闭环）；
     - `waker-server` 新增 `ToolApprovalController`（`/api/approvals/**`，含 `202 TOOL_APPROVAL_REQUIRED` 与审批恢复闭环）和 `TeamCollaborationController`（`/api/teams/**`）。
-- **下一步目标**：**S12（Wave 4 交付收官）** — 前端 AG-UI 控制台改造（保留工作区页面 + 新增员工/信号/简报/审批/协同视图）+ ARM64 `docker-compose.yml` 与生产 Dockerfile + 开源脱敏与 CI 门禁
-- **最近一次构建**：`JAVA_HOME=/home/opc/tools/jdk-21 /home/opc/tools/maven/bin/mvn spotless:apply spotless:check test` — 7/7 模块 BUILD SUCCESS（142/142 单测与集成测试全部通过：`waker-common` 7、`waker-storage` 17、`waker-knowledge` 14、`waker-sandbox` 12、`waker-runtime` 59、`waker-server` 33）
+  - `S12`（`frontend/` + `deploy/` + `Dockerfile` + `.github/workflows/ci.yml` + 文档）：
+    - 交付 React 19 + TypeScript + TailwindCSS v4 + TanStack Query 前端控制台（`frontend/`），覆盖 AG-UI SSE 实时流式对话与 HITL 守护模式、项目工作区与回收站、数字员工生命周期与实时 AG-UI 同步、主动信号源/简报唤醒/定时调度、HITL 高危工具审批中心、多员工 DAG 协同与防自审交叉复核、Skills/MCP/DeerMem 记忆管理、系统设置与 IM 渠道绑定/微信扫码；
+    - 交付 ARM64 多阶段生产 `Dockerfile`、`frontend/Dockerfile`、`deploy/nginx.conf`（SSE 零缓冲代理 `/agui/`）与 `deploy/docker-compose.yml`（PostgreSQL 16 + Redis 7 + `waker-server` `mem_limit: 2g` & `-XX:MaxRAMPercentage=70.0` + `waker-frontend`，全量与 `.env.example` 对齐）；
+    - 交付开源脱敏与虚拟线程合规扫描脚本 `scripts/check_sanitization.sh`（及 `scripts/check_sanitization.py`）、GitHub Actions `.github/workflows/ci.yml`、`SECURITY.md` 与 `README.md` 快速启动文档。
+- **下一步目标**：**全部阶段（S01 ~ S12）已收官交付，可随时发布或按业务需求迭代扩展。**
+- **最近一次构建**：`mvn spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，142/142 后端单测与集成测试全绿）+ `frontend`（`tsc --noEmit`、Vitest 5/5、`vite build`）+ `scripts/check_sanitization.sh` + `docker compose -f deploy/docker-compose.yml --env-file .env.example config` 校验全通过
 
 ## Step 进度表
 
@@ -38,4 +42,4 @@
 | **S09** | 定时调度器、`SignalWatcher` 与 `RelevanceGate` | ✅ 已完成 | Cron/`once`/`[STOP_SCHEDULE]`/Outbox 防重投调度器 + SSRF/HMAC/0-Token 去重 `SignalWatcher` + `Priority.BACKGROUND` 单日预算 `RelevanceGate` + `/api/scheduled-tasks`、`/api/signals/*`、`/api/digests/*` |
 | **S10** | 钉钉/微信 Stream、群聊 `@数字员工` 与简报唤醒 | ✅ 已完成 | 钉钉 Stream / 微信 iLink 连接器 + `/connect <code>` + `ChannelSecretCrypto` AES-GCM 加密 + 群聊 `@数字员工` 路由派活 + 主动简报推送与回复唤醒同 `sessionId` |
 | **S11** | 高危工具 HITL 审批与多数字员工协同复核 | ✅ 已完成 | `HitlToolApprovalHook`（`PostReasoningEvent` 拦截挂起 + CAS 审批 + `Toolkit` 恢复）+ `EmployeeTeamOrchestrator`（DAG 并行 + 显式交接 + 防自审独立复核）；Wave 3 全量 142/142 全绿 |
-| **S12** | 前端 AG-UI 控制台改造、ARM64 容器交付与开源 CI | ⬜ 待开始 | 生产验收与脱敏 |
+| **S12** | 前端 AG-UI 控制台改造、ARM64 容器交付与开源 CI | ✅ 已完成 | React 19 AG-UI 控制台、ARM64 多阶段 Dockerfile & Compose（<=2g）、脱敏门禁与 CI 全绿 |

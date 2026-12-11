@@ -1,0 +1,472 @@
+import { useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  BellRing,
+  Command,
+  Cpu,
+  FolderKanban,
+  GitMerge,
+  Home,
+  LogOut,
+  MessageSquare,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Settings,
+  ShieldAlert,
+  Sun,
+  Users,
+} from 'lucide-react';
+import { wakerApi } from './api/client';
+import { AuthModal } from './components/AuthModal';
+import { SettingsModal, type SettingsTabKey } from './components/SettingsModal';
+import { useToast } from './components/ToastProvider';
+import { ApprovalsPage } from './pages/ApprovalsPage';
+import { CapabilitiesMemoryPage } from './pages/CapabilitiesMemoryPage';
+import { ChatWorkspacePage, type ChatLaunchDraft } from './pages/ChatWorkspacePage';
+import { DashboardPage } from './pages/DashboardPage';
+import { EmployeesPage } from './pages/EmployeesPage';
+import { ProactiveSignalsPage } from './pages/ProactiveSignalsPage';
+import { TeamsPage } from './pages/TeamsPage';
+import { WorkspacePage } from './pages/WorkspacePage';
+import type { NavViewKey } from './types/waker';
+
+interface NavItem {
+  key: NavViewKey;
+  label: string;
+  section: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { key: 'dashboard', label: '开始与概览', section: '工作台', icon: Home },
+  { key: 'chat', label: 'AG-UI 对话台', section: '工作台', icon: MessageSquare },
+  { key: 'workspace', label: '项目工作区', section: '工作台', icon: FolderKanban },
+  { key: 'approvals', label: 'HITL 审批中心', section: '治理与协同', icon: ShieldAlert },
+  { key: 'signals', label: '主动感知与简报', section: '治理与协同', icon: BellRing },
+  { key: 'teams', label: '多员工协同', section: '治理与协同', icon: GitMerge },
+  { key: 'employees', label: '数字员工', section: '组织与能力', icon: Users },
+  { key: 'capabilities', label: '技能·MCP·记忆', section: '组织与能力', icon: Cpu },
+];
+
+const SECTIONS = ['工作台', '治理与协同', '组织与能力'] as const;
+
+export function App() {
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+
+  const [view, setView] = useState<NavViewKey>('dashboard');
+  const [chatDraft, setChatDraft] = useState<ChatLaunchDraft | null>(null);
+  const [dark, setDark] = useState(() => localStorage.getItem('waker-theme') === 'dark');
+  const [collapsed, setCollapsed] = useState(
+    () => localStorage.getItem('waker-sidebar-collapsed') === '1',
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabKey>('models');
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState('');
+  const [authRequired, setAuthRequired] = useState(false);
+
+  const { data: features } = useQuery({
+    queryKey: ['features'],
+    queryFn: wakerApi.getFeatures,
+  });
+
+  const { data: setupStatus, refetch: refetchSetup } = useQuery({
+    queryKey: ['setup-status'],
+    queryFn: wakerApi.getSetupStatus,
+  });
+
+  const authEnabled = features ? features.auth_enabled : true;
+
+  const { data: currentUser, isError: meFailed } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: wakerApi.getMe,
+    retry: false,
+    enabled: authEnabled,
+  });
+
+  const isAuthenticated = !authEnabled || (Boolean(currentUser) && !meFailed && !authRequired);
+
+  const { data: approvals = [] } = useQuery({
+    queryKey: ['approvals'],
+    queryFn: () => wakerApi.listPendingApprovals(),
+    refetchInterval: 15_000,
+    enabled: isAuthenticated,
+  });
+
+  const { data: health } = useQuery({
+    queryKey: ['health'],
+    queryFn: wakerApi.getHealth,
+    refetchInterval: 20_000,
+    enabled: isAuthenticated,
+  });
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', dark);
+    localStorage.setItem('waker-theme', dark ? 'dark' : 'light');
+  }, [dark]);
+
+  useEffect(() => {
+    localStorage.setItem('waker-sidebar-collapsed', collapsed ? '1' : '0');
+  }, [collapsed]);
+
+  useEffect(() => {
+    if (setupStatus?.needs_setup) {
+      setAuthRequired(true);
+    }
+  }, [setupStatus]);
+
+  useEffect(() => {
+    const onAuthReq = () => setAuthRequired(true);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+        setCmdQuery('');
+      } else if (e.key === 'Escape') {
+        setCmdOpen(false);
+      }
+    };
+    window.addEventListener('waker:auth-required', onAuthReq);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('waker:auth-required', onAuthReq);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  const launchChat = (draft?: {
+    employeeId?: string;
+    sessionId?: string;
+    projectId?: string;
+    prompt?: string;
+    initialBriefing?: string;
+  }) => {
+    setChatDraft({
+      ...draft,
+      nonce: Date.now(),
+    });
+    setView('chat');
+  };
+
+  const openSettings = (tab: SettingsTabKey = 'models') => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  };
+
+  const handleAuthenticated = () => {
+    setAuthRequired(false);
+    void refetchSetup();
+    void queryClient.invalidateQueries();
+  };
+
+  const handleLogout = async () => {
+    await wakerApi.logout();
+    setAuthRequired(true);
+    notify('已退出控制台登录', 'info');
+    void queryClient.clear();
+  };
+
+  const currentNavMeta = NAV_ITEMS.find((n) => n.key === view) ?? NAV_ITEMS[0];
+  const pendingCount = approvals.length;
+  const cmdFiltered = NAV_ITEMS.filter((it) =>
+    it.label.toLowerCase().includes(cmdQuery.trim().toLowerCase()),
+  );
+
+  return (
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* 左侧导航栏 */}
+      <aside
+        className={`flex shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-all duration-200 ${
+          collapsed ? 'w-16' : 'w-60'
+        }`}
+      >
+        <div className="flex h-13 items-center justify-between border-b border-[var(--border-subtle)] px-3.5">
+          <button
+            type="button"
+            onClick={() => setView('dashboard')}
+            className="flex min-w-0 items-center gap-2.5 text-left"
+          >
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--brand)] text-xs font-bold text-white shadow-xs">
+              W
+            </div>
+            {!collapsed && (
+              <div className="min-w-0">
+                <div className="truncate text-sm font-semibold tracking-tight">Waker Java</div>
+                <div className="truncate text-[10px] text-[var(--text-muted)]">
+                  AgentScope 控制台
+                </div>
+              </div>
+            )}
+          </button>
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={() => setCollapsed(true)}
+              className="rounded-lg p-1.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
+              title="收起导航"
+            >
+              <PanelLeftClose className="h-4 w-4" />
+            </button>
+          )}
+        </div>
+
+        <div className="px-2.5 pt-3">
+          <button
+            type="button"
+            onClick={() => launchChat()}
+            className={`flex w-full items-center justify-center gap-1.5 rounded-xl bg-[var(--brand)] py-2 text-xs font-medium text-white shadow-xs transition hover:bg-[var(--brand-hover)] ${
+              collapsed ? 'px-0' : 'px-3'
+            }`}
+            title="新建 AG-UI 对话"
+          >
+            <Plus className="h-4 w-4 shrink-0" />
+            {!collapsed && <span>新建协作对话</span>}
+          </button>
+        </div>
+
+        <nav className="flex-1 space-y-4 overflow-y-auto px-2.5 py-3">
+          {SECTIONS.map((sec) => {
+            const items = NAV_ITEMS.filter((i) => i.section === sec);
+            return (
+              <div key={sec}>
+                {!collapsed && (
+                  <div className="mb-1 px-2.5 text-[11px] font-medium text-[var(--text-muted)]">
+                    {sec}
+                  </div>
+                )}
+                <div className="space-y-0.5">
+                  {items.map((it) => {
+                    const Icon = it.icon;
+                    const active = it.key === view;
+                    const badge = it.key === 'approvals' ? pendingCount : 0;
+                    return (
+                      <button
+                        key={it.key}
+                        type="button"
+                        onClick={() => setView(it.key)}
+                        title={collapsed ? it.label : undefined}
+                        className={`relative flex w-full items-center rounded-xl py-2 text-xs font-medium transition ${
+                          collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+                        } ${
+                          active
+                            ? 'bg-[var(--brand-soft)] text-[var(--brand)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Icon className="h-4 w-4 shrink-0" />
+                          {!collapsed && <span>{it.label}</span>}
+                        </span>
+                        {badge > 0 &&
+                          (collapsed ? (
+                            <span className="absolute top-1.5 right-2 h-2 w-2 rounded-full bg-amber-500" />
+                          ) : (
+                            <span className="font-mono-num rounded-full bg-amber-500 px-1.5 text-[10px] font-semibold text-white">
+                              {badge}
+                            </span>
+                          ))}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </nav>
+
+        <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-2.5">
+          <button
+            type="button"
+            onClick={() => openSettings('models')}
+            className={`flex w-full items-center rounded-xl py-2 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)] ${
+              collapsed ? 'justify-center px-0' : 'justify-between px-2.5'
+            }`}
+          >
+            <span className="flex items-center gap-2.5">
+              <Settings className="h-4 w-4 shrink-0" />
+              {!collapsed && <span>系统设置与渠道</span>}
+            </span>
+          </button>
+
+          <div
+            className={`flex items-center pt-1 text-xs text-[var(--text-muted)] ${
+              collapsed ? 'flex-col gap-1' : 'justify-between px-1'
+            }`}
+          >
+            {collapsed && (
+              <button
+                type="button"
+                onClick={() => setCollapsed(false)}
+                className="rounded-lg p-1.5 hover:bg-[var(--bg-subtle)]"
+                title="展开导航"
+              >
+                <PanelLeftOpen className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setDark((d) => !d)}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-[var(--bg-subtle)]"
+            >
+              {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+              {!collapsed && <span>{dark ? '浅色' : '深色'}</span>}
+            </button>
+            {authEnabled && isAuthenticated && (
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-[var(--bg-subtle)]"
+                title="退出登录"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                {!collapsed && <span>退出</span>}
+              </button>
+            )}
+          </div>
+        </div>
+      </aside>
+
+      {/* 右侧主视图 */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-13 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5">
+          <div className="flex items-center gap-2.5">
+            <h1 className="text-sm font-semibold">{currentNavMeta.label}</h1>
+            {pendingCount > 0 && view !== 'approvals' && (
+              <button
+                type="button"
+                onClick={() => setView('approvals')}
+                className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/12 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                <span>{pendingCount} 项高危操作待审批</span>
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {health && (
+              <span className="font-mono-num hidden rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] md:inline">
+                {health.defaultModel} · permits={health.availableLlmPermits}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setCmdOpen(true);
+                setCmdQuery('');
+              }}
+              className="inline-flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs text-[var(--text-muted)]"
+            >
+              <Command className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">跳转</span>
+              <kbd className="font-mono-num rounded bg-[var(--bg-surface)] px-1 text-[10px]">
+                ⌘K
+              </kbd>
+            </button>
+          </div>
+        </header>
+
+        <main className="min-h-0 flex-1 overflow-y-auto">
+          {view === 'dashboard' && (
+            <DashboardPage
+              onNavigate={setView}
+              onOpenSettings={openSettings}
+              onLaunchChat={launchChat}
+            />
+          )}
+          {view === 'chat' && <ChatWorkspacePage launchDraft={chatDraft} />}
+          {view === 'workspace' && (
+            <WorkspacePage
+              onOpenChatSession={({ sessionId, projectId }) =>
+                launchChat({ sessionId, projectId })
+              }
+            />
+          )}
+          {view === 'employees' && (
+            <EmployeesPage
+              onChatWithEmployee={(employeeId) => launchChat({ employeeId })}
+            />
+          )}
+          {view === 'signals' && (
+            <ProactiveSignalsPage
+              onWakeDigestSession={({ sessionId, employeeId, title, summaryMarkdown }) =>
+                launchChat({
+                  sessionId,
+                  employeeId,
+                  initialBriefing: `### ${title}\n\n${summaryMarkdown}`,
+                  prompt: '请基于上面这条主动感知简报，继续深入排查并给出具体的处理建议。',
+                })
+              }
+            />
+          )}
+          {view === 'approvals' && (
+            <ApprovalsPage
+              onOpenSession={({ sessionId, employeeId }) =>
+                launchChat({ sessionId, employeeId })
+              }
+            />
+          )}
+          {view === 'teams' && <TeamsPage />}
+          {view === 'capabilities' && <CapabilitiesMemoryPage />}
+        </main>
+      </div>
+
+      <SettingsModal
+        open={settingsOpen}
+        initialTab={settingsTab}
+        onClose={() => setSettingsOpen(false)}
+      />
+
+      <AuthModal
+        open={authEnabled && (authRequired || meFailed || Boolean(setupStatus?.needs_setup))}
+        setupStatus={setupStatus}
+        onAuthenticated={handleAuthenticated}
+      />
+
+      {cmdOpen && (
+        <div
+          className="fixed inset-0 z-40 flex items-start justify-center bg-black/40 pt-24 backdrop-blur-xs"
+          onClick={() => setCmdOpen(false)}
+        >
+          <div
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <input
+              autoFocus
+              type="text"
+              value={cmdQuery}
+              onChange={(e) => setCmdQuery(e.target.value)}
+              placeholder="搜索工作台视图..."
+              className="w-full border-b border-[var(--border-subtle)] bg-transparent px-4 py-3 text-sm outline-none"
+            />
+            <div className="max-h-72 overflow-y-auto p-1.5">
+              {cmdFiltered.map((it) => {
+                const Icon = it.icon;
+                return (
+                  <button
+                    key={it.key}
+                    type="button"
+                    onClick={() => {
+                      setView(it.key);
+                      setCmdOpen(false);
+                    }}
+                    className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-xs hover:bg-[var(--bg-subtle)]"
+                  >
+                    <span className="flex items-center gap-2 font-medium">
+                      <Icon className="h-3.5 w-3.5 text-[var(--brand)]" />
+                      {it.label}
+                    </span>
+                    <span className="text-[11px] text-[var(--text-muted)]">{it.section}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

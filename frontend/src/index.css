@@ -1,0 +1,155 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-canvas: #f7faf8;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f0f5f2;
+  --border-subtle: #e2e9e5;
+  --border-strong: #cdd8d2;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --brand: #0f9d58;
+  --brand-hover: #0b8043;
+  --brand-soft: #ecfdf5;
+}
+
+.dark {
+  --bg-canvas: #0b100e;
+  --bg-surface: #121a17;
+  --bg-subtle: #18231f;
+  --border-subtle: #21302a;
+  --border-strong: #2d423a;
+  --text-primary: #eef4f1;
+  --text-secondary: #a7b8b0;
+  --text-muted: #788f85;
+  --brand: #22c55e;
+  --brand-hover: #16a34a;
+  --brand-soft: rgba(34, 197, 94, 0.14);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family:
+    'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
+    'Microsoft YaHei', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+.waker-markdown {
+  font-size: 0.9rem;
+  line-height: 1.65;
+  word-break: break-word;
+}
+
+.waker-markdown p {
+  margin: 0.45rem 0;
+}
+
+.waker-markdown p:first-child {
+  margin-top: 0;
+}
+
+.waker-markdown p:last-child {
+  margin-bottom: 0;
+}
+
+.waker-markdown ul,
+.waker-markdown ol {
+  margin: 0.5rem 0;
+  padding-left: 1.35rem;
+}
+
+.waker-markdown ul {
+  list-style-type: disc;
+}
+
+.waker-markdown ol {
+  list-style-type: decimal;
+}
+
+.waker-markdown li {
+  margin: 0.2rem 0;
+}
+
+.waker-markdown h1,
+.waker-markdown h2,
+.waker-markdown h3 {
+  font-weight: 600;
+  margin: 0.85rem 0 0.4rem;
+  line-height: 1.35;
+}
+
+.waker-markdown h1 {
+  font-size: 1.15rem;
+}
+
+.waker-markdown h2 {
+  font-size: 1.05rem;
+}
+
+.waker-markdown h3 {
+  font-size: 0.95rem;
+}
+
+.waker-markdown blockquote {
+  border-left: 3px solid var(--brand);
+  padding-left: 0.75rem;
+  margin: 0.5rem 0;
+  color: var(--text-secondary);
+}
+
+.waker-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.6rem 0;
+  font-size: 0.84rem;
+}
+
+.waker-markdown th,
+.waker-markdown td {
+  border: 1px solid var(--border-subtle);
+  padding: 0.4rem 0.6rem;
+  text-align: left;
+}
+
+.waker-markdown th {
+  background-color: var(--bg-subtle);
+  font-weight: 600;
+}
+
+.waker-markdown code:not(pre code) {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82em;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  padding: 0.08rem 0.35rem;
+  border-radius: 0.3rem;
+}

@@ -1,0 +1,1032 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ChevronDown,
+  ChevronRight,
+  Download,
+  FileText,
+  FolderOpen,
+  PanelRightClose,
+  PanelRightOpen,
+  Paperclip,
+  Plus,
+  Send,
+  Share2,
+  ShieldAlert,
+  Sparkles,
+  Square,
+  ThumbsDown,
+  ThumbsUp,
+  Trash2,
+  Wrench,
+} from 'lucide-react';
+import { streamAguiRun } from '../api/agui';
+import { wakerApi } from '../api/client';
+import { MarkdownView } from '../components/MarkdownView';
+import { StatusBadge, formatBytes, formatTime } from '../components/StatusBadge';
+import { useToast } from '../components/ToastProvider';
+import type {
+  ChatTimelineMessage,
+  ChatToolCall,
+  LocalThreadItem,
+} from '../types/waker';
+
+const THREADS_STORAGE_KEY = 'waker_java_chat_threads_v1';
+
+export interface ChatLaunchDraft {
+  employeeId?: string;
+  sessionId?: string;
+  projectId?: string;
+  prompt?: string;
+  initialBriefing?: string;
+  nonce: number;
+}
+
+interface ChatWorkspacePageProps {
+  launchDraft: ChatLaunchDraft | null;
+}
+
+function loadThreads(): LocalThreadItem[] {
+  try {
+    const raw = localStorage.getItem(THREADS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as LocalThreadItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveThreads(threads: LocalThreadItem[]) {
+  try {
+    localStorage.setItem(THREADS_STORAGE_KEY, JSON.stringify(threads.slice(0, 40)));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+function newThreadId(): string {
+  return `thr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+
+  const [threads, setThreads] = useState<LocalThreadItem[]>(loadThreads);
+  const [activeThreadId, setActiveThreadId] = useState<string>(() => {
+    const existing = loadThreads();
+    return existing[0]?.threadId || newThreadId();
+  });
+  const [selectedEmpId, setSelectedEmpId] = useState('general-assistant');
+  const [execMode, setExecMode] = useState<'agui' | 'hitl'>('agui');
+  const [input, setInput] = useState('');
+  const [polishing, setPolishing] = useState(false);
+  const [streaming, setStreaming] = useState(false);
+  const [liveAssistant, setLiveAssistant] = useState<{
+    text: string;
+    reasoning: string;
+    toolCalls: ChatToolCall[];
+    runId: string;
+  } | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [shareUrl, setShareUrl] = useState('');
+  const [editingArtifact, setEditingArtifact] = useState<{
+    path: string;
+    content: string;
+  } | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const { data: employees = [] } = useQuery({
+    queryKey: ['employees', 'enabled'],
+    queryFn: () => wakerApi.listEmployees({ enabled: true }),
+  });
+
+  const { data: projects = [] } = useQuery({
+    queryKey: ['projects', 'active'],
+    queryFn: () => wakerApi.listProjects('active'),
+  });
+
+  const activeThread = useMemo(
+    () => threads.find((t) => t.threadId === activeThreadId),
+    [threads, activeThreadId],
+  );
+
+  const effectiveEmpId = activeThread?.employeeId || selectedEmpId || employees[0]?.employee_id || 'general-assistant';
+
+  const { data: threadUploads = [], refetch: refetchUploads } = useQuery({
+    queryKey: ['thread-uploads', activeThreadId],
+    queryFn: () => wakerApi.listThreadUploads(activeThreadId),
+    enabled: drawerOpen && Boolean(activeThreadId),
+  });
+
+  const { data: threadArtifacts = [], refetch: refetchArtifacts } = useQuery({
+    queryKey: ['thread-artifacts', activeThreadId],
+    queryFn: () => wakerApi.listThreadArtifacts(activeThreadId),
+    enabled: drawerOpen && Boolean(activeThreadId),
+  });
+
+  const { data: sessionApprovals = [], refetch: refetchSessionApprovals } = useQuery({
+    queryKey: ['session-approvals', activeThreadId],
+    queryFn: () => wakerApi.listSessionApprovals(activeThreadId),
+    enabled: Boolean(activeThreadId) && (drawerOpen || execMode === 'hitl'),
+  });
+
+  useEffect(() => {
+    saveThreads(threads);
+  }, [threads]);
+
+  useEffect(() => {
+    if (!launchDraft) return;
+    const tid = launchDraft.sessionId || newThreadId();
+    const empId = launchDraft.employeeId || selectedEmpId || 'general-assistant';
+    setSelectedEmpId(empId);
+    setActiveThreadId(tid);
+    if (launchDraft.prompt) {
+      setInput(launchDraft.prompt);
+    }
+    setThreads((prev) => {
+      if (prev.some((t) => t.threadId === tid)) {
+        return prev;
+      }
+      const initialMsgs: ChatTimelineMessage[] = launchDraft.initialBriefing
+        ? [
+            {
+              id: `brief-${Date.now()}`,
+              role: 'assistant',
+              content: launchDraft.initialBriefing,
+              ts: new Date().toISOString(),
+            },
+          ]
+        : [];
+      const created: LocalThreadItem = {
+        threadId: tid,
+        title: launchDraft.sessionId ? `唤醒会话 ${tid.slice(0, 10)}` : '新协作会话',
+        employeeId: empId,
+        projectId: launchDraft.projectId,
+        updatedAt: new Date().toISOString(),
+        messages: initialMsgs,
+      };
+      return [created, ...prev];
+    });
+  }, [launchDraft]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [activeThread?.messages.length, liveAssistant?.text]);
+
+  const upsertThreadMessage = (
+    tid: string,
+    empId: string,
+    msg: ChatTimelineMessage,
+    titleHint?: string,
+  ) => {
+    setThreads((prev) => {
+      const idx = prev.findIndex((t) => t.threadId === tid);
+      const now = new Date().toISOString();
+      if (idx === -1) {
+        const created: LocalThreadItem = {
+          threadId: tid,
+          title: titleHint ? titleHint.slice(0, 28) : '新协作会话',
+          employeeId: empId,
+          updatedAt: now,
+          messages: [msg],
+        };
+        return [created, ...prev];
+      }
+      const updated = [...prev];
+      const existing = updated[idx];
+      const nextTitle =
+        existing.title === '新协作会话' && titleHint
+          ? titleHint.slice(0, 28)
+          : existing.title;
+      updated[idx] = {
+        ...existing,
+        employeeId: empId,
+        title: nextTitle,
+        updatedAt: now,
+        messages: [...existing.messages, msg],
+      };
+      return updated;
+    });
+  };
+
+  const handleNewThread = () => {
+    const tid = newThreadId();
+    const empId = selectedEmpId || employees[0]?.employee_id || 'general-assistant';
+    const item: LocalThreadItem = {
+      threadId: tid,
+      title: '新协作会话',
+      employeeId: empId,
+      updatedAt: new Date().toISOString(),
+      messages: [],
+    };
+    setThreads((prev) => [item, ...prev]);
+    setActiveThreadId(tid);
+    setShareUrl('');
+  };
+
+  const handleDeleteThread = (tid: string) => {
+    setThreads((prev) => {
+      const next = prev.filter((t) => t.threadId !== tid);
+      if (activeThreadId === tid) {
+        setActiveThreadId(next[0]?.threadId || newThreadId());
+      }
+      return next;
+    });
+  };
+
+  const handlePolish = async () => {
+    if (!input.trim() || polishing) return;
+    setPolishing(true);
+    try {
+      const res = await wakerApi.polishInput({
+        text: input.trim(),
+        language: 'zh-CN',
+      });
+      setInput(res.polished || input);
+      notify(res.changed ? '已完成提示词润色' : '提示词已很清晰');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '润色失败', 'error');
+    } finally {
+      setPolishing(false);
+    }
+  };
+
+  const handleSend = async () => {
+    const content = input.trim();
+    if (!content || streaming) return;
+
+    const tid = activeThreadId || newThreadId();
+    const empId = effectiveEmpId;
+    const runId = `run-${Date.now().toString(36)}`;
+
+    setInput('');
+    upsertThreadMessage(
+      tid,
+      empId,
+      {
+        id: `usr-${Date.now()}`,
+        role: 'user',
+        content,
+        ts: new Date().toISOString(),
+      },
+      content,
+    );
+
+    setStreaming(true);
+    if (execMode === 'agui') {
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setLiveAssistant({ text: '', reasoning: '', toolCalls: [], runId });
+      try {
+        const finalState = await streamAguiRun({
+          employeeId: empId,
+          threadId: tid,
+          runId,
+          messageText: content,
+          signal: controller.signal,
+          onEvent: (_ev, state) => {
+            setLiveAssistant({
+              text: state.text,
+              reasoning: state.reasoning,
+              toolCalls: state.toolCalls,
+              runId: state.runId,
+            });
+          },
+        });
+        if (finalState.error) {
+          upsertThreadMessage(tid, empId, {
+            id: `err-${Date.now()}`,
+            role: 'system',
+            content: `执行异常：${finalState.error}`,
+            runId: finalState.runId,
+            ts: new Date().toISOString(),
+          });
+        } else {
+          upsertThreadMessage(tid, empId, {
+            id: `ast-${Date.now()}`,
+            role: 'assistant',
+            content: finalState.text || '（执行完成，无文本返回）',
+            reasoning: finalState.reasoning || undefined,
+            toolCalls: finalState.toolCalls.length > 0 ? finalState.toolCalls : undefined,
+            runId: finalState.runId,
+            ts: new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        if ((err as Error).name === 'AbortError') {
+          upsertThreadMessage(tid, empId, {
+            id: `abort-${Date.now()}`,
+            role: 'system',
+            content: '已手动中断本次流式输出。',
+            ts: new Date().toISOString(),
+          });
+        } else {
+          notify(err instanceof Error ? err.message : 'AG-UI 对话失败', 'error');
+          upsertThreadMessage(tid, empId, {
+            id: `err-${Date.now()}`,
+            role: 'system',
+            content: `请求失败：${err instanceof Error ? err.message : String(err)}`,
+            ts: new Date().toISOString(),
+          });
+        }
+      } finally {
+        setLiveAssistant(null);
+        abortRef.current = null;
+        setStreaming(false);
+        void refetchArtifacts();
+        void refetchSessionApprovals();
+      }
+    } else {
+      // HITL 守护模式：调用 /api/approvals/execute
+      try {
+        const outcome = await wakerApi.executeWithHitl({
+          employee_id: empId,
+          session_id: tid,
+          prompt: content,
+        });
+        if (outcome.status === 'approval_required') {
+          upsertThreadMessage(tid, empId, {
+            id: `hitl-${Date.now()}`,
+            role: 'assistant',
+            content:
+              outcome.reply_text ||
+              `检测到高危工具调用，已挂起等待人类审批（共 ${outcome.pending_approvals.length} 项）。`,
+            runId: outcome.run_id,
+            pendingApprovals: outcome.pending_approvals,
+            ts: new Date().toISOString(),
+          });
+          notify('高危操作已拦截，请审批后继续', 'info');
+          void queryClient.invalidateQueries({ queryKey: ['approvals'] });
+        } else {
+          upsertThreadMessage(tid, empId, {
+            id: `ast-${Date.now()}`,
+            role: 'assistant',
+            content: outcome.reply_text || '（执行完成）',
+            runId: outcome.run_id,
+            ts: new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        notify(err instanceof Error ? err.message : 'HITL 执行失败', 'error');
+      } finally {
+        setStreaming(false);
+        void refetchSessionApprovals();
+      }
+    }
+  };
+
+  const handleInlineDecision = async (approvalId: string, approve: boolean) => {
+    try {
+      const outcome = approve
+        ? await wakerApi.approveToolCall(approvalId, '在对话台就地批准')
+        : await wakerApi.rejectToolCall(approvalId, '在对话台拒绝');
+      notify(approve ? '已批准并恢复推理' : '已拒绝该高危调用');
+      upsertThreadMessage(activeThreadId, effectiveEmpId, {
+        id: `resumed-${Date.now()}`,
+        role: 'assistant',
+        content:
+          outcome.reply_text ||
+          (approve ? '工具已批准执行并完成推理。' : '已安全拒绝该工具调用。'),
+        pendingApprovals: outcome.pending_approvals,
+        runId: outcome.run_id,
+        ts: new Date().toISOString(),
+      });
+      void queryClient.invalidateQueries({ queryKey: ['approvals'] });
+      void refetchSessionApprovals();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '审批失败', 'error');
+    }
+  };
+
+  const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeThreadId) return;
+    try {
+      await wakerApi.uploadThreadFile(activeThreadId, file);
+      notify(`已上传文件到线程工作区：${file.name}`);
+      setDrawerOpen(true);
+      void refetchUploads();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '上传失败', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleShareThread = async () => {
+    try {
+      const share = await wakerApi.createThreadShare(activeThreadId);
+      const url = `${window.location.origin}/api/shares/${share.share_token}`;
+      setShareUrl(url);
+      void navigator.clipboard.writeText(url);
+      notify('只读快照分享链接已创建并复制');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '创建分享失败', 'error');
+    }
+  };
+
+  const handleFeedback = async (msgId: string, runId: string | undefined, rating: number) => {
+    if (!runId) return;
+    try {
+      await wakerApi.upsertRunFeedback(activeThreadId, runId, rating);
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.threadId !== activeThreadId
+            ? t
+            : {
+                ...t,
+                messages: t.messages.map((m) =>
+                  m.id === msgId ? { ...m, feedbackRating: rating } : m,
+                ),
+              },
+        ),
+      );
+      notify(rating > 0 ? '感谢认可！' : '已记录负面反馈');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '提交反馈失败', 'error');
+    }
+  };
+
+  const handleSaveArtifact = async () => {
+    if (!editingArtifact) return;
+    try {
+      await wakerApi.updateThreadArtifact(
+        activeThreadId,
+        editingArtifact.path,
+        editingArtifact.content,
+      );
+      notify(`产物已保存：${editingArtifact.path}`);
+      setEditingArtifact(null);
+      void refetchArtifacts();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '保存产物失败', 'error');
+    }
+  };
+
+  const messages = activeThread?.messages ?? [];
+
+  return (
+    <div className="flex h-full min-h-0">
+      {/* 左侧线程列表 */}
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] md:flex">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-3">
+          <span className="text-xs font-semibold">会话线程 ({threads.length})</span>
+          <button
+            type="button"
+            onClick={handleNewThread}
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand-soft)] px-2 py-1 text-[11px] font-medium text-[var(--brand)] hover:opacity-90"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            新会话
+          </button>
+        </div>
+        <div className="flex-1 space-y-1 overflow-y-auto p-2">
+          {threads.length === 0 ? (
+            <div className="p-3 text-xs text-[var(--text-muted)]">
+              发送首条消息即可自动建立线程与断点续跑记忆。
+            </div>
+          ) : (
+            threads.map((t) => {
+              const active = t.threadId === activeThreadId;
+              return (
+                <div
+                  key={t.threadId}
+                  className={`group flex items-center justify-between rounded-xl px-2.5 py-2 text-xs transition ${
+                    active
+                      ? 'bg-[var(--brand-soft)] text-[var(--brand)]'
+                      : 'hover:bg-[var(--bg-subtle)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveThreadId(t.threadId);
+                      setSelectedEmpId(t.employeeId);
+                      setShareUrl('');
+                    }}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="truncate font-medium">{t.title}</div>
+                    <div className="font-mono-num truncate text-[10px] text-[var(--text-muted)]">
+                      {t.employeeId} · {t.messages.length} 条
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteThread(t.threadId)}
+                    className="rounded p-1 opacity-0 transition group-hover:opacity-100 hover:bg-rose-500/10 hover:text-rose-600"
+                    title="移除本地记录"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </aside>
+
+      {/* 中间对话区 */}
+      <div className="flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
+        {/* 顶栏控制条 */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="text-[var(--text-muted)]">数字员工:</label>
+            <select
+              value={effectiveEmpId}
+              onChange={(e) => {
+                const nextEmp = e.target.value;
+                setSelectedEmpId(nextEmp);
+                setThreads((prev) =>
+                  prev.map((t) =>
+                    t.threadId === activeThreadId ? { ...t, employeeId: nextEmp } : t,
+                  ),
+                );
+              }}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium outline-none focus:border-[var(--brand)]"
+            >
+              {employees.map((emp) => (
+                <option key={emp.employee_id} value={emp.employee_id}>
+                  {emp.name} ({emp.employee_id})
+                </option>
+              ))}
+            </select>
+
+            <div className="flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setExecMode('agui')}
+                className={`rounded-md px-2 py-0.5 font-medium ${
+                  execMode === 'agui'
+                    ? 'bg-[var(--brand)] text-white'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                AG-UI SSE 流式
+              </button>
+              <button
+                type="button"
+                onClick={() => setExecMode('hitl')}
+                className={`rounded-md px-2 py-0.5 font-medium ${
+                  execMode === 'hitl'
+                    ? 'bg-amber-500 text-white'
+                    : 'text-[var(--text-muted)]'
+                }`}
+              >
+                HITL 守护模式
+              </button>
+            </div>
+            <span className="font-mono-num hidden text-[10px] text-[var(--text-muted)] lg:inline">
+              session: {activeThreadId}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleShareThread()}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 hover:bg-[var(--bg-subtle)]"
+              title="生成只读线程快照分享链接"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">分享快照</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 hover:bg-[var(--bg-subtle)]"
+            >
+              {drawerOpen ? (
+                <PanelRightClose className="h-3.5 w-3.5" />
+              ) : (
+                <PanelRightOpen className="h-3.5 w-3.5" />
+              )}
+              <span className="hidden sm:inline">工作区产物</span>
+            </button>
+          </div>
+        </div>
+
+        {shareUrl && (
+          <div className="flex items-center justify-between border-b border-[var(--brand)]/25 bg-[var(--brand-soft)] px-4 py-1.5 text-xs">
+            <span className="truncate">
+              分享链接已生成：<code className="font-mono-num">{shareUrl}</code>
+            </span>
+            <button
+              type="button"
+              onClick={() => setShareUrl('')}
+              className="text-[var(--text-muted)] hover:underline"
+            >
+              收起
+            </button>
+          </div>
+        )}
+
+        {/* 消息流 */}
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+          {messages.length === 0 && !liveAssistant && (
+            <div className="mx-auto mt-12 max-w-lg rounded-2xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 text-center">
+              <div className="text-sm font-semibold">与 {effectiveEmpId} 开始协同</div>
+              <p className="mt-1.5 text-xs text-[var(--text-muted)]">
+                支持 AgentScope AG-UI 实时 SSE 流式推理、工具调用追踪、文件上传挂载、高危工具 HITL 挂起审批及多轮 Redis/Memory 状态断点续跑。
+              </p>
+            </div>
+          )}
+
+          {messages.map((m) => (
+            <div
+              key={m.id}
+              className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
+            >
+              <div
+                className={`max-w-3xl rounded-2xl px-4 py-3 text-sm ${
+                  m.role === 'user'
+                    ? 'bg-[var(--brand)] text-white'
+                    : m.role === 'system'
+                      ? 'border border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-200'
+                      : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+                }`}
+              >
+                {m.reasoning && <ReasoningFold text={m.reasoning} />}
+                {m.toolCalls && m.toolCalls.length > 0 && (
+                  <ToolCallsFold calls={m.toolCalls} />
+                )}
+                {m.role === 'user' ? (
+                  <div className="whitespace-pre-wrap">{m.content}</div>
+                ) : (
+                  <MarkdownView content={m.content} />
+                )}
+
+                {m.pendingApprovals && m.pendingApprovals.length > 0 && (
+                  <div className="mt-3 space-y-2 border-t border-[var(--border-subtle)] pt-3">
+                    {m.pendingApprovals.map((ap) => (
+                      <div
+                        key={ap.id}
+                        className="rounded-xl border border-amber-500/40 bg-amber-500/8 p-3 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 font-semibold">
+                            <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
+                            高危工具审批：{ap.tool_name}
+                          </span>
+                          <StatusBadge status={ap.risk_level} />
+                        </div>
+                        <pre className="font-mono-num mt-1.5 overflow-x-auto rounded bg-[var(--bg-canvas)] p-2 text-[11px]">
+                          {JSON.stringify(ap.tool_args, null, 2)}
+                        </pre>
+                        {ap.status === 'pending' && (
+                          <div className="mt-2 flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void handleInlineDecision(ap.id, true)}
+                              className="rounded-lg bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-700"
+                            >
+                              批准并恢复执行
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleInlineDecision(ap.id, false)}
+                              className="rounded-lg border border-rose-500/35 px-3 py-1 font-medium text-rose-600 hover:bg-rose-500/10"
+                            >
+                              拒绝
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {m.role === 'assistant' && m.runId && (
+                  <div className="mt-2 flex items-center justify-between border-t border-[var(--border-subtle)] pt-1.5 text-[11px] text-[var(--text-muted)]">
+                    <span>{formatTime(m.ts)}</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleFeedback(m.id, m.runId, 1)}
+                        className={`rounded p-1 hover:bg-[var(--bg-subtle)] ${
+                          m.feedbackRating === 1 ? 'text-emerald-600' : ''
+                        }`}
+                        title="赞"
+                      >
+                        <ThumbsUp className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleFeedback(m.id, m.runId, -1)}
+                        className={`rounded p-1 hover:bg-[var(--bg-subtle)] ${
+                          m.feedbackRating === -1 ? 'text-rose-600' : ''
+                        }`}
+                        title="踩"
+                      >
+                        <ThumbsDown className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+
+          {liveAssistant && (
+            <div className="flex justify-start">
+              <div className="max-w-3xl rounded-2xl border border-[var(--brand)]/40 bg-[var(--bg-surface)] px-4 py-3 text-sm">
+                {liveAssistant.reasoning && <ReasoningFold text={liveAssistant.reasoning} defaultOpen />}
+                {liveAssistant.toolCalls.length > 0 && (
+                  <ToolCallsFold calls={liveAssistant.toolCalls} />
+                )}
+                <MarkdownView
+                  content={liveAssistant.text || '正在思考与调用工具中...'}
+                />
+              </div>
+            </div>
+          )}
+
+          <div ref={bottomRef} />
+        </div>
+
+        {/* 底部输入框 */}
+        <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5">
+          <input
+            ref={fileInputRef}
+            type="file"
+            className="hidden"
+            onChange={(e) => void handleUploadFile(e)}
+          />
+          <div className="mx-auto flex max-w-4xl items-end gap-2">
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="rounded-xl border border-[var(--border-subtle)] p-2.5 text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+              title="上传附件到当前线程"
+            >
+              <Paperclip className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              disabled={polishing || !input.trim()}
+              onClick={() => void handlePolish()}
+              className="rounded-xl border border-[var(--border-subtle)] p-2.5 text-[var(--text-secondary)] hover:border-[var(--brand)] hover:text-[var(--brand)] disabled:opacity-40"
+              title="AI 润色提示词"
+            >
+              <Sparkles className="h-4 w-4" />
+            </button>
+            <textarea
+              rows={2}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSend();
+                }
+              }}
+              placeholder={`向 ${effectiveEmpId} 下达任务（Enter 发送，Shift+Enter 换行）...`}
+              className="min-h-10 flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2 text-sm outline-none focus:border-[var(--brand)]"
+            />
+            {streaming ? (
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                className="inline-flex h-10 items-center gap-1 rounded-xl bg-rose-600 px-4 text-xs font-medium text-white hover:bg-rose-700"
+              >
+                <Square className="h-3.5 w-3.5" />
+                停止
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!input.trim()}
+                onClick={() => void handleSend()}
+                className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[var(--brand)] px-4 text-xs font-medium text-white hover:bg-[var(--brand-hover)] disabled:opacity-45"
+              >
+                <Send className="h-3.5 w-3.5" />
+                发送
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 右侧工作区与产物抽屉 */}
+      {drawerOpen && (
+        <aside className="w-80 shrink-0 space-y-4 overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-xs">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold">线程工作区与产物</span>
+            <a
+              href={`/api/threads/${encodeURIComponent(activeThreadId)}/artifacts/archive`}
+              className="inline-flex items-center gap-1 text-[var(--brand)] hover:underline"
+            >
+              <Download className="h-3 w-3" />
+              打包下载
+            </a>
+          </div>
+
+          {/* 绑定项目提示 */}
+          <div className="rounded-xl bg-[var(--bg-subtle)] p-2.5">
+            <div className="mb-1 flex items-center gap-1 font-medium text-[var(--text-secondary)]">
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span>当前项目数：{projects.length}</span>
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              可在「项目工作区」将项目文档挂载到本线程。
+            </div>
+          </div>
+
+          {/* 线程审批状态 */}
+          {sessionApprovals.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="font-semibold text-[var(--text-secondary)]">
+                本会话审批记录 ({sessionApprovals.length})
+              </div>
+              {sessionApprovals.map((ap) => (
+                <div
+                  key={ap.id}
+                  className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5"
+                >
+                  <span className="font-mono-num truncate">{ap.tool_name}</span>
+                  <StatusBadge status={ap.status} />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* 上传文件 */}
+          <div className="space-y-1.5">
+            <div className="font-semibold text-[var(--text-secondary)]">
+              已上传文件 ({threadUploads.length})
+            </div>
+            {threadUploads.length === 0 ? (
+              <div className="text-[var(--text-muted)]">暂无上传文件</div>
+            ) : (
+              threadUploads.map((f) => (
+                <div
+                  key={f.filename}
+                  className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{f.filename}</div>
+                    <div className="text-[10px] text-[var(--text-muted)]">
+                      {formatBytes(f.size)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void wakerApi.deleteThreadUpload(activeThreadId, f.filename).then(() => {
+                        notify('文件已删除');
+                        void refetchUploads();
+                      })
+                    }
+                    className="rounded p-1 text-[var(--text-muted)] hover:text-rose-600"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          {/* 产物列表 */}
+          <div className="space-y-1.5">
+            <div className="font-semibold text-[var(--text-secondary)]">
+              生成产物 ({threadArtifacts.length})
+            </div>
+            {threadArtifacts.length === 0 ? (
+              <div className="text-[var(--text-muted)]">暂无生成产物</div>
+            ) : (
+              threadArtifacts.map((a) => (
+                <div
+                  key={a.path}
+                  className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5"
+                >
+                  <a
+                    href={a.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex min-w-0 flex-1 items-center gap-1.5 hover:text-[var(--brand)]"
+                  >
+                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{a.path}</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void fetch(a.url, { credentials: 'same-origin' })
+                        .then((r) => r.text())
+                        .then((txt) => setEditingArtifact({ path: a.path, content: txt }))
+                    }
+                    className="ml-2 text-[11px] text-[var(--brand)] hover:underline"
+                  >
+                    编辑
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
+
+          {editingArtifact && (
+            <div className="space-y-2 rounded-xl border border-[var(--brand)]/35 bg-[var(--bg-canvas)] p-3">
+              <div className="font-mono-num truncate font-semibold">
+                编辑：{editingArtifact.path}
+              </div>
+              <textarea
+                rows={8}
+                value={editingArtifact.content}
+                onChange={(e) =>
+                  setEditingArtifact({ ...editingArtifact, content: e.target.value })
+                }
+                className="font-mono-num w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 text-[11px] outline-none"
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingArtifact(null)}
+                  className="rounded border border-[var(--border-subtle)] px-2.5 py-1"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleSaveArtifact()}
+                  className="rounded bg-[var(--brand)] px-2.5 py-1 font-medium text-white"
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+          )}
+        </aside>
+      )}
+    </div>
+  );
+}
+
+function ReasoningFold({ text, defaultOpen = false }: { text: string; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="mb-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center gap-1.5 font-medium text-[var(--text-secondary)]"
+      >
+        {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+        <span>思考推理过程</span>
+      </button>
+      {open && (
+        <pre className="mt-1.5 whitespace-pre-wrap text-[11px] leading-relaxed text-[var(--text-muted)]">
+          {text}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function ToolCallsFold({ calls }: { calls: ChatToolCall[] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="mb-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-xs">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between text-[var(--text-secondary)]"
+      >
+        <span className="inline-flex items-center gap-1.5 font-medium">
+          <Wrench className="h-3.5 w-3.5 text-[var(--brand)]" />
+          工具调用 ({calls.length})
+        </span>
+        {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+      </button>
+      {open && (
+        <div className="mt-2 space-y-2">
+          {calls.map((tc) => (
+            <div
+              key={tc.id}
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-mono-num font-semibold">{tc.name}</span>
+                <StatusBadge status={tc.finished ? 'completed' : 'running'} />
+              </div>
+              {tc.args && (
+                <pre className="font-mono-num mt-1 overflow-x-auto text-[10px] text-[var(--text-muted)]">
+                  参数：{tc.args}
+                </pre>
+              )}
+              {tc.result && (
+                <pre className="font-mono-num mt-1 max-h-32 overflow-auto text-[10px] text-emerald-700 dark:text-emerald-300">
+                  结果：{tc.result}
+                </pre>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
