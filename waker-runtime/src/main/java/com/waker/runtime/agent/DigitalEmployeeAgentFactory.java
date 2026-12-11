@@ -6,6 +6,7 @@ import com.waker.knowledge.tool.WakerKnowledgeTools;
 import com.waker.runtime.config.WakerRuntimeProperties;
 import com.waker.runtime.employee.DigitalEmployeeProfile;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
+import com.waker.runtime.hitl.HitlToolApprovalHook;
 import com.waker.runtime.llm.WakerLlmModelFactory;
 import com.waker.runtime.mcp.McpClientManager;
 import com.waker.runtime.mcp.McpServerConfig;
@@ -53,6 +54,7 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
     private final SkillCatalog skillCatalog;
     private final WakerSandboxToolkitFactory sandboxToolkitFactory;
     private final KnowledgeToolFactory knowledgeToolFactory;
+    private final HitlToolApprovalHook hitlToolApprovalHook;
 
     private final ConcurrentHashMap<String, ManagedAgent> managedAgents = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ReentrantLock> employeeLocks = new ConcurrentHashMap<>();
@@ -96,6 +98,30 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             SkillCatalog skillCatalog,
             WakerSandboxToolkitFactory sandboxToolkitFactory,
             KnowledgeToolFactory knowledgeToolFactory) {
+        this(
+                employeeRegistry,
+                modelFactory,
+                properties,
+                stateStore,
+                studioLifecycle,
+                mcpClientManager,
+                skillCatalog,
+                sandboxToolkitFactory,
+                knowledgeToolFactory,
+                null);
+    }
+
+    public DigitalEmployeeAgentFactory(
+            DigitalEmployeeRegistry employeeRegistry,
+            WakerLlmModelFactory modelFactory,
+            WakerRuntimeProperties properties,
+            AgentStateStore stateStore,
+            AgentScopeStudioLifecycle studioLifecycle,
+            McpClientManager mcpClientManager,
+            SkillCatalog skillCatalog,
+            WakerSandboxToolkitFactory sandboxToolkitFactory,
+            KnowledgeToolFactory knowledgeToolFactory,
+            HitlToolApprovalHook hitlToolApprovalHook) {
         this.employeeRegistry = Objects.requireNonNull(employeeRegistry, "employeeRegistry must not be null");
         this.modelFactory = Objects.requireNonNull(modelFactory, "modelFactory must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
@@ -105,6 +131,7 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
         this.skillCatalog = skillCatalog;
         this.sandboxToolkitFactory = sandboxToolkitFactory;
         this.knowledgeToolFactory = knowledgeToolFactory;
+        this.hitlToolApprovalHook = hitlToolApprovalHook;
     }
 
     /**
@@ -296,6 +323,9 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
 
             Optional<Hook> studioHook = studioLifecycle.messageHook();
             studioHook.ifPresent(builder::hook);
+            if (hitlToolApprovalHook != null) {
+                builder.hook(hitlToolApprovalHook.boundToEmployee(profile.employeeId()));
+            }
 
             HarnessAgent agent = builder.build();
             log.info(
