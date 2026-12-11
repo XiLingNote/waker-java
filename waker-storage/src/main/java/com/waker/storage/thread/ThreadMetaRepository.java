@@ -1,0 +1,30 @@
+package com.waker.storage.thread;
+
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * Repository contract for conversation thread metadata ({@code threads_meta}).
+ */
+public interface ThreadMetaRepository {
+
+    void create(ThreadMetaRecord thread);
+
+    Optional<ThreadMetaRecord> findById(String threadId);
+
+    Optional<ThreadMetaRecord> findByIdAndUser(String threadId, String userId);
+
+    List<ThreadMetaRecord> listByUser(String userId, int limit, int offset);
+
+    List<ThreadMetaRecord> listByProjectAndUser(String projectId, String userId, int limit, int offset);
+
+    int updateProjectId(String threadId, String userId, String projectId);
+
+    int updateStatus(String threadId, String status);
+
+    int incrementMessageSeq(String threadId, long delta);
+
+    int updateTitle(String threadId, String userId, String title);
+
+    int softDelete(String threadId, String userId);
+}

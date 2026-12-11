@@ -12,7 +12,8 @@ public record WakerRuntimeProperties(
         String defaultModel,
         int maxConcurrentLlmCalls,
         LlmProperties llm,
-        StudioProperties studio) {
+        StudioProperties studio,
+        StateStoreProperties stateStore) {
 
     @ConstructorBinding
     public WakerRuntimeProperties {
@@ -31,15 +32,38 @@ public record WakerRuntimeProperties(
         if (studio == null) {
             studio = StudioProperties.defaults();
         }
+        if (stateStore == null) {
+            stateStore = StateStoreProperties.defaults();
+        }
     }
 
     public WakerRuntimeProperties(String workspaceRoot, String defaultModel, int maxConcurrentLlmCalls) {
-        this(workspaceRoot, defaultModel, maxConcurrentLlmCalls, LlmProperties.defaults(), StudioProperties.defaults());
+        this(
+                workspaceRoot,
+                defaultModel,
+                maxConcurrentLlmCalls,
+                LlmProperties.defaults(),
+                StudioProperties.defaults(),
+                StateStoreProperties.defaults());
+    }
+
+    public WakerRuntimeProperties(
+            String workspaceRoot,
+            String defaultModel,
+            int maxConcurrentLlmCalls,
+            LlmProperties llm,
+            StudioProperties studio) {
+        this(workspaceRoot, defaultModel, maxConcurrentLlmCalls, llm, studio, StateStoreProperties.defaults());
     }
 
     public static WakerRuntimeProperties defaults() {
         return new WakerRuntimeProperties(
-                ".waker/workspace", "gemini-3.5-flash-lite", 2, LlmProperties.defaults(), StudioProperties.defaults());
+                ".waker/workspace",
+                "gemini-3.5-flash-lite",
+                2,
+                LlmProperties.defaults(),
+                StudioProperties.defaults(),
+                StateStoreProperties.defaults());
     }
 
     /**
@@ -126,6 +150,37 @@ public record WakerRuntimeProperties(
 
         public static StudioProperties defaults() {
             return new StudioProperties(false, "http://127.0.0.1:3000", null, "waker-java", "waker-runtime", 2, 1);
+        }
+    }
+
+    /**
+     * AgentScope {@code AgentStateStore} persistence backend configuration ({@code memory} | {@code redis} | {@code file}).
+     */
+    public record StateStoreProperties(String type, String keyPrefix, long ttlSeconds, String fileRoot) {
+
+        public StateStoreProperties {
+            if (type == null || type.isBlank()) {
+                type = "memory";
+            } else {
+                type = type.trim();
+            }
+            if (keyPrefix == null || keyPrefix.isBlank()) {
+                keyPrefix = "waker:agent:state";
+            } else {
+                keyPrefix = keyPrefix.trim();
+            }
+            if (ttlSeconds < 0L) {
+                ttlSeconds = 0L;
+            }
+            if (fileRoot == null || fileRoot.isBlank()) {
+                fileRoot = ".waker/state";
+            } else {
+                fileRoot = fileRoot.trim();
+            }
+        }
+
+        public static StateStoreProperties defaults() {
+            return new StateStoreProperties("memory", "waker:agent:state", 604_800L, ".waker/state");
         }
     }
 }
