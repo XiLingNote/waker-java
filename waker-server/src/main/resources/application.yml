@@ -13,6 +13,11 @@ spring:
     password: ${DB_PASSWORD:change_me}
   flyway:
     enabled: true
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
 
 waker:
   auth:
@@ -42,6 +47,11 @@ waker:
       run-name: ${AGENTSCOPE_STUDIO_RUN_NAME:waker-runtime}
       max-retries: 2
       reconnect-attempts: 1
+    state-store:
+      type: ${WAKER_STATE_STORE_TYPE:memory}
+      key-prefix: ${WAKER_STATE_STORE_KEY_PREFIX:waker:agent:state}
+      ttl-seconds: ${WAKER_STATE_STORE_TTL_SECONDS:604800}
+      file-root: ${WAKER_STATE_STORE_FILE_ROOT:.waker/state}
 
 agentscope:
   agui:
