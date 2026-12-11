@@ -9,6 +9,14 @@ spring:
     enabled: false
 
 waker:
+  auth:
+    enabled: true
+    jwt-secret: test-secret-key-with-more-than-32-characters-123456
+    token-ttl-seconds: 3600
+    max-failed-attempts: 3
+    lock-window-seconds: 60
+    allow-registration: true
+    pat-prefix: wkp_
   runtime:
     workspace-root: ${java.io.tmpdir}/waker-java-test-workspace
     default-model: test-model
@@ -31,3 +39,9 @@ agentscope:
     default-agent-id: general-assistant
     enable-path-routing: true
     emit-token-usage: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
