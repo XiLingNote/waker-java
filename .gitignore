@@ -7,3 +7,7 @@ target/
 !.env.example
 *.log
 .DS_Store
+.waker/
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
