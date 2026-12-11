@@ -1,0 +1,33 @@
+server:
+  port: ${SERVER_PORT:8010}
+
+spring:
+  application:
+    name: waker-java
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://127.0.0.1:5432/waker_java}
+    username: ${DB_USERNAME:waker}
+    password: ${DB_PASSWORD:change_me}
+  flyway:
+    enabled: true
+
+waker:
+  runtime:
+    workspace-root: .waker/workspace
+    default-model: ${LLM_DEFAULT_MODEL:gemini-3.5-flash-lite}
+    max-concurrent-llm-calls: ${LLM_MAX_CONCURRENT_CALLS:2}
+
+agentscope:
+  agui:
+    path-prefix: /agui
+    cors-enabled: true
+    server-side-memory: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
