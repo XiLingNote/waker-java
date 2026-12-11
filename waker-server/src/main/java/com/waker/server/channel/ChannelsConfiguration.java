@@ -1,0 +1,302 @@
+package com.waker.server.channel;
+
+import com.waker.common.trace.TraceContext;
+import com.waker.runtime.agent.DigitalEmployeeAgentFactory;
+import com.waker.runtime.employee.DigitalEmployeeRegistry;
+import com.waker.server.auth.AuthProperties;
+import com.waker.server.channel.bus.ChannelMessageBus;
+import com.waker.server.channel.core.ChannelService;
+import com.waker.server.channel.dingtalk.DingTalkStreamChannel;
+import com.waker.server.channel.dingtalk.DingTalkStreamTransport;
+import com.waker.server.channel.policy.ChannelAgentBridge;
+import com.waker.server.channel.policy.ChannelDedupeStore;
+import com.waker.server.channel.policy.EmployeeMentionResolver;
+import com.waker.server.channel.policy.ProactiveImDispatcher;
+import com.waker.server.channel.policy.ProactiveSessionTracker;
+import com.waker.server.channel.policy.WakerChannelAgentBridge;
+import com.waker.server.channel.policy.WakerChannelRunPolicy;
+import com.waker.server.channel.wechat.WechatApiClient;
+import com.waker.server.channel.wechat.WechatQrLoginManager;
+import com.waker.server.channel.wechat.WechatStreamChannel;
+import com.waker.server.model.ModelCatalogService;
+import com.waker.storage.channel.ChannelConnectCodeRepository;
+import com.waker.storage.channel.ChannelConnectionRepository;
+import com.waker.storage.channel.ChannelRuntimeConfigRepository;
+import com.waker.storage.channel.ChannelSecretCrypto;
+import com.waker.storage.channel.ChannelThreadBindingRepository;
+import com.waker.storage.channel.InMemoryChannelConnectCodeRepository;
+import com.waker.storage.channel.InMemoryChannelConnectionRepository;
+import com.waker.storage.channel.InMemoryChannelRuntimeConfigRepository;
+import com.waker.storage.channel.InMemoryChannelThreadBindingRepository;
+import com.waker.storage.channel.JdbcChannelConnectCodeRepository;
+import com.waker.storage.channel.JdbcChannelConnectionRepository;
+import com.waker.storage.channel.JdbcChannelRuntimeConfigRepository;
+import com.waker.storage.channel.JdbcChannelThreadBindingRepository;
+import com.waker.storage.scheduler.NotificationOutboxRepository;
+import com.waker.storage.signal.ProactiveDigestRepository;
+import com.waker.storage.thread.ThreadMetaRepository;
+import io.agentscope.core.state.AgentStateStore;
+import java.time.Clock;
+import java.util.LinkedHashSet;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
+
+/**
+ * Spring configuration assembling S10 IM channel storage repositories (JDBC when a {@link JdbcTemplate} is present,
+ * thread-safe {@code InMemory*} fallback otherwise), message bus, DingTalk/WeChat Stream connectors, {@code @employee}
+ * task routing, and proactive IM briefing dispatch without modifying shared core auto-configurations.
+ */
+@Configuration(proxyBeanMethods = false)
+@EnableConfigurationProperties(ChannelsProperties.class)
+public class ChannelsConfiguration {
+
+    @Bean
+    @ConditionalOnMissingBean(ChannelSecretCrypto.class)
+    public ChannelSecretCrypto channelSecretCrypto(
+            ChannelsProperties properties, ObjectProvider<AuthProperties> authPropertiesProvider) {
+        String key = properties.secretEncryptionKey();
+        if (key == null || key.isBlank()) {
+            AuthProperties authProps = authPropertiesProvider.getIfAvailable();
+            if (authProps != null
+                    && authProps.jwtSecret() != null
+                    && !authProps.jwtSecret().isBlank()) {
+                key = "waker-channel-crypto:" + authProps.jwtSecret();
+            }
+        }
+        return ChannelSecretCrypto.withKey(key);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ChannelThreadBindingRepository.class)
+    public ChannelThreadBindingRepository channelThreadBindingRepository(
+            ObjectProvider<JdbcTemplate> jdbcTemplateProvider) {
+        JdbcTemplate jdbcTemplate = jdbcTemplateProvider.getIfAvailable();
+        return jdbcTemplate != null
+                ? new JdbcChannelThreadBindingRepository(jdbcTemplate)
+                : new InMemoryChannelThreadBindingRepository();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ChannelConnectionRepository.class)
+    public ChannelConnectionRepository channelConnectionRepository(ObjectProvider<JdbcTemplate> jdbcTemplateProvider) {
+        JdbcTemplate jdbcTemplate = jdbcTemplateProvider.getIfAvailable();
+        return jdbcTemplate != null
+                ? new JdbcChannelConnectionRepository(jdbcTemplate)
+                : new InMemoryChannelConnectionRepository();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ChannelConnectCodeRepository.class)
+    public ChannelConnectCodeRepository channelConnectCodeRepository(
+            ObjectProvider<JdbcTemplate> jdbcTemplateProvider) {
+        JdbcTemplate jdbcTemplate = jdbcTemplateProvider.getIfAvailable();
+        return jdbcTemplate != null
+                ? new JdbcChannelConnectCodeRepository(jdbcTemplate)
+                : new InMemoryChannelConnectCodeRepository();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ChannelRuntimeConfigRepository.class)
+    public ChannelRuntimeConfigRepository channelRuntimeConfigRepository(
+            ObjectProvider<JdbcTemplate> jdbcTemplateProvider, ChannelSecretCrypto secretCrypto) {
+        JdbcTemplate jdbcTemplate = jdbcTemplateProvider.getIfAvailable();
+        return jdbcTemplate != null
+                ? new JdbcChannelRuntimeConfigRepository(jdbcTemplate, secretCrypto)
+                : new InMemoryChannelRuntimeConfigRepository(secretCrypto);
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean(ChannelMessageBus.class)
+    public ChannelMessageBus channelMessageBus() {
+        return new ChannelMessageBus();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ChannelDedupeStore.class)
+    public ChannelDedupeStore channelDedupeStore() {
+        return new ChannelDedupeStore();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ProactiveSessionTracker.class)
+    public ProactiveSessionTracker proactiveSessionTracker() {
+        return new ProactiveSessionTracker();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(DingTalkStreamTransport.class)
+    public DingTalkStreamTransport dingTalkStreamTransport() {
+        return new DingTalkStreamTransport.SdkTransport();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(WechatApiClient.class)
+    public WechatApiClient wechatApiClient() {
+        return new WechatApiClient.HttpWechatApiClient();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(DingTalkStreamChannel.class)
+    public DingTalkStreamChannel dingTalkStreamChannel(ChannelMessageBus bus, DingTalkStreamTransport transport) {
+        return new DingTalkStreamChannel(bus, transport);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(WechatStreamChannel.class)
+    public WechatStreamChannel wechatStreamChannel(ChannelMessageBus bus, WechatApiClient apiClient) {
+        return new WechatStreamChannel(bus, apiClient);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(WechatQrLoginManager.class)
+    public WechatQrLoginManager wechatQrLoginManager(WechatApiClient apiClient) {
+        return new WechatQrLoginManager(apiClient);
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean(ChannelService.class)
+    public ChannelService channelService(
+            ChannelMessageBus bus,
+            DingTalkStreamChannel dingTalkStreamChannel,
+            WechatStreamChannel wechatStreamChannel) {
+        ChannelService service = new ChannelService(bus);
+        service.registerAdapter(dingTalkStreamChannel);
+        service.registerAdapter(wechatStreamChannel);
+        return service;
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ChannelAgentBridge.class)
+    public WakerChannelAgentBridge wakerChannelAgentBridge(
+            DigitalEmployeeRegistry employeeRegistry,
+            DigitalEmployeeAgentFactory agentFactory,
+            ObjectProvider<ThreadMetaRepository> threadMetaRepositoryProvider,
+            ObjectProvider<ProactiveDigestRepository> digestRepositoryProvider,
+            ObjectProvider<AgentStateStore> stateStoreProvider,
+            ObjectProvider<ModelCatalogService> modelCatalogServiceProvider) {
+        return new WakerChannelAgentBridge(
+                employeeRegistry,
+                agentFactory,
+                threadMetaRepositoryProvider.getIfAvailable(),
+                digestRepositoryProvider.getIfAvailable(),
+                stateStoreProvider.getIfAvailable(),
+                modelCatalogServiceProvider.getIfAvailable());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(WakerChannelRunPolicy.class)
+    public WakerChannelRunPolicy wakerChannelRunPolicy(
+            ChannelMessageBus bus,
+            ChannelConnectCodeRepository connectCodeRepository,
+            ChannelConnectionRepository connectionRepository,
+            ChannelThreadBindingRepository threadBindingRepository,
+            ObjectProvider<ProactiveDigestRepository> digestRepositoryProvider,
+            DigitalEmployeeRegistry employeeRegistry,
+            ChannelAgentBridge agentBridge,
+            ProactiveSessionTracker sessionTracker,
+            ChannelDedupeStore dedupeStore,
+            ChannelsProperties properties) {
+        Set<String> mergedAliases = new LinkedHashSet<>(EmployeeMentionResolver.DEFAULT_BOT_ALIASES);
+        if (properties.botAliases() != null) {
+            for (String alias : properties.botAliases()) {
+                if (alias != null && !alias.isBlank()) {
+                    mergedAliases.add(alias.trim().toLowerCase());
+                }
+            }
+        }
+        return new WakerChannelRunPolicy(
+                bus,
+                connectCodeRepository,
+                connectionRepository,
+                threadBindingRepository,
+                digestRepositoryProvider.getIfAvailable(),
+                employeeRegistry,
+                agentBridge,
+                sessionTracker,
+                dedupeStore,
+                Set.copyOf(mergedAliases));
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ProactiveImDispatcher.class)
+    public ProactiveImDispatcher proactiveImDispatcher(
+            NotificationOutboxRepository outboxRepository,
+            ProactiveDigestRepository digestRepository,
+            ChannelConnectionRepository connectionRepository,
+            ChannelThreadBindingRepository threadBindingRepository,
+            ObjectProvider<ThreadMetaRepository> threadMetaRepositoryProvider,
+            ChannelService channelService,
+            ProactiveSessionTracker sessionTracker,
+            ObjectProvider<Clock> clockProvider) {
+        return new ProactiveImDispatcher(
+                outboxRepository,
+                digestRepository,
+                connectionRepository,
+                threadBindingRepository,
+                threadMetaRepositoryProvider.getIfAvailable(),
+                channelService,
+                sessionTracker,
+                clockProvider.getIfAvailable(Clock::systemUTC));
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ChannelGatewayService.class)
+    public ChannelGatewayService channelGatewayService(
+            ChannelsProperties properties,
+            ChannelService channelService,
+            WechatQrLoginManager wechatQrLoginManager,
+            ChannelConnectionRepository connectionRepository,
+            ChannelConnectCodeRepository connectCodeRepository,
+            ChannelRuntimeConfigRepository runtimeConfigRepository,
+            ObjectProvider<ProactiveImDispatcher> proactiveImDispatcherProvider,
+            ObjectProvider<ProactiveDigestRepository> proactiveDigestRepositoryProvider) {
+        return new ChannelGatewayService(
+                properties,
+                channelService,
+                wechatQrLoginManager,
+                connectionRepository,
+                connectCodeRepository,
+                runtimeConfigRepository,
+                proactiveImDispatcherProvider.getIfAvailable(),
+                proactiveDigestRepositoryProvider.getIfAvailable());
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnProperty(prefix = "waker.channels", name = "proactive-dispatch-enabled", havingValue = "true")
+    static class ProactiveImDispatchPollingConfiguration {
+
+        @Bean
+        ProactiveImDispatchPoller proactiveImDispatchPoller(ProactiveImDispatcher dispatcher) {
+            return new ProactiveImDispatchPoller(dispatcher);
+        }
+    }
+
+    static final class ProactiveImDispatchPoller {
+
+        private static final Logger log = LoggerFactory.getLogger(ProactiveImDispatchPoller.class);
+        private final ProactiveImDispatcher dispatcher;
+
+        ProactiveImDispatchPoller(ProactiveImDispatcher dispatcher) {
+            this.dispatcher = dispatcher;
+        }
+
+        @Scheduled(fixedDelayString = "${waker.channels.poll-interval-ms:30000}")
+        void poll() {
+            try (TraceContext.Scope ignored =
+                    TraceContext.newTrace("system-im-dispatch").openScope()) {
+                dispatcher.dispatchPendingOutbox(50);
+            } catch (Exception ex) {
+                log.error("Proactive IM outbox dispatch poller error", ex);
+            }
+        }
+    }
+}
