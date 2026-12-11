@@ -34,6 +34,12 @@ waker:
       enabled: false
     state-store:
       type: memory
+  workspace:
+    data-dir: ${java.io.tmpdir}/waker-java-test-workspace-data
+  proactive:
+    scheduler-enabled: false
+    relevance-threshold: 0.65
+    daily-budget-limit: 100
 
 agentscope:
   agui:

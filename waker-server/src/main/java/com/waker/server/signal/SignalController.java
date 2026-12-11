@@ -189,6 +189,17 @@ public final class SignalController {
         SignalSourceRecord source = sourceRepository
                 .findById(sourceId)
                 .orElseThrow(() -> new WakerException(ErrorCode.NOT_FOUND, "Signal source not found: " + sourceId));
+        AuthenticatedUser caller = AuthContext.current();
+        String secret = WebhookSignatureVerifier.extractSecretFromConfig(source.configJson());
+        if (caller == null) {
+            if (secret == null || secret.isBlank()) {
+                throw new WakerException(
+                        ErrorCode.UNAUTHORIZED,
+                        "Anonymous webhook ingress requires a configured HMAC secret on the signal source");
+            }
+        } else if (!caller.userId().equals(source.userId())) {
+            throw new WakerException(ErrorCode.FORBIDDEN, "Signal source does not belong to authenticated user");
+        }
         return SignalIngestionResponse.from(
                 signalWatcher.ingestWebhook(source, rawBody == null ? new byte[0] : rawBody, signature));
     }
