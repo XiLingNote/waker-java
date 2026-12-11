@@ -1,0 +1,33 @@
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration
+      - org.springframework.boot.autoconfigure.jdbc.DataSourceTransactionManagerAutoConfiguration
+      - org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration
+      - org.springframework.boot.autoconfigure.flyway.FlywayAutoConfiguration
+  flyway:
+    enabled: false
+
+waker:
+  runtime:
+    workspace-root: ${java.io.tmpdir}/waker-java-test-workspace
+    default-model: test-model
+    max-concurrent-llm-calls: 4
+    llm:
+      base-url: http://127.0.0.1:4000/v1
+      api-key: test-placeholder-key
+      strip-reasoning-effort: true
+      acquire-timeout-millis: 5000
+      stream: true
+      max-iters: 6
+    studio:
+      enabled: false
+
+agentscope:
+  agui:
+    path-prefix: /agui
+    cors-enabled: true
+    server-side-memory: true
+    default-agent-id: general-assistant
+    enable-path-routing: true
+    emit-token-usage: true
