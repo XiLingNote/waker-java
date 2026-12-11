@@ -15,6 +15,14 @@ spring:
     enabled: true
 
 waker:
+  auth:
+    enabled: ${AUTH_ENABLED:true}
+    jwt-secret: ${AUTH_JWT_SECRET:dev-only-change-me-in-env-file-32bytes-minimum}
+    token-ttl-seconds: ${AUTH_JWT_TTL_SECONDS:604800}
+    max-failed-attempts: ${AUTH_MAX_FAILED_ATTEMPTS:5}
+    lock-window-seconds: ${AUTH_LOCK_WINDOW_SECONDS:300}
+    allow-registration: ${AUTH_ALLOW_REGISTRATION:false}
+    pat-prefix: ${AUTH_PAT_PREFIX:wkp_}
   runtime:
     workspace-root: ${WAKER_WORKSPACE_ROOT:.waker/workspace}
     default-model: ${LLM_DEFAULT_MODEL:gemini-3.5-flash-lite}
@@ -48,4 +56,4 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,prometheus
+        include: health,info,prometheus,metrics
