@@ -1,0 +1,357 @@
+package com.waker.runtime.hitl;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.waker.common.json.JsonUtils;
+import com.waker.storage.approval.ToolApprovalRecord;
+import com.waker.storage.approval.ToolApprovalRepository;
+import com.waker.storage.employee.DigitalEmployeeRecord;
+import com.waker.storage.employee.DigitalEmployeeRepository;
+import io.agentscope.core.agent.Agent;
+import io.agentscope.core.agent.AgentBase;
+import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.hook.Hook;
+import io.agentscope.core.hook.HookEvent;
+import io.agentscope.core.hook.PostReasoningEvent;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.MsgRole;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolUseBlock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import reactor.core.publisher.Mono;
+import reactor.util.context.ContextView;
+
+/**
+ * AgentScope {@link Hook} intercepting {@link PostReasoningEvent} to gate high-risk tool invocations
+ * behind persistent {@link ToolApprovalRepository} HITL approval requests.
+ *
+ * <p>When HITL is neither active in {@link HitlApprovalContext} nor configured on the employee's
+ * {@code interrupt_on} list, this hook is a zero-interference no-op.
+ */
+public final class HitlToolApprovalHook implements Hook {
+
+    private static final Logger log = LoggerFactory.getLogger(HitlToolApprovalHook.class);
+    private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {};
+    private static final Duration DEFAULT_APPROVAL_TTL = Duration.ofHours(1);
+
+    private final ToolApprovalRepository approvalRepository;
+    private final ToolApprovalPolicy policy;
+    private final DigitalEmployeeRepository employeeRepository;
+    private final Duration approvalTtl;
+
+    public HitlToolApprovalHook(ToolApprovalRepository approvalRepository, ToolApprovalPolicy policy) {
+        this(approvalRepository, policy, null, DEFAULT_APPROVAL_TTL);
+    }
+
+    public HitlToolApprovalHook(
+            ToolApprovalRepository approvalRepository,
+            ToolApprovalPolicy policy,
+            DigitalEmployeeRepository employeeRepository,
+            Duration approvalTtl) {
+        this.approvalRepository = Objects.requireNonNull(approvalRepository, "approvalRepository must not be null");
+        this.policy = Objects.requireNonNull(policy, "policy must not be null");
+        this.employeeRepository = employeeRepository;
+        this.approvalTtl = (approvalTtl == null || approvalTtl.isNegative() || approvalTtl.isZero())
+                ? DEFAULT_APPROVAL_TTL
+                : approvalTtl;
+    }
+
+    @Override
+    public int priority() {
+        return 10;
+    }
+
+    @Override
+    public <T extends HookEvent> Mono<T> onEvent(T event) {
+        return onEventForEmployee(event, null);
+    }
+
+    /**
+     * Returns an employee-scoped {@link Hook} wrapper so {@link PostReasoningEvent} always knows the exact
+     * {@code employeeId} even when {@code ReActAgent#getAgentId()} is an internal UUID.
+     */
+    public Hook boundToEmployee(String employeeId) {
+        String boundId = hasText(employeeId) ? employeeId.trim() : null;
+        return new Hook() {
+            @Override
+            public int priority() {
+                return HitlToolApprovalHook.this.priority();
+            }
+
+            @Override
+            public <T extends HookEvent> Mono<T> onEvent(T event) {
+                return onEventForEmployee(event, boundId);
+            }
+        };
+    }
+
+    private <T extends HookEvent> Mono<T> onEventForEmployee(T event, String boundEmployeeId) {
+        if (!(event instanceof PostReasoningEvent postReasoning)) {
+            return Mono.just(event);
+        }
+        return Mono.deferContextual(ctxView -> {
+            handlePostReasoning(postReasoning, ctxView, boundEmployeeId);
+            return Mono.just(event);
+        });
+    }
+
+    private void handlePostReasoning(PostReasoningEvent event, ContextView ctxView, String boundEmployeeId) {
+        Msg reasoningMsg = event.getReasoningMessage();
+        if (reasoningMsg == null) {
+            return;
+        }
+        List<ToolUseBlock> toolCalls = reasoningMsg.getContentBlocks(ToolUseBlock.class);
+        if (toolCalls.isEmpty()) {
+            return;
+        }
+
+        HitlApprovalContext hitlCtx = HitlApprovalContext.resolve(ctxView);
+        String employeeId = resolveEmployeeId(hitlCtx, boundEmployeeId, event.getAgent());
+        Set<String> employeeInterruptOn = loadEmployeeInterruptOn(employeeId);
+
+        Set<String> effectiveInterruptOn = new LinkedHashSet<>(employeeInterruptOn);
+        if (hitlCtx != null && !hitlCtx.interruptOnTools().isEmpty()) {
+            effectiveInterruptOn.addAll(hitlCtx.interruptOnTools());
+        }
+
+        boolean hitlEnabled = hitlCtx != null && hitlCtx.hitlEnabled();
+        if (!hitlEnabled && effectiveInterruptOn.isEmpty()) {
+            // Backward compatibility: leave non-HITL invocations completely untouched
+            return;
+        }
+
+        RuntimeContext runtimeContext = extractRuntimeContext(ctxView);
+        String sessionId = resolveSessionId(hitlCtx, runtimeContext);
+        String runId = resolveRunId(hitlCtx);
+        String userId = resolveUserId(hitlCtx, runtimeContext);
+
+        List<ToolApprovalRecord> existingSessionApprovals = approvalRepository.listBySession(sessionId);
+        Instant now = Instant.now();
+
+        boolean requiresHumanApproval = false;
+        List<Msg> autoDeniedToolMsgs = new ArrayList<>();
+
+        for (ToolUseBlock toolCall : toolCalls) {
+            String toolCallId = hasText(toolCall.getId())
+                    ? toolCall.getId()
+                    : "tc-" + UUID.randomUUID().toString().substring(0, 8);
+            if (isAlreadyApproved(hitlCtx, existingSessionApprovals, toolCallId)) {
+                continue;
+            }
+
+            Map<String, Object> args = toolCall.getInput() == null ? Map.of() : toolCall.getInput();
+            ToolApprovalPolicy.Evaluation evaluation =
+                    policy.evaluate(employeeId, toolCall.getName(), args, effectiveInterruptOn, hitlEnabled);
+
+            if (evaluation.action() == ToolApprovalPolicy.DecisionAction.ALLOW) {
+                continue;
+            }
+
+            if (evaluation.action() == ToolApprovalPolicy.DecisionAction.DENY) {
+                if (hitlCtx != null) {
+                    hitlCtx.addDeniedReason(evaluation.reason());
+                }
+                ToolResultBlock deniedBlock = ToolResultBlock.error(
+                                "Tool execution blocked by security policy: " + evaluation.reason())
+                        .withIdAndName(toolCallId, toolCall.getName());
+                autoDeniedToolMsgs.add(Msg.builder()
+                        .name("tool")
+                        .role(MsgRole.TOOL)
+                        .content(deniedBlock)
+                        .build());
+                continue;
+            }
+
+            ToolApprovalRecord pendingRecord = findActivePending(existingSessionApprovals, toolCallId, now)
+                    .orElseGet(() -> createPendingRecord(
+                            sessionId,
+                            runId,
+                            employeeId,
+                            userId,
+                            toolCallId,
+                            toolCall.getName(),
+                            args,
+                            evaluation,
+                            now));
+
+            if (hitlCtx != null) {
+                hitlCtx.addPendingApproval(pendingRecord);
+            }
+            requiresHumanApproval = true;
+            log.info(
+                    "HITL intercepted tool execution: approvalId={}, sessionId={}, employeeId={}, tool={}, risk={}",
+                    pendingRecord.id(),
+                    sessionId,
+                    employeeId,
+                    toolCall.getName(),
+                    evaluation.riskLevel());
+        }
+
+        if (requiresHumanApproval) {
+            event.stopAgent();
+        } else if (!autoDeniedToolMsgs.isEmpty() && autoDeniedToolMsgs.size() == toolCalls.size()) {
+            event.gotoReasoning(autoDeniedToolMsgs);
+        } else if (!autoDeniedToolMsgs.isEmpty()) {
+            event.stopAgent();
+        }
+    }
+
+    private ToolApprovalRecord createPendingRecord(
+            String sessionId,
+            String runId,
+            String employeeId,
+            String userId,
+            String toolCallId,
+            String toolName,
+            Map<String, Object> args,
+            ToolApprovalPolicy.Evaluation evaluation,
+            Instant now) {
+        String approvalId =
+                "apr_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        ToolApprovalRecord record = new ToolApprovalRecord(
+                approvalId,
+                truncate(sessionId, 128),
+                truncate(runId, 64),
+                truncate(employeeId, 64),
+                truncate(userId, 64),
+                truncate(toolCallId, 128),
+                truncate(toolName, 128),
+                JsonUtils.toJson(args),
+                evaluation.riskLevel(),
+                "pending",
+                null,
+                "",
+                now.plus(approvalTtl),
+                null,
+                now,
+                now);
+        approvalRepository.create(record);
+        return record;
+    }
+
+    private static Optional<ToolApprovalRecord> findActivePending(
+            List<ToolApprovalRecord> existing, String toolCallId, Instant now) {
+        for (ToolApprovalRecord record : existing) {
+            if (Objects.equals(toolCallId, record.toolCallId())
+                    && record.isPending()
+                    && (record.expiresAt() == null || record.expiresAt().isAfter(now))) {
+                return Optional.of(record);
+            }
+        }
+        return Optional.empty();
+    }
+
+    private static boolean isAlreadyApproved(
+            HitlApprovalContext hitlCtx, List<ToolApprovalRecord> existing, String toolCallId) {
+        if (hitlCtx != null && hitlCtx.isApprovedToolCallId(toolCallId)) {
+            return true;
+        }
+        for (ToolApprovalRecord record : existing) {
+            if (Objects.equals(toolCallId, record.toolCallId()) && "approved".equalsIgnoreCase(record.status())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private Set<String> loadEmployeeInterruptOn(String employeeId) {
+        if (employeeRepository == null || !hasText(employeeId)) {
+            return Set.of();
+        }
+        try {
+            Optional<DigitalEmployeeRecord> recordOpt = employeeRepository.findById(employeeId);
+            if (recordOpt.isEmpty()) {
+                return Set.of();
+            }
+            String json = recordOpt.get().interruptOnJson();
+            if (!hasText(json) || "[]".equals(json.trim())) {
+                return Set.of();
+            }
+            List<String> parsed = JsonUtils.fromJson(json, STRING_LIST_TYPE);
+            if (parsed == null || parsed.isEmpty()) {
+                return Set.of();
+            }
+            Set<String> result = new LinkedHashSet<>();
+            for (String item : parsed) {
+                if (hasText(item)) {
+                    result.add(item.trim());
+                }
+            }
+            return result;
+        } catch (Exception ex) {
+            log.warn("Failed to parse interrupt_on_json for employeeId={}: {}", employeeId, ex.getMessage());
+            return Set.of();
+        }
+    }
+
+    private static RuntimeContext extractRuntimeContext(ContextView ctxView) {
+        if (ctxView != null && ctxView.hasKey(AgentBase.RUNTIME_CONTEXT_KEY)) {
+            Object val = ctxView.get(AgentBase.RUNTIME_CONTEXT_KEY);
+            if (val instanceof RuntimeContext rc) {
+                return rc;
+            }
+        }
+        return null;
+    }
+
+    private static String resolveEmployeeId(HitlApprovalContext hitlCtx, String boundEmployeeId, Agent agent) {
+        if (hitlCtx != null && hasText(hitlCtx.employeeId())) {
+            return hitlCtx.employeeId();
+        }
+        if (hasText(boundEmployeeId)) {
+            return boundEmployeeId;
+        }
+        if (agent != null && hasText(agent.getAgentId())) {
+            return agent.getAgentId();
+        }
+        return "general-assistant";
+    }
+
+    private static String resolveSessionId(HitlApprovalContext hitlCtx, RuntimeContext runtimeContext) {
+        if (hitlCtx != null && hasText(hitlCtx.sessionId())) {
+            return hitlCtx.sessionId();
+        }
+        if (runtimeContext != null && hasText(runtimeContext.getSessionId())) {
+            return runtimeContext.getSessionId();
+        }
+        return "ses-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    }
+
+    private static String resolveRunId(HitlApprovalContext hitlCtx) {
+        if (hitlCtx != null && hasText(hitlCtx.runId())) {
+            return hitlCtx.runId();
+        }
+        return "run-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    }
+
+    private static String resolveUserId(HitlApprovalContext hitlCtx, RuntimeContext runtimeContext) {
+        if (hitlCtx != null && hasText(hitlCtx.userId())) {
+            return hitlCtx.userId();
+        }
+        if (runtimeContext != null && hasText(runtimeContext.getUserId())) {
+            return runtimeContext.getUserId();
+        }
+        return "system";
+    }
+
+    private static boolean hasText(String s) {
+        return s != null && !s.isBlank();
+    }
+
+    private static String truncate(String s, int maxLen) {
+        if (s == null) {
+            return "";
+        }
+        return s.length() <= maxLen ? s : s.substring(0, maxLen);
+    }
+}
