@@ -52,6 +52,21 @@ waker:
       key-prefix: ${WAKER_STATE_STORE_KEY_PREFIX:waker:agent:state}
       ttl-seconds: ${WAKER_STATE_STORE_TTL_SECONDS:604800}
       file-root: ${WAKER_STATE_STORE_FILE_ROOT:.waker/state}
+  workspace:
+    data-dir: ${WAKER_WORKSPACE_DATA_DIR:.waker/workspace-data}
+    max-upload-files: ${WAKER_MAX_UPLOAD_FILES:10}
+    max-upload-file-bytes: ${WAKER_MAX_UPLOAD_FILE_BYTES:52428800}
+    max-upload-total-bytes: ${WAKER_MAX_UPLOAD_TOTAL_BYTES:104857600}
+    instructions-max-bytes: ${WAKER_INSTRUCTIONS_MAX_BYTES:16384}
+    trash-retention-days: ${WAKER_TRASH_RETENTION_DAYS:30}
+    suggestions-enabled: ${WAKER_SUGGESTIONS_ENABLED:true}
+    input-polish-enabled: ${WAKER_INPUT_POLISH_ENABLED:true}
+  proactive:
+    scheduler-enabled: ${WAKER_PROACTIVE_SCHEDULER_ENABLED:false}
+    poll-interval-ms: ${WAKER_PROACTIVE_POLL_INTERVAL_MS:30000}
+    relevance-threshold: ${WAKER_PROACTIVE_RELEVANCE_THRESHOLD:0.65}
+    daily-budget-limit: ${WAKER_PROACTIVE_DAILY_BUDGET_LIMIT:200}
+    fetch-timeout-ms: ${WAKER_PROACTIVE_FETCH_TIMEOUT_MS:10000}
 
 agentscope:
   agui:

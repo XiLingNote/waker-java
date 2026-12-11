@@ -82,7 +82,8 @@ public final class TraceAndAuthFilter extends OncePerRequestFilter {
         TraceContext baseTrace = new TraceContext(traceId, null, null, null);
         try (TraceContext.Scope ignored = baseTrace.openScope()) {
             String path = extractNormalizedPath(request);
-            if (requiresAuth(path, request.getMethod())) {
+            boolean optionalWebhookAuth = isWebhookIngressPath(path, request.getMethod());
+            if (requiresAuth(path, request.getMethod()) || optionalWebhookAuth) {
                 if (!authProperties.isEnabled()) {
                     AuthenticatedUser localUser =
                             new AuthenticatedUser("local-dev", "local-dev", "admin", "disabled", List.of("*"));
@@ -96,6 +97,10 @@ public final class TraceAndAuthFilter extends OncePerRequestFilter {
 
                 String token = extractToken(request);
                 if (token == null) {
+                    if (optionalWebhookAuth) {
+                        filterChain.doFilter(request, response);
+                        return;
+                    }
                     writeError(
                             response,
                             ErrorCode.UNAUTHORIZED,
@@ -141,6 +146,10 @@ public final class TraceAndAuthFilter extends OncePerRequestFilter {
             return false;
         }
         return true;
+    }
+
+    private static boolean isWebhookIngressPath(String path, String method) {
+        return "POST".equalsIgnoreCase(method) && path != null && path.startsWith("/api/signals/webhook/");
     }
 
     private static String extractNormalizedPath(HttpServletRequest request) {

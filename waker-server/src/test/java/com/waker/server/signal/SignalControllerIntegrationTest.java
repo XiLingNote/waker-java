@@ -251,10 +251,9 @@ class SignalControllerIntegrationTest {
                         .content(webhookPayload))
                 .andExpect(status().isUnauthorized());
 
-        // Valid signature -> 200 OK & creates second proactive digest
+        // Valid signature -> 200 OK & creates second proactive digest (anonymous webhook ingress without JWT)
         String validSig = WebhookSignatureVerifier.sign(webhookSecret, webhookPayload);
         mockMvc.perform(post("/api/signals/webhook/" + webhookSourceId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
                         .header(WebhookSignatureVerifier.SIGNATURE_HEADER, validSig)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(webhookPayload))
@@ -262,6 +261,32 @@ class SignalControllerIntegrationTest {
                 .andExpect(jsonPath("$.new_count").value(1))
                 .andExpect(jsonPath("$.triggered_count").value(1))
                 .andExpect(jsonPath("$.digest_ids", hasSize(1)));
+
+        // Anonymous webhook without configured secret -> 401 UNAUTHORIZED
+        MvcResult noSecretCreateRes = mockMvc.perform(
+                        post("/api/signals/sources")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
+                                {
+                                  "project_id": "proj-sig-1",
+                                  "employee_id": "ops-oncall",
+                                  "name": "No-Secret Hook",
+                                  "source_type": "webhook"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andReturn();
+        String noSecretId = objectMapper
+                .readTree(noSecretCreateRes.getResponse().getContentAsString())
+                .get("id")
+                .asText();
+        mockMvc.perform(post("/api/signals/webhook/" + noSecretId)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(webhookPayload))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("UNAUTHORIZED"));
 
         // Replay identical webhook -> 0 new, 1 deduplicated
         mockMvc.perform(post("/api/signals/webhook/" + webhookSourceId)

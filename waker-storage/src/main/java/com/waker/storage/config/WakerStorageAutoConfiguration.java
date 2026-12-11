@@ -4,12 +4,22 @@ import com.waker.storage.approval.JdbcToolApprovalRepository;
 import com.waker.storage.approval.ToolApprovalRepository;
 import com.waker.storage.employee.DigitalEmployeeRepository;
 import com.waker.storage.employee.JdbcDigitalEmployeeRepository;
+import com.waker.storage.feedback.JdbcRunFeedbackRepository;
+import com.waker.storage.feedback.RunFeedbackRepository;
 import com.waker.storage.memory.JdbcMemoryRepository;
 import com.waker.storage.memory.MemoryRepository;
 import com.waker.storage.project.JdbcProjectDocumentRepository;
 import com.waker.storage.project.JdbcProjectRepository;
 import com.waker.storage.project.ProjectDocumentRepository;
 import com.waker.storage.project.ProjectRepository;
+import com.waker.storage.scheduler.JdbcNotificationOutboxRepository;
+import com.waker.storage.scheduler.JdbcScheduledTaskRepository;
+import com.waker.storage.scheduler.JdbcScheduledTaskRunRepository;
+import com.waker.storage.scheduler.NotificationOutboxRepository;
+import com.waker.storage.scheduler.ScheduledTaskRepository;
+import com.waker.storage.scheduler.ScheduledTaskRunRepository;
+import com.waker.storage.share.JdbcThreadShareRepository;
+import com.waker.storage.share.ThreadShareRepository;
 import com.waker.storage.signal.JdbcProactiveDigestRepository;
 import com.waker.storage.signal.JdbcSignalEventRepository;
 import com.waker.storage.signal.JdbcSignalSourceRepository;
@@ -109,6 +119,36 @@ public class WakerStorageAutoConfiguration {
         @ConditionalOnMissingBean(ToolApprovalRepository.class)
         ToolApprovalRepository jdbcToolApprovalRepository(JdbcTemplate jdbcTemplate) {
             return new JdbcToolApprovalRepository(jdbcTemplate);
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(ThreadShareRepository.class)
+        ThreadShareRepository jdbcThreadShareRepository(JdbcTemplate jdbcTemplate) {
+            return new JdbcThreadShareRepository(jdbcTemplate);
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(RunFeedbackRepository.class)
+        RunFeedbackRepository jdbcRunFeedbackRepository(JdbcTemplate jdbcTemplate) {
+            return new JdbcRunFeedbackRepository(jdbcTemplate);
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(ScheduledTaskRepository.class)
+        ScheduledTaskRepository jdbcScheduledTaskRepository(JdbcTemplate jdbcTemplate) {
+            return new JdbcScheduledTaskRepository(jdbcTemplate);
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(ScheduledTaskRunRepository.class)
+        ScheduledTaskRunRepository jdbcScheduledTaskRunRepository(JdbcTemplate jdbcTemplate) {
+            return new JdbcScheduledTaskRunRepository(jdbcTemplate);
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(NotificationOutboxRepository.class)
+        NotificationOutboxRepository jdbcNotificationOutboxRepository(JdbcTemplate jdbcTemplate) {
+            return new JdbcNotificationOutboxRepository(jdbcTemplate);
         }
     }
 
