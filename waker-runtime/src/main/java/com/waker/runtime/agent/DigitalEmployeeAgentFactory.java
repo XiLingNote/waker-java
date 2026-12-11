@@ -5,14 +5,21 @@ import com.waker.runtime.config.WakerRuntimeProperties;
 import com.waker.runtime.employee.DigitalEmployeeProfile;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
 import com.waker.runtime.llm.WakerLlmModelFactory;
+import com.waker.runtime.mcp.McpClientManager;
+import com.waker.runtime.mcp.McpServerConfig;
+import com.waker.runtime.skills.SkillCatalog;
+import com.waker.runtime.skills.SkillMetadata;
 import com.waker.runtime.studio.AgentScopeStudioLifecycle;
 import io.agentscope.core.hook.Hook;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.state.AgentStateStore;
+import io.agentscope.core.tool.Toolkit;
 import io.agentscope.harness.agent.HarnessAgent;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -38,6 +45,8 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
     private final WakerRuntimeProperties properties;
     private final AgentStateStore stateStore;
     private final AgentScopeStudioLifecycle studioLifecycle;
+    private final McpClientManager mcpClientManager;
+    private final SkillCatalog skillCatalog;
 
     private final ConcurrentHashMap<String, ManagedAgent> managedAgents = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ReentrantLock> employeeLocks = new ConcurrentHashMap<>();
@@ -48,11 +57,24 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             WakerRuntimeProperties properties,
             AgentStateStore stateStore,
             AgentScopeStudioLifecycle studioLifecycle) {
+        this(employeeRegistry, modelFactory, properties, stateStore, studioLifecycle, null, null);
+    }
+
+    public DigitalEmployeeAgentFactory(
+            DigitalEmployeeRegistry employeeRegistry,
+            WakerLlmModelFactory modelFactory,
+            WakerRuntimeProperties properties,
+            AgentStateStore stateStore,
+            AgentScopeStudioLifecycle studioLifecycle,
+            McpClientManager mcpClientManager,
+            SkillCatalog skillCatalog) {
         this.employeeRegistry = Objects.requireNonNull(employeeRegistry, "employeeRegistry must not be null");
         this.modelFactory = Objects.requireNonNull(modelFactory, "modelFactory must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
         this.stateStore = Objects.requireNonNull(stateStore, "stateStore must not be null");
         this.studioLifecycle = Objects.requireNonNull(studioLifecycle, "studioLifecycle must not be null");
+        this.mcpClientManager = mcpClientManager;
+        this.skillCatalog = skillCatalog;
     }
 
     /**
@@ -68,23 +90,25 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
 
         ReentrantLock lock = employeeLocks.computeIfAbsent(profile.employeeId(), key -> new ReentrantLock());
         lock.lock();
-        HarnessAgent previousToClose = null;
+        ManagedAgent previousToClose = null;
         try {
             DigitalEmployeeProfile latest = requireEnabledProfile(profile.employeeId());
             ManagedAgent current = managedAgents.get(latest.employeeId());
             if (current != null && current.profile().equals(latest)) {
                 return current.agent();
             }
-            HarnessAgent created = createAgent(latest);
-            ManagedAgent replaced = managedAgents.put(latest.employeeId(), new ManagedAgent(latest, created));
+            List<McpClientManager.RegisteredMcpBinding> mcpBindings = new ArrayList<>();
+            HarnessAgent created = createAgentInternal(latest, mcpBindings);
+            ManagedAgent replaced =
+                    managedAgents.put(latest.employeeId(), new ManagedAgent(latest, created, List.copyOf(mcpBindings)));
             if (replaced != null) {
-                previousToClose = replaced.agent();
+                previousToClose = replaced;
             }
             return created;
         } finally {
             lock.unlock();
             if (previousToClose != null) {
-                closeQuietly(previousToClose, profile.employeeId());
+                closeManagedQuietly(previousToClose, profile.employeeId());
             }
         }
     }
@@ -100,6 +124,11 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
      * Build a fresh, uncached {@link HarnessAgent} from the given {@link DigitalEmployeeProfile}.
      */
     public HarnessAgent createAgent(DigitalEmployeeProfile profile) {
+        return createAgentInternal(profile, new ArrayList<>());
+    }
+
+    private HarnessAgent createAgentInternal(
+            DigitalEmployeeProfile profile, List<McpClientManager.RegisteredMcpBinding> acquiredMcpBindings) {
         Objects.requireNonNull(profile, "profile must not be null");
         if (!profile.enabled()) {
             throw new WakerException("EMPLOYEE_DISABLED", "Digital employee is disabled: " + profile.employeeId());
@@ -113,52 +142,100 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
                 .map(tool -> tool.toLowerCase(Locale.ROOT))
                 .collect(Collectors.toSet());
 
-        HarnessAgent.Builder builder = HarnessAgent.builder()
-                .agentId(profile.employeeId())
-                .name(profile.name())
-                .description(profile.role())
-                .sysPrompt(composeSystemPrompt(profile))
-                .model(model)
-                .workspace(workspacePath)
-                .stateStore(stateStore)
-                .maxIters(properties.llm().maxIters())
-                .disableSubagents()
-                .disableDynamicSubagents()
-                .disableDynamicSkills()
-                .disableToolsConfig()
-                .disableTranscript();
+        try {
+            Toolkit customToolkit = null;
+            String skillPromptIndex = "";
+            if (skillCatalog != null && !profile.skills().isEmpty()) {
+                List<SkillMetadata> authorizedSkills = skillCatalog.listEnabled(profile.skills());
+                if (!authorizedSkills.isEmpty()) {
+                    skillPromptIndex = skillCatalog.buildPromptIndex(profile.skills());
+                    customToolkit = new Toolkit();
+                    customToolkit.registerTool(skillCatalog.progressiveTools(profile.skills()));
+                }
+            }
 
-        if (!normalizedTools.contains("shell")) {
-            builder.disableShellTool();
-        }
-        if (!normalizedTools.contains("filesystem")) {
-            builder.disableFilesystemTools();
-        }
-        if (!normalizedTools.contains("web")) {
-            builder.disableWebTools();
-        }
-        if (!normalizedTools.contains("memory")) {
-            builder.disableMemoryTools();
-            builder.disableMemoryHooks();
-        }
+            if (mcpClientManager != null && !profile.allowedTools().isEmpty()) {
+                for (McpServerConfig server : mcpClientManager.listServers()) {
+                    if (!server.enabled()) {
+                        continue;
+                    }
+                    if (server.scope() == McpServerConfig.Scope.PERSONAL
+                            && server.ownerUserId() != null
+                            && !server.ownerUserId().equals(profile.employeeId())) {
+                        continue;
+                    }
+                    if (!McpClientManager.hasAnyServerAuthorization(server.name(), profile.allowedTools())) {
+                        continue;
+                    }
+                    if (customToolkit == null) {
+                        customToolkit = new Toolkit();
+                    }
+                    McpClientManager.RegisteredMcpBinding binding = mcpClientManager.registerTools(
+                            customToolkit,
+                            server.name(),
+                            profile.employeeId(),
+                            "employee:" + profile.employeeId(),
+                            profile.allowedTools());
+                    if (binding.handle() != null) {
+                        acquiredMcpBindings.add(binding);
+                    }
+                }
+            }
 
-        if (profile.skills().isEmpty()) {
-            builder.skillsEnabled(false);
-        } else {
-            builder.skillsEnabled(true);
-            builder.enableSkills(profile.skills().toArray(String[]::new));
+            HarnessAgent.Builder builder = HarnessAgent.builder()
+                    .agentId(profile.employeeId())
+                    .name(profile.name())
+                    .description(profile.role())
+                    .sysPrompt(composeSystemPrompt(profile, skillPromptIndex))
+                    .model(model)
+                    .workspace(workspacePath)
+                    .stateStore(stateStore)
+                    .maxIters(properties.llm().maxIters())
+                    .disableSubagents()
+                    .disableDynamicSubagents()
+                    .disableDynamicSkills()
+                    .disableToolsConfig()
+                    .disableTranscript();
+
+            if (customToolkit != null) {
+                builder.toolkit(customToolkit);
+            }
+
+            if (!normalizedTools.contains("shell")) {
+                builder.disableShellTool();
+            }
+            if (!normalizedTools.contains("filesystem")) {
+                builder.disableFilesystemTools();
+            }
+            if (!normalizedTools.contains("web")) {
+                builder.disableWebTools();
+            }
+            if (!normalizedTools.contains("memory")) {
+                builder.disableMemoryTools();
+                builder.disableMemoryHooks();
+            }
+
+            if (profile.skills().isEmpty()) {
+                builder.skillsEnabled(false);
+            } else {
+                builder.skillsEnabled(true);
+                builder.enableSkills(profile.skills().toArray(String[]::new));
+            }
+
+            Optional<Hook> studioHook = studioLifecycle.messageHook();
+            studioHook.ifPresent(builder::hook);
+
+            HarnessAgent agent = builder.build();
+            log.info(
+                    "Built HarnessAgent for employeeId={}, model={}, workspace={}",
+                    profile.employeeId(),
+                    model.getModelName(),
+                    workspacePath);
+            return agent;
+        } catch (RuntimeException | Error ex) {
+            releaseBindingsQuietly(acquiredMcpBindings, profile.employeeId());
+            throw ex;
         }
-
-        Optional<Hook> studioHook = studioLifecycle.messageHook();
-        studioHook.ifPresent(builder::hook);
-
-        HarnessAgent agent = builder.build();
-        log.info(
-                "Built HarnessAgent for employeeId={}, model={}, workspace={}",
-                profile.employeeId(),
-                model.getModelName(),
-                workspacePath);
-        return agent;
     }
 
     public Path resolveWorkspace(DigitalEmployeeProfile profile) {
@@ -197,7 +274,7 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
         }
         ManagedAgent removed = managedAgents.remove(employeeId.trim());
         if (removed != null) {
-            closeQuietly(removed.agent(), employeeId.trim());
+            closeManagedQuietly(removed, employeeId.trim());
         }
     }
 
@@ -241,6 +318,10 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
     }
 
     static String composeSystemPrompt(DigitalEmployeeProfile profile) {
+        return composeSystemPrompt(profile, "");
+    }
+
+    static String composeSystemPrompt(DigitalEmployeeProfile profile, String skillPromptIndex) {
         StringBuilder prompt = new StringBuilder();
         prompt.append("Identity: ")
                 .append(profile.name())
@@ -252,16 +333,42 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
         if (!profile.systemPrompt().isBlank()) {
             prompt.append("\n\n").append(profile.systemPrompt());
         }
+        if (skillPromptIndex != null && !skillPromptIndex.isBlank()) {
+            prompt.append("\n\n").append(skillPromptIndex.stripTrailing());
+        }
         return prompt.toString();
     }
 
-    private static void closeQuietly(HarnessAgent agent, String employeeId) {
+    private static void closeManagedQuietly(ManagedAgent managed, String employeeId) {
         try {
-            agent.close();
+            managed.agent().close();
         } catch (Exception ex) {
             log.warn("Error closing HarnessAgent for employeeId={}: {}", employeeId, ex.getMessage());
+        } finally {
+            releaseBindingsQuietly(managed.mcpBindings(), employeeId);
         }
     }
 
-    private record ManagedAgent(DigitalEmployeeProfile profile, HarnessAgent agent) {}
+    private static void releaseBindingsQuietly(
+            List<McpClientManager.RegisteredMcpBinding> bindings, String employeeId) {
+        if (bindings == null) {
+            return;
+        }
+        for (McpClientManager.RegisteredMcpBinding binding : bindings) {
+            try {
+                binding.close();
+            } catch (Exception ex) {
+                log.warn(
+                        "Error releasing MCP lease for employeeId={}, server={}: {}",
+                        employeeId,
+                        binding.serverName(),
+                        ex.getMessage());
+            }
+        }
+    }
+
+    private record ManagedAgent(
+            DigitalEmployeeProfile profile,
+            HarnessAgent agent,
+            List<McpClientManager.RegisteredMcpBinding> mcpBindings) {}
 }

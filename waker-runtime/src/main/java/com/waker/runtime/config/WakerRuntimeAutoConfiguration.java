@@ -11,6 +11,13 @@ import com.waker.runtime.llm.LlmMetricsRecorder;
 import com.waker.runtime.llm.LlmRequestBodySanitizer;
 import com.waker.runtime.llm.SanitizingHttpTransport;
 import com.waker.runtime.llm.WakerLlmModelFactory;
+import com.waker.runtime.mcp.McpClientManager;
+import com.waker.runtime.mcp.McpOAuthTokenStore;
+import com.waker.runtime.mcp.McpServerConfig;
+import com.waker.runtime.mcp.McpTaskLeaseManager;
+import com.waker.runtime.skills.SkillCatalog;
+import com.waker.runtime.skills.SkillInstaller;
+import com.waker.runtime.skills.SkillMutationService;
 import com.waker.runtime.state.RedisAgentStateStore;
 import com.waker.runtime.state.SpringDataRedisStateClient;
 import com.waker.runtime.studio.AgentScopeStudioLifecycle;
@@ -24,7 +31,12 @@ import io.agentscope.core.state.JsonFileAgentStateStore;
 import io.agentscope.spring.boot.agui.common.AguiAgentRegistryAutoConfiguration;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -137,14 +149,96 @@ public class WakerRuntimeAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    public McpOAuthTokenStore mcpOAuthTokenStore() {
+        return new McpOAuthTokenStore();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public McpTaskLeaseManager mcpTaskLeaseManager(WakerRuntimeProperties properties) {
+        return new McpTaskLeaseManager(
+                Clock.systemUTC(), Duration.ofSeconds(properties.mcp().leaseTtlSeconds()));
+    }
+
+    @Bean(destroyMethod = "close")
+    @ConditionalOnMissingBean
+    public McpClientManager mcpClientManager(
+            WakerRuntimeProperties properties, McpOAuthTokenStore tokenStore, McpTaskLeaseManager leaseManager) {
+        WakerRuntimeProperties.McpProperties mcpProps = properties.mcp();
+        McpClientManager manager = new McpClientManager(
+                tokenStore,
+                leaseManager,
+                new McpClientManager.AgentScopeMcpClientFactory(System::getenv),
+                McpOAuthTokenStore.HttpOAuthTokenRefresher.createDefault(),
+                System::getenv,
+                Clock.systemUTC(),
+                Duration.ofSeconds(mcpProps.leaseTtlSeconds()),
+                Duration.ofSeconds(mcpProps.idleEvictSeconds()));
+        if (mcpProps.isEnabled()) {
+            for (Map.Entry<String, WakerRuntimeProperties.McpServerProperties> entry :
+                    mcpProps.servers().entrySet()) {
+                if (entry.getKey() != null && entry.getValue() != null) {
+                    McpServerConfig config = entry.getValue().toMcpServerConfig(entry.getKey(), mcpProps);
+                    manager.registerServer(config);
+                }
+            }
+        }
+        return manager;
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public SkillCatalog skillCatalog(WakerRuntimeProperties properties) {
+        WakerRuntimeProperties.SkillsProperties skillsProps = properties.skills();
+        if (!skillsProps.isEnabled()) {
+            return SkillCatalog.empty();
+        }
+        List<SkillCatalog.SkillRoot> roots = new ArrayList<>();
+        if (skillsProps.builtinRoot() != null) {
+            roots.add(new SkillCatalog.SkillRoot("builtin", Path.of(skillsProps.builtinRoot())));
+        }
+        if (skillsProps.sharedRoot() != null) {
+            roots.add(new SkillCatalog.SkillRoot("shared", Path.of(skillsProps.sharedRoot())));
+        }
+        if (skillsProps.employeesRoot() != null) {
+            roots.add(new SkillCatalog.SkillRoot("employees", Path.of(skillsProps.employeesRoot())));
+        }
+        return SkillCatalog.fromRoots(roots);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public SkillInstaller skillInstaller(WakerRuntimeProperties properties) {
+        return new SkillInstaller(properties.skills().toArchiveLimits());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public SkillMutationService skillMutationService(
+            WakerRuntimeProperties properties, SkillInstaller skillInstaller, SkillCatalog skillCatalog) {
+        Path sharedRoot =
+                Path.of(properties.skills().sharedRoot()).toAbsolutePath().normalize();
+        return new SkillMutationService(sharedRoot, skillInstaller, skillCatalog);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
     public DigitalEmployeeAgentFactory digitalEmployeeAgentFactory(
             DigitalEmployeeRegistry employeeRegistry,
             WakerLlmModelFactory modelFactory,
             WakerRuntimeProperties properties,
             AgentStateStore agentStateStore,
-            AgentScopeStudioLifecycle studioLifecycle) {
+            AgentScopeStudioLifecycle studioLifecycle,
+            ObjectProvider<McpClientManager> mcpClientManagerProvider,
+            ObjectProvider<SkillCatalog> skillCatalogProvider) {
         return new DigitalEmployeeAgentFactory(
-                employeeRegistry, modelFactory, properties, agentStateStore, studioLifecycle);
+                employeeRegistry,
+                modelFactory,
+                properties,
+                agentStateStore,
+                studioLifecycle,
+                mcpClientManagerProvider.getIfAvailable(),
+                skillCatalogProvider.getIfAvailable());
     }
 
     @Bean

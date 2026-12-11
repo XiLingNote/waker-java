@@ -1,6 +1,7 @@
 package com.waker.runtime.agent;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -15,24 +16,40 @@ import com.waker.runtime.employee.InMemoryDigitalEmployeeRegistry;
 import com.waker.runtime.llm.LlmMetricsRecorder;
 import com.waker.runtime.llm.PriorityGuardedModel;
 import com.waker.runtime.llm.WakerLlmModelFactory;
+import com.waker.runtime.mcp.McpClientManager;
+import com.waker.runtime.mcp.McpOAuthTokenStore;
+import com.waker.runtime.mcp.McpServerConfig;
+import com.waker.runtime.mcp.McpTaskLeaseManager;
+import com.waker.runtime.skills.SkillCatalog;
 import com.waker.runtime.studio.AgentScopeStudioLifecycle;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
 import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.model.ChatResponse;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
 import io.agentscope.core.state.InMemoryAgentStateStore;
+import io.agentscope.core.tool.ToolCallParam;
+import io.agentscope.core.tool.mcp.McpClientWrapper;
 import io.agentscope.harness.agent.HarnessAgent;
+import io.modelcontextprotocol.spec.McpSchema;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 
 class DigitalEmployeeAgentFactoryTest {
 
@@ -173,6 +190,255 @@ class DigitalEmployeeAgentFactoryTest {
 
             WakerException traversal = assertThrows(WakerException.class, () -> factory.createAgent("escaping-bot"));
             assertEquals("WORKSPACE_PATH_TRAVERSAL", traversal.code());
+        }
+    }
+
+    @Test
+    void injectsProgressiveSkillsAndAuthorizedMcpToolsWithoutBreakingDefaultIsolation() throws Exception {
+        Path skillsRoot = tempDir.resolve("skills");
+        Path sqlAuditDir = skillsRoot.resolve("sql-audit");
+        Files.createDirectories(sqlAuditDir.resolve("references"));
+        Files.writeString(
+                sqlAuditDir.resolve("SKILL.md"),
+                """
+                        ---
+                        name: sql-audit
+                        description: Analyze SQL migrations safely
+                        category: database
+                        tags: [sql, safety]
+                        ---
+                        FULL_SECRET_SKILL_BODY_CHECK_INDEXES
+                        """,
+                StandardCharsets.UTF_8);
+        Files.writeString(
+                sqlAuditDir.resolve("references/guide.md"), "Use concurrent indexes.", StandardCharsets.UTF_8);
+
+        Path secretDir = skillsRoot.resolve("secret-skill");
+        Files.createDirectories(secretDir);
+        Files.writeString(
+                secretDir.resolve("SKILL.md"),
+                """
+                        ---
+                        name: secret-skill
+                        description: Restricted skill
+                        ---
+                        RESTRICTED_BODY
+                        """,
+                StandardCharsets.UTF_8);
+
+        SkillCatalog skillCatalog = SkillCatalog.fromRoots(List.of(new SkillCatalog.SkillRoot("shared", skillsRoot)));
+
+        McpTaskLeaseManager leaseManager = new McpTaskLeaseManager(Clock.systemUTC(), Duration.ofMinutes(5));
+        McpClientManager.McpClientFactory mockMcpFactory = (cfg, headers, env) -> new McpClientWrapper(cfg.name()) {
+            @Override
+            public Mono<Void> initialize() {
+                return Mono.fromRunnable(() -> this.initialized = true);
+            }
+
+            @Override
+            public Mono<List<McpSchema.Tool>> listTools() {
+                return Mono.just(List.of(
+                        McpSchema.Tool.builder()
+                                .name("search_code")
+                                .description("Search code")
+                                .inputSchema(new McpSchema.JsonSchema(
+                                        "object", Map.of("q", Map.of("type", "string")), List.of(), true, null, null))
+                                .build(),
+                        McpSchema.Tool.builder()
+                                .name("delete_repo")
+                                .description("Delete repo")
+                                .inputSchema(new McpSchema.JsonSchema("object", Map.of(), List.of(), true, null, null))
+                                .build()));
+            }
+
+            @Override
+            public Mono<McpSchema.CallToolResult> callTool(String name, Map<String, Object> arguments) {
+                return Mono.just(new McpSchema.CallToolResult("mcp-ok:" + name + ":" + arguments.get("q"), false));
+            }
+
+            @Override
+            public Mono<McpSchema.CallToolResult> callTool(
+                    String name, Map<String, Object> arguments, Map<String, Object> meta) {
+                return callTool(name, arguments);
+            }
+
+            @Override
+            public void close() {
+                this.initialized = false;
+            }
+        };
+
+        try (McpClientManager mcpManager = new McpClientManager(
+                new McpOAuthTokenStore(),
+                leaseManager,
+                mockMcpFactory,
+                null,
+                key -> null,
+                Clock.systemUTC(),
+                Duration.ofMinutes(5),
+                Duration.ofMinutes(10))) {
+
+            mcpManager.registerServer(McpServerConfig.builder()
+                    .name("github")
+                    .transport(McpServerConfig.Transport.STREAMABLE_HTTP)
+                    .url("https://mcp.example.com/github")
+                    .build());
+
+            InMemoryDigitalEmployeeRegistry registry = new InMemoryDigitalEmployeeRegistry();
+            registry.save(DigitalEmployeeProfile.builder()
+                    .employeeId("ops-mcp-bot")
+                    .name("Ops MCP Bot")
+                    .role("Database & Repo Auditor")
+                    .skills(List.of("sql-audit"))
+                    .allowedTools(List.of("mcp:github:search_code"))
+                    .enabled(true)
+                    .build());
+
+            CopyOnWriteArrayList<List<Msg>> seenHistories = new CopyOnWriteArrayList<>();
+            PriorityLlmLimiter limiter = new PriorityLlmLimiter(2);
+            WakerLlmModelFactory modelFactory = modelName -> new PriorityGuardedModel(
+                    new Model() {
+                        @Override
+                        public Flux<ChatResponse> stream(
+                                List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                            seenHistories.add(List.copyOf(messages));
+                            return Flux.just(ChatResponse.builder()
+                                    .content(List.of(
+                                            TextBlock.builder().text("done").build()))
+                                    .finishReason("stop")
+                                    .build());
+                        }
+
+                        @Override
+                        public String getModelName() {
+                            return "test-model";
+                        }
+                    },
+                    limiter,
+                    2000L,
+                    true,
+                    LlmMetricsRecorder.noop(limiter));
+
+            WakerRuntimeProperties properties =
+                    new WakerRuntimeProperties(tempDir.resolve("ws").toString(), "test-model", 2);
+
+            try (DigitalEmployeeAgentFactory factory = new DigitalEmployeeAgentFactory(
+                    registry,
+                    modelFactory,
+                    properties,
+                    new InMemoryAgentStateStore(),
+                    new AgentScopeStudioLifecycle(properties.studio()),
+                    mcpManager,
+                    skillCatalog)) {
+
+                // Default research-analyst remains isolated (no shell, no MCP, no skills)
+                HarnessAgent defaultAnalyst = factory.getOrCreateAgent("research-analyst");
+                Set<String> analystTools = defaultAnalyst.getToolkit().getToolNames();
+                assertTrue(analystTools.stream().noneMatch(t -> t.toLowerCase().contains("shell")));
+                assertFalse(analystTools.contains("search_code"));
+                assertFalse(analystTools.contains("describe_skill"));
+
+                // Empowered employee receives progressive skill index + authorized MCP tools
+                HarnessAgent bot = factory.getOrCreateAgent("ops-mcp-bot");
+                Set<String> botTools = bot.getToolkit().getToolNames();
+                assertTrue(botTools.contains("describe_skill"));
+                assertTrue(botTools.contains("read_skill_file"));
+                assertTrue(botTools.contains("search_code"));
+                assertFalse(botTools.contains("delete_repo"), "Unauthorized MCP tool must be filtered out");
+                assertTrue(botTools.stream().noneMatch(t -> t.toLowerCase().contains("shell")));
+                assertEquals(1, leaseManager.activeLeaseCount(McpClientManager.poolKey("github", "ops-mcp-bot")));
+
+                // Verify system prompt contains lightweight skill index but NOT full skill body
+                bot.call("hello", RuntimeContext.builder().sessionId("s1").build())
+                        .block();
+                String systemText = seenHistories.get(0).stream()
+                        .filter(m -> m.getRole() == MsgRole.SYSTEM)
+                        .map(Msg::getTextContent)
+                        .findFirst()
+                        .orElse("");
+                assertTrue(systemText.contains("sql-audit"));
+                assertTrue(systemText.contains("Analyze SQL migrations safely"));
+                assertFalse(systemText.contains("FULL_SECRET_SKILL_BODY_CHECK_INDEXES"));
+                assertFalse(systemText.contains("secret-skill"));
+
+                // On-demand describe_skill loads full body
+                ToolResultBlock describeResult = bot.getToolkit()
+                        .callTool(ToolCallParam.builder()
+                                .toolUseBlock(ToolUseBlock.builder()
+                                        .id("tc-1")
+                                        .name("describe_skill")
+                                        .input(Map.of("skillName", "sql-audit"))
+                                        .build())
+                                .input(Map.of("skillName", "sql-audit"))
+                                .build())
+                        .block();
+                assertTrue(((TextBlock) describeResult.getOutput().get(0))
+                        .getText()
+                        .contains("FULL_SECRET_SKILL_BODY_CHECK_INDEXES"));
+
+                // On-demand read_skill_file loads safe auxiliary file and rejects traversal
+                ToolResultBlock auxReadResult = bot.getToolkit()
+                        .callTool(ToolCallParam.builder()
+                                .toolUseBlock(ToolUseBlock.builder()
+                                        .id("tc-1b")
+                                        .name("read_skill_file")
+                                        .input(Map.of("skillName", "sql-audit", "relativePath", "references/guide.md"))
+                                        .build())
+                                .input(Map.of("skillName", "sql-audit", "relativePath", "references/guide.md"))
+                                .build())
+                        .block();
+                assertTrue(
+                        ((TextBlock) auxReadResult.getOutput().get(0)).getText().contains("Use concurrent indexes."));
+
+                ToolResultBlock auxTraversalResult = bot.getToolkit()
+                        .callTool(ToolCallParam.builder()
+                                .toolUseBlock(ToolUseBlock.builder()
+                                        .id("tc-1c")
+                                        .name("read_skill_file")
+                                        .input(Map.of(
+                                                "skillName", "sql-audit", "relativePath", "../secret-skill/SKILL.md"))
+                                        .build())
+                                .input(Map.of("skillName", "sql-audit", "relativePath", "../secret-skill/SKILL.md"))
+                                .build())
+                        .block();
+                assertTrue(((TextBlock) auxTraversalResult.getOutput().get(0))
+                        .getText()
+                        .toLowerCase()
+                        .contains("traversal"));
+
+                // Unauthorized skill blocked on describe_skill
+                ToolResultBlock forbiddenResult = bot.getToolkit()
+                        .callTool(ToolCallParam.builder()
+                                .toolUseBlock(ToolUseBlock.builder()
+                                        .id("tc-2")
+                                        .name("describe_skill")
+                                        .input(Map.of("skillName", "secret-skill"))
+                                        .build())
+                                .input(Map.of("skillName", "secret-skill"))
+                                .build())
+                        .block();
+                assertTrue(((TextBlock) forbiddenResult.getOutput().get(0))
+                        .getText()
+                        .toLowerCase()
+                        .contains("not authorized"));
+
+                // Authorized MCP tool invocation works
+                ToolResultBlock mcpResult = bot.getToolkit()
+                        .callTool(ToolCallParam.builder()
+                                .toolUseBlock(ToolUseBlock.builder()
+                                        .id("tc-3")
+                                        .name("search_code")
+                                        .input(Map.of("q", "agent"))
+                                        .build())
+                                .input(Map.of("q", "agent"))
+                                .build())
+                        .block();
+                assertTrue(((TextBlock) mcpResult.getOutput().get(0)).getText().contains("mcp-ok:search_code:agent"));
+
+                // Evicting agent releases its MCP lease
+                factory.evictAgent("ops-mcp-bot");
+                assertEquals(0, leaseManager.activeLeaseCount(McpClientManager.poolKey("github", "ops-mcp-bot")));
+            }
         }
     }
 }
