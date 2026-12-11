@@ -67,6 +67,23 @@ waker:
     relevance-threshold: ${WAKER_PROACTIVE_RELEVANCE_THRESHOLD:0.65}
     daily-budget-limit: ${WAKER_PROACTIVE_DAILY_BUDGET_LIMIT:200}
     fetch-timeout-ms: ${WAKER_PROACTIVE_FETCH_TIMEOUT_MS:10000}
+  channels:
+    enabled: ${WAKER_CHANNELS_ENABLED:true}
+    proactive-dispatch-enabled: ${WAKER_CHANNELS_PROACTIVE_DISPATCH_ENABLED:false}
+    poll-interval-ms: ${WAKER_CHANNELS_POLL_INTERVAL_MS:30000}
+    connect-code-ttl-seconds: ${WAKER_CHANNELS_CONNECT_CODE_TTL_SECONDS:600}
+    max-pending-connect-codes: ${WAKER_CHANNELS_MAX_PENDING_CONNECT_CODES:5}
+    secret-encryption-key: ${WAKER_CHANNELS_SECRET_ENCRYPTION_KEY:}
+    dingtalk:
+      enabled: ${DINGTALK_ENABLED:true}
+      client-id: ${DINGTALK_CLIENT_ID:}
+      client-secret: ${DINGTALK_CLIENT_SECRET:}
+      allowed-users: ${DINGTALK_ALLOWED_USERS:}
+    wechat:
+      enabled: ${WECHAT_ENABLED:true}
+      bot-token: ${WECHAT_BOT_TOKEN:}
+      base-url: ${WECHAT_BASE_URL:https://ilinkai.weixin.qq.com}
+      allowed-users: ${WECHAT_ALLOWED_USERS:}
 
 agentscope:
   agui:

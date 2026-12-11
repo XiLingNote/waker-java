@@ -34,6 +34,9 @@ public final class FeaturesController {
         result.put("agui", true);
         result.put("digital_employees", true);
         result.put("proactive_signals", true);
+        result.put("im_channels", true);
+        result.put("hitl_approvals", true);
+        result.put("team_collaboration", true);
         result.put("studio_enabled", runtimeProps.studio().enabled());
         return result;
     }

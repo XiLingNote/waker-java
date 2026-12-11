@@ -2,6 +2,12 @@ package com.waker.storage.config;
 
 import com.waker.storage.approval.JdbcToolApprovalRepository;
 import com.waker.storage.approval.ToolApprovalRepository;
+import com.waker.storage.channel.ChannelConnectCodeRepository;
+import com.waker.storage.channel.ChannelConnectionRepository;
+import com.waker.storage.channel.ChannelThreadBindingRepository;
+import com.waker.storage.channel.JdbcChannelConnectCodeRepository;
+import com.waker.storage.channel.JdbcChannelConnectionRepository;
+import com.waker.storage.channel.JdbcChannelThreadBindingRepository;
 import com.waker.storage.employee.DigitalEmployeeRepository;
 import com.waker.storage.employee.JdbcDigitalEmployeeRepository;
 import com.waker.storage.feedback.JdbcRunFeedbackRepository;
@@ -149,6 +155,24 @@ public class WakerStorageAutoConfiguration {
         @ConditionalOnMissingBean(NotificationOutboxRepository.class)
         NotificationOutboxRepository jdbcNotificationOutboxRepository(JdbcTemplate jdbcTemplate) {
             return new JdbcNotificationOutboxRepository(jdbcTemplate);
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(ChannelThreadBindingRepository.class)
+        ChannelThreadBindingRepository jdbcChannelThreadBindingRepository(JdbcTemplate jdbcTemplate) {
+            return new JdbcChannelThreadBindingRepository(jdbcTemplate);
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(ChannelConnectionRepository.class)
+        ChannelConnectionRepository jdbcChannelConnectionRepository(JdbcTemplate jdbcTemplate) {
+            return new JdbcChannelConnectionRepository(jdbcTemplate);
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(ChannelConnectCodeRepository.class)
+        ChannelConnectCodeRepository jdbcChannelConnectCodeRepository(JdbcTemplate jdbcTemplate) {
+            return new JdbcChannelConnectCodeRepository(jdbcTemplate);
         }
     }
 

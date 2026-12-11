@@ -3,17 +3,25 @@
 > **交接规则**：任何 Agent 开始工作前先读本文件与 `docs/DEVELOPMENT_PLAN.md`；每完成一个 Step（`S01 ~ S12`）必须更新本台账、跑通测试并 `git commit`。
 
 ## 当前状态
-- **当前已完成**：**S08 + S09（Wave 3A 工作区全量路由、数字员工控制面与主动感知引擎全部交付）**
+- **当前已完成**：**S08 + S09 + S10 + S11（Wave 3 全量业务控制面、主动感知引擎、IM 双向协同与 HITL/协同复核全部交付验收）**
   - `S08`（`waker-storage` + `waker-server`）：
-    - `waker-storage` 新增 `ThreadShareRecord`/`Repository`/`Jdbc*`/`InMemory*` 与 `RunFeedbackRecord`/`Repository`/`Jdbc*`/`InMemory*`，补全 `WakerStorageAutoConfiguration` 全量 16 个 JDBC Repository Bean 注册，并在 `WorkspaceConfiguration` 提供无数据库回退（`InMemoryThreadMetaRepository`、`InMemoryProjectRepository`、`InMemoryProjectDocumentRepository`、`InMemoryThreadShareRepository`、`InMemoryRunFeedbackRepository`）；
-    - `waker-server` 迁入并完善全量工作区与工具 REST 路由：Projects/Documents/Trash（SHA-256 去重、回收站恢复与清理、CSP 沙箱预览）、Uploads/Artifacts（`WorkspaceFileStore` 路径穿越与 symlink 拦截、ZIP 归档、`expected_sha256` 乐观锁更新）、Shares/Feedback/InputPolish、Memory（对接 S07 `DeerMemService`）、MCP（对接 S06 `McpClientManager`）、Skills（对接 S06 `SkillCatalog` + `SkillMutationService` ZIP 安装/启停/卸载）；
-    - 新增 `DigitalEmployeeController` & `DigitalEmployeeService`（`/api/employees` 全生命周期 CRUD + `/enable` + `/disable` + `/policy`，联动 `DigitalEmployeeAgentFactory.evictAgent(...)` 与 `DigitalEmployeeAguiRegistrar.sync()` 实现 AG-UI 热更新与默认员工删除保护）。
+    - `waker-storage` 新增 `ThreadShare*`、`RunFeedback*` JDBC 与 InMemory 仓库；`WorkspaceConfiguration` 与 `WakerStorageAutoConfiguration` 提供无库内存兜底与全量 JDBC 注册；
+    - `waker-server` 迁入并完善 Projects / Documents / Trash / Uploads / Artifacts / Shares / Feedback / InputPolish / Memory / MCP / Skills 全套 REST 路由（含 `WorkspaceFileStore` 路径穿越与 symlink 拦截、CSP 沙箱预览、SHA-256 去重与乐观锁更新、Skill ZIP 安全安装与启停）；
+    - 新增 `DigitalEmployeeController` & `DigitalEmployeeService`（`/api/employees` 全生命周期 CRUD、启停与策略更新，实时联动 `DigitalEmployeeAgentFactory.evictAgent(...)` 与 `DigitalEmployeeAguiRegistrar.sync()`，保护默认员工不被删除）。
   - `S09`（`waker-storage` + `waker-runtime` + `waker-server`）：
-    - `waker-storage` 新增 `ScheduledTask*` / `ScheduledTaskRun*` / `NotificationOutbox*`（含确定性 ID 与 `enqueueIfAbsent` 原子防重投）的 JDBC 与 InMemory 仓库，并补齐 `InMemorySignalSourceRepository` / `InMemorySignalEventRepository`（原子 `(sourceId, contentHash)` 去重） / `InMemoryProactiveDigestRepository`；
-    - `waker-runtime` 新增 `CronScheduleHelper`、`TaskSchedulerService`（Cron/`once`、虚拟线程 + `TraceContext` 透传、`[STOP_SCHEDULE]` 自动终止、失败隔离、`Priority.BACKGROUND` 算力保护与 Outbox 防重投）以及 `SignalWatcher` + `SafeHttpSignalFetcher`（RSS/Git/Webhook/WebDiff、SSRF 与重定向二次校验、XXE 防护、`WebhookSignatureVerifier` HMAC-SHA256 恒定时间验签、0 Token Content-Hash 去重）+ `RelevanceGate`（`DailyBackgroundBudget` 单日配额、`Priority.BACKGROUND` 严格优先级与禁 `reasoning_effort`、高价值信号触发数字员工生成简报落盘 `proactive_digests` 并同步写入 `AgentStateStore` 供后续唤醒）；
-    - `waker-server` 新增 `ScheduledTaskController`（`/api/scheduled-tasks`）、`SignalController`（`/api/signals/*` & `/api/digests/*`）、`ProactiveSchedulingConfiguration` 与 `TraceAndAuthFilter` 匿名 Webhook 强制 HMAC 校验增强。
-- **下一步目标**：**S10 + S11（Wave 3B）** — 钉钉/微信 Stream、群聊 `@数字员工` 派活与简报回复唤醒同 `sessionId`（S10）；高危工具 HITL 挂起审批闭环与多数字员工协同独立复核（S11）
-- **最近一次构建**：`mvn spotless:apply spotless:check test` — 7/7 模块 BUILD SUCCESS（123/123 单测与集成测试全部通过：`waker-common` 7、`waker-storage` 13、`waker-knowledge` 14、`waker-sandbox` 12、`waker-runtime` 53、`waker-server` 24）
+    - `waker-storage` 新增 `ScheduledTask*` / `ScheduledTaskRun*` / `NotificationOutbox*`（含确定性主键与 `enqueueIfAbsent` 原子防重投）以及 `InMemorySignal*` 内存仓库；
+    - `waker-runtime` 新增 `CronScheduleHelper`、`TaskSchedulerService`（Cron/`once`、`[STOP_SCHEDULE]` 自动终止、虚拟线程 + `TraceContext` 隔离执行、`Priority.BACKGROUND` 保护、Outbox 防重投）以及 `SignalWatcher` + `SafeHttpSignalFetcher`（RSS/Git/Webhook/WebDiff、SSRF 与重定向每跳校验、XXE 防护、`WebhookSignatureVerifier` HMAC-SHA256 恒定时间验签、0 Token Content-Hash 去重）+ `RelevanceGate`（`DailyBackgroundBudget` 单日配额、`Priority.BACKGROUND` 与禁 `reasoning_effort`、高价值信号触发数字员工生成简报落盘 `proactive_digests` 并种子化 `AgentStateStore` 会话上下文）；
+    - `waker-server` 新增 `ScheduledTaskController`（`/api/scheduled-tasks`）、`SignalController`（`/api/signals/*` & `/api/digests/*`）、`ProactiveSchedulingConfiguration` 与 `TraceAndAuthFilter` 匿名 Webhook 强制 HMAC 校验。
+  - `S10`（`waker-storage` + `waker-server`）：
+    - `waker-storage` 新增 `ChannelThreadBinding*`（含 `session_id` 与 `employee_id` 字段）、`ChannelConnection*`、`ChannelConnectCode*`（并发原子 `consumeCode`）、`ChannelRuntimeConfig*`（乐观版本号与 `ChannelSecretCrypto` AES-256-GCM 字段加密）的 JDBC 与 InMemory 实现；
+    - `waker-server` 迁入并增强钉钉 Stream（`app-stream-client`）与微信 iLink 虚拟线程长轮询连接器、`/connect <code>` 绑定、`/api/channels/**` 全量控制端点、`EmployeeMentionResolver` 群聊 `@数字员工` 路由派活、以及 `ProactiveImDispatcher` + `ProactiveSessionTracker` 主动简报 IM 推送与用户回复自动唤醒同 `sessionId`（继承 `AgentStateStore` 断点上下文）。
+  - `S11`（`waker-storage` + `waker-runtime` + `waker-server`）：
+    - `waker-storage` 新增 `InMemoryToolApprovalRepository`（CAS `decide` + 过期清理）；
+    - `waker-runtime` 新增 `ToolApprovalPolicy`、`HitlApprovalContext`、`HitlToolApprovalHook`（基于 AgentScope `PostReasoningEvent.stopAgent()` 拦截未批准高危工具并落库 `tool_approval_requests`）、`HitlExecutionService`（CAS 并发防重放、真实 `Toolkit.callTool` 执行与 `MsgRole.TOOL` `ToolResultBlock` 喂回同 `sessionId` 恢复推理，及拒绝安全收尾）；并基于 `DigitalEmployeeAgentFactory` 保留全构造器向后兼容完成可选挂载；
+    - `waker-runtime` 新增多数字员工协同引擎 `EmployeeTeamOrchestrator` & `IndependentReviewerSelector`（DAG 拓扑分层与环检测、虚拟线程层内并行、显式交接账本、硬性禁止自审 `reviewer == assignee` 抛出 `409 CONFLICT`、独立隔离 `reviewSessionId` 交叉审校、`CHANGES_REQUESTED` 打回修正再复核闭环）；
+    - `waker-server` 新增 `ToolApprovalController`（`/api/approvals/**`，含 `202 TOOL_APPROVAL_REQUIRED` 与审批恢复闭环）和 `TeamCollaborationController`（`/api/teams/**`）。
+- **下一步目标**：**S12（Wave 4 交付收官）** — 前端 AG-UI 控制台改造（保留工作区页面 + 新增员工/信号/简报/审批/协同视图）+ ARM64 `docker-compose.yml` 与生产 Dockerfile + 开源脱敏与 CI 门禁
+- **最近一次构建**：`JAVA_HOME=/home/opc/tools/jdk-21 /home/opc/tools/maven/bin/mvn spotless:apply spotless:check test` — 7/7 模块 BUILD SUCCESS（142/142 单测与集成测试全部通过：`waker-common` 7、`waker-storage` 17、`waker-knowledge` 14、`waker-sandbox` 12、`waker-runtime` 59、`waker-server` 33）
 
 ## Step 进度表
 
@@ -27,7 +35,7 @@
 | **S06** | MCP Client 与 Skills 渐进加载 | ✅ 已完成 | `McpServerConfig`/`McpOAuthTokenStore`/`McpTaskLeaseManager`/`McpClientManager`、`SkillCatalog`/`SkillFrontmatterParser`/`SkillInstaller`/`SkillMutationService`（ZipSlip/symlink/ZipBomb 拦截与原子回滚）；`waker-runtime` 44/44 全绿 |
 | **S07** | 5 层知识库与 DeerMem 长期记忆 | ✅ 已完成 | `KnowledgeScopeValidator`、`ProjectDocumentKnowledgeProvider`、`RagFlowProvider`、`LightRagProvider`、`CompositeKnowledgeGateway`、`KnowledgeSourceFormatter`、`WakerKnowledgeTools`/`KnowledgeToolFactory`、`DeerMemService`/`FactEvictionScorer`/`MemoryExtractor`/`MemoryMessageFilter`、`WakerKnowledgeAutoConfiguration`；14/14 单测全绿，Wave 2 全量 98/98 全绿 |
 | **S08** | 工作区全量路由与 `DigitalEmployeeController` | ✅ 已完成 | Projects/Documents/Trash/Uploads/Artifacts/Shares/Feedback/Polish/Memory/MCP/Skills 全量路由 + `DigitalEmployeeController`（联动 `evictAgent` 与 AG-UI 同步）+ `Share`/`Feedback` JDBC/InMemory 仓库 |
-| **S09** | 定时调度器、`SignalWatcher` 与 `RelevanceGate` | ✅ 已完成 | Cron/`once`/`[STOP_SCHEDULE]`/Outbox 防重投调度器 + SSRF/HMAC/0-Token 去重 `SignalWatcher` + `Priority.BACKGROUND` 单日预算 `RelevanceGate` + `/api/scheduled-tasks`、`/api/signals/*`、`/api/digests/*`；全量 123/123 全绿 |
-| **S10** | 钉钉/微信 Stream、群聊 `@数字员工` 与简报唤醒 | ⬜ 待开始 | IM 双向协同闭环 |
-| **S11** | 高危工具 HITL 审批与多数字员工协同复核 | ⬜ 待开始 | 挂起恢复 + 独立复核 |
+| **S09** | 定时调度器、`SignalWatcher` 与 `RelevanceGate` | ✅ 已完成 | Cron/`once`/`[STOP_SCHEDULE]`/Outbox 防重投调度器 + SSRF/HMAC/0-Token 去重 `SignalWatcher` + `Priority.BACKGROUND` 单日预算 `RelevanceGate` + `/api/scheduled-tasks`、`/api/signals/*`、`/api/digests/*` |
+| **S10** | 钉钉/微信 Stream、群聊 `@数字员工` 与简报唤醒 | ✅ 已完成 | 钉钉 Stream / 微信 iLink 连接器 + `/connect <code>` + `ChannelSecretCrypto` AES-GCM 加密 + 群聊 `@数字员工` 路由派活 + 主动简报推送与回复唤醒同 `sessionId` |
+| **S11** | 高危工具 HITL 审批与多数字员工协同复核 | ✅ 已完成 | `HitlToolApprovalHook`（`PostReasoningEvent` 拦截挂起 + CAS 审批 + `Toolkit` 恢复）+ `EmployeeTeamOrchestrator`（DAG 并行 + 显式交接 + 防自审独立复核）；Wave 3 全量 142/142 全绿 |
 | **S12** | 前端 AG-UI 控制台改造、ARM64 容器交付与开源 CI | ⬜ 待开始 | 生产验收与脱敏 |

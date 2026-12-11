@@ -40,6 +40,9 @@ waker:
     scheduler-enabled: false
     relevance-threshold: 0.65
     daily-budget-limit: 100
+  channels:
+    enabled: true
+    proactive-dispatch-enabled: false
 
 agentscope:
   agui:
