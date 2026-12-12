@@ -27,7 +27,7 @@ public class InMemoryUserRepository implements UserRepository {
     @Override
     public long countActiveAdmins() {
         return usersById.values().stream()
-                .filter(u -> "admin".equals(u.role()) && u.active())
+                .filter(u -> u.isAdmin() && u.active())
                 .count();
     }
 
@@ -144,6 +144,78 @@ public class InMemoryUserRepository implements UserRepository {
                     existing.active(),
                     existing.tokenVersion() + 1,
                     existing.preferencesJson(),
+                    existing.createdAt(),
+                    Instant.now());
+            usersById.put(userId, updated);
+            return 1;
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    @Override
+    public int setActive(String userId, boolean active) {
+        if (userId == null) {
+            return 0;
+        }
+        writeLock.lock();
+        try {
+            UserRecord existing = usersById.get(userId);
+            if (existing == null) {
+                return 0;
+            }
+            UserRecord updated = new UserRecord(
+                    existing.id(),
+                    existing.username(),
+                    existing.email(),
+                    existing.passwordHash(),
+                    existing.role(),
+                    active,
+                    existing.tokenVersion(),
+                    existing.preferencesJson(),
+                    existing.createdAt(),
+                    Instant.now());
+            usersById.put(userId, updated);
+            return 1;
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    @Override
+    public Optional<String> findPreferencesJson(String userId) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        UserRecord existing = usersById.get(userId);
+        if (existing == null) {
+            return Optional.empty();
+        }
+        String json = existing.preferencesJson();
+        return Optional.of(json == null || json.isBlank() ? "{}" : json);
+    }
+
+    @Override
+    public int updatePreferencesJson(String userId, String preferencesJson) {
+        if (userId == null) {
+            return 0;
+        }
+        String normalized = (preferencesJson == null || preferencesJson.isBlank()) ? "{}" : preferencesJson;
+        writeLock.lock();
+        try {
+            UserRecord existing = usersById.get(userId);
+            if (existing == null) {
+                return 0;
+            }
+            UserRecord updated = new UserRecord(
+                    existing.id(),
+                    existing.username(),
+                    existing.email(),
+                    existing.passwordHash(),
+                    existing.role(),
+                    existing.active(),
+                    existing.tokenVersion(),
+                    normalized,
                     existing.createdAt(),
                     Instant.now());
             usersById.put(userId, updated);

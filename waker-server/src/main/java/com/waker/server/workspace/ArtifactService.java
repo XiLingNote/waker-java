@@ -2,6 +2,7 @@ package com.waker.server.workspace;
 
 import com.waker.common.error.ErrorCode;
 import com.waker.common.error.WakerException;
+import com.waker.server.usage.WorkspaceChangesService;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -19,6 +20,8 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -29,11 +32,21 @@ public final class ArtifactService {
 
     private final ThreadWorkspaceAccessService threadAccess;
     private final WorkspaceFileStore fileStore;
+    private final ObjectProvider<WorkspaceChangesService> workspaceChangesServiceProvider;
     private final ConcurrentHashMap<String, ReentrantLock> writeLocks = new ConcurrentHashMap<>();
 
     public ArtifactService(ThreadWorkspaceAccessService threadAccess, WorkspaceFileStore fileStore) {
+        this(threadAccess, fileStore, null);
+    }
+
+    @Autowired
+    public ArtifactService(
+            ThreadWorkspaceAccessService threadAccess,
+            WorkspaceFileStore fileStore,
+            ObjectProvider<WorkspaceChangesService> workspaceChangesServiceProvider) {
         this.threadAccess = Objects.requireNonNull(threadAccess, "threadAccess must not be null");
         this.fileStore = Objects.requireNonNull(fileStore, "fileStore must not be null");
+        this.workspaceChangesServiceProvider = workspaceChangesServiceProvider;
     }
 
     public List<Map<String, Object>> listArtifacts(String threadId, String userId) {
@@ -77,13 +90,20 @@ public final class ArtifactService {
         ReentrantLock lock = writeLocks.computeIfAbsent(lockKey, ignored -> new ReentrantLock());
         lock.lock();
         try {
+            byte[] previousBytes = Files.isRegularFile(target) ? Files.readAllBytes(target) : null;
             if (expectedSha256 != null && !expectedSha256.isBlank()) {
-                if (!Files.isRegularFile(target)) {
+                if (previousBytes == null) {
                     throw new WakerException(ErrorCode.CONFLICT, "Artifact does not exist for expected_sha256 check");
                 }
-                String currentSha = fileStore.sha256Hex(Files.readAllBytes(target));
+                String currentSha = fileStore.sha256Hex(previousBytes);
                 if (!currentSha.equalsIgnoreCase(expectedSha256.trim())) {
                     throw new WakerException(ErrorCode.CONFLICT, "Artifact changed concurrently");
+                }
+            }
+            if (previousBytes != null && workspaceChangesServiceProvider != null) {
+                WorkspaceChangesService changesService = workspaceChangesServiceProvider.getIfAvailable();
+                if (changesService != null) {
+                    changesService.captureBaselineIfAbsent(threadId, normalizeVirtualPath(rawPath), previousBytes);
                 }
             }
             fileStore.ensureDirectory(target.getParent());

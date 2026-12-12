@@ -208,6 +208,28 @@ class ToolApprovalAndTeamIntegrationTest {
                         .content("{\"note\":\"Duplicate\"}"))
                 .andExpect(status().isConflict());
 
+        // 6b. Revoke session approval grants (cross-user -> 403, owner -> revokes approved, empty session -> 0)
+        mockMvc.perform(post("/api/approvals/session/ses-api-hitl-1/revoke-grants")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/approvals/session/ses-api-hitl-1/revoke-grants")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.session_id").value("ses-api-hitl-1"))
+                .andExpect(jsonPath("$.revoked_count").value(1))
+                .andExpect(jsonPath("$.status").value("revoked"));
+        assertEquals(
+                "revoked",
+                approvalRepository.findById(approvalId).orElseThrow().status());
+
+        mockMvc.perform(post("/api/approvals/session/ses-empty-no-grants/revoke-grants")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.session_id").value("ses-empty-no-grants"))
+                .andExpect(jsonPath("$.revoked_count").value(0))
+                .andExpect(jsonPath("$.status").value("revoked"));
+
         // 7. Critical rm -rf command -> 202 (critical) -> Reject -> 200 (tool_executed=false)
         MvcResult critSuspend = mockMvc.perform(
                         post("/api/approvals/execute")

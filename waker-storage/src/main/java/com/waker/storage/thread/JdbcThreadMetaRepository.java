@@ -115,6 +115,18 @@ public class JdbcThreadMetaRepository implements ThreadMetaRepository {
     @Override
     public List<ThreadMetaRecord> listByUserFiltered(
             String userId, String projectId, String query, int limit, int offset) {
+        return listByUserFiltered(userId, projectId, query, false, false, limit, offset);
+    }
+
+    @Override
+    public List<ThreadMetaRecord> listByUserFiltered(
+            String userId,
+            String projectId,
+            String query,
+            boolean includeArchived,
+            boolean archivedOnly,
+            int limit,
+            int offset) {
         int safeLimit = Math.max(1, Math.min(limit, 200));
         int safeOffset = Math.max(0, offset);
         StringBuilder sql = new StringBuilder("SELECT * FROM threads_meta WHERE user_id = ? AND deleted_at IS NULL");
@@ -133,10 +145,14 @@ public class JdbcThreadMetaRepository implements ThreadMetaRepository {
             params.add(pattern);
             params.add(pattern);
         }
-        sql.append(" ORDER BY updated_at DESC LIMIT ? OFFSET ?");
-        params.add(safeLimit);
-        params.add(safeOffset);
-        return jdbcTemplate.query(sql.toString(), ROW_MAPPER, params.toArray());
+        sql.append(" ORDER BY updated_at DESC");
+        List<ThreadMetaRecord> candidates = jdbcTemplate.query(sql.toString(), ROW_MAPPER, params.toArray());
+        return candidates.stream()
+                .filter(record -> ThreadMetaJsonHelper.matchesArchiveFilter(record, includeArchived, archivedOnly))
+                .sorted(ThreadMetaJsonHelper.PINNED_THEN_UPDATED_DESC)
+                .skip(safeOffset)
+                .limit(safeLimit)
+                .toList();
     }
 
     @Override
@@ -166,6 +182,20 @@ public class JdbcThreadMetaRepository implements ThreadMetaRepository {
                 agentName == null || agentName.isBlank() ? "general-assistant" : agentName,
                 projectId,
                 metadataJson == null || metadataJson.isBlank() ? "{}" : metadataJson,
+                Timestamp.from(Instant.now()),
+                threadId,
+                userId);
+    }
+
+    @Override
+    public int updateGoalState(String threadId, String userId, String goalStateJson) {
+        return jdbcTemplate.update(
+                """
+                UPDATE threads_meta
+                SET goal_state_json = ?, updated_at = ?
+                WHERE thread_id = ? AND user_id = ? AND deleted_at IS NULL
+                """,
+                goalStateJson == null || goalStateJson.isBlank() ? "{}" : goalStateJson,
                 Timestamp.from(Instant.now()),
                 threadId,
                 userId);

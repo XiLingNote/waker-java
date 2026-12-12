@@ -57,6 +57,8 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
     private final HitlToolApprovalHook hitlToolApprovalHook;
     private final ProjectContextProvider projectContextProvider;
     private final ThreadWorkspaceBridge threadWorkspaceBridge;
+    private final ThreadGoalProvider threadGoalProvider;
+    private final RunRecorder runRecorder;
 
     private final ConcurrentHashMap<String, ManagedAgent> managedAgents = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ReentrantLock> employeeLocks = new ConcurrentHashMap<>();
@@ -152,6 +154,68 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             HitlToolApprovalHook hitlToolApprovalHook,
             ProjectContextProvider projectContextProvider,
             ThreadWorkspaceBridge threadWorkspaceBridge) {
+        this(
+                employeeRegistry,
+                modelFactory,
+                properties,
+                stateStore,
+                studioLifecycle,
+                mcpClientManager,
+                skillCatalog,
+                sandboxToolkitFactory,
+                knowledgeToolFactory,
+                hitlToolApprovalHook,
+                projectContextProvider,
+                threadWorkspaceBridge,
+                null);
+    }
+
+    public DigitalEmployeeAgentFactory(
+            DigitalEmployeeRegistry employeeRegistry,
+            WakerLlmModelFactory modelFactory,
+            WakerRuntimeProperties properties,
+            AgentStateStore stateStore,
+            AgentScopeStudioLifecycle studioLifecycle,
+            McpClientManager mcpClientManager,
+            SkillCatalog skillCatalog,
+            WakerSandboxToolkitFactory sandboxToolkitFactory,
+            KnowledgeToolFactory knowledgeToolFactory,
+            HitlToolApprovalHook hitlToolApprovalHook,
+            ProjectContextProvider projectContextProvider,
+            ThreadWorkspaceBridge threadWorkspaceBridge,
+            ThreadGoalProvider threadGoalProvider) {
+        this(
+                employeeRegistry,
+                modelFactory,
+                properties,
+                stateStore,
+                studioLifecycle,
+                mcpClientManager,
+                skillCatalog,
+                sandboxToolkitFactory,
+                knowledgeToolFactory,
+                hitlToolApprovalHook,
+                projectContextProvider,
+                threadWorkspaceBridge,
+                threadGoalProvider,
+                null);
+    }
+
+    public DigitalEmployeeAgentFactory(
+            DigitalEmployeeRegistry employeeRegistry,
+            WakerLlmModelFactory modelFactory,
+            WakerRuntimeProperties properties,
+            AgentStateStore stateStore,
+            AgentScopeStudioLifecycle studioLifecycle,
+            McpClientManager mcpClientManager,
+            SkillCatalog skillCatalog,
+            WakerSandboxToolkitFactory sandboxToolkitFactory,
+            KnowledgeToolFactory knowledgeToolFactory,
+            HitlToolApprovalHook hitlToolApprovalHook,
+            ProjectContextProvider projectContextProvider,
+            ThreadWorkspaceBridge threadWorkspaceBridge,
+            ThreadGoalProvider threadGoalProvider,
+            RunRecorder runRecorder) {
         this.employeeRegistry = Objects.requireNonNull(employeeRegistry, "employeeRegistry must not be null");
         this.modelFactory = Objects.requireNonNull(modelFactory, "modelFactory must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
@@ -164,6 +228,8 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
         this.hitlToolApprovalHook = hitlToolApprovalHook;
         this.projectContextProvider = projectContextProvider;
         this.threadWorkspaceBridge = threadWorkspaceBridge;
+        this.threadGoalProvider = threadGoalProvider;
+        this.runRecorder = runRecorder;
     }
 
     /**
@@ -361,20 +427,21 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             if (hitlToolApprovalHook != null) {
                 builder.hook(hitlToolApprovalHook.boundToEmployee(profile.employeeId()));
             }
-            if (projectContextProvider != null || threadWorkspaceBridge != null) {
-                Path effectiveSandboxWorkspace = resolveSandboxWorkspace(profile, workspacePath);
-                boolean hasSandboxTools = useWakerSandboxFs
-                        || useWakerSandboxShell
-                        || normalizedTools.contains("filesystem")
-                        || normalizedTools.contains("shell")
-                        || normalizedTools.contains("bash");
-                builder.hook(new WakerSessionContextHook(
-                        profile.employeeId(),
-                        effectiveSandboxWorkspace,
-                        hasSandboxTools,
-                        projectContextProvider,
-                        threadWorkspaceBridge));
-            }
+            Path effectiveSandboxWorkspace = resolveSandboxWorkspace(profile, workspacePath);
+            boolean hasSandboxTools = useWakerSandboxFs
+                    || useWakerSandboxShell
+                    || normalizedTools.contains("filesystem")
+                    || normalizedTools.contains("shell")
+                    || normalizedTools.contains("bash");
+            builder.hook(new WakerSessionContextHook(
+                    profile.employeeId(),
+                    effectiveSandboxWorkspace,
+                    hasSandboxTools,
+                    projectContextProvider,
+                    threadWorkspaceBridge,
+                    threadGoalProvider,
+                    runRecorder,
+                    model.getModelName()));
 
             HarnessAgent agent = builder.build();
             log.info(

@@ -21,7 +21,12 @@ public interface ScheduledTaskRepository {
 
     int updateStatus(String id, String userId, String status, Instant nextRunAt);
 
+    int updateTask(ScheduledTaskRecord task);
+
     int updateScheduleAfterRun(String id, String status, Instant lastRunAt, Instant nextRunAt);
+
+    int updateScheduleAndConfigAfterRun(
+            String id, String status, Instant lastRunAt, Instant nextRunAt, String notificationConfigJson);
 
     int deleteById(String id, String userId);
 }

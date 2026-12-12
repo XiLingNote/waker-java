@@ -137,6 +137,44 @@ public class InMemoryScheduledTaskRepository implements ScheduledTaskRepository 
     }
 
     @Override
+    public int updateTask(ScheduledTaskRecord task) {
+        if (task == null || task.id() == null || task.userId() == null) {
+            return 0;
+        }
+        writeLock.lock();
+        try {
+            ScheduledTaskRecord existing = store.get(task.id());
+            if (existing == null || !Objects.equals(task.userId(), existing.userId())) {
+                return 0;
+            }
+            store.put(
+                    task.id(),
+                    new ScheduledTaskRecord(
+                            existing.id(),
+                            existing.userId(),
+                            task.threadId(),
+                            task.name(),
+                            (task.scheduleType() == null || task.scheduleType().isBlank())
+                                    ? "cron"
+                                    : task.scheduleType(),
+                            task.cronExpression() == null ? "" : task.cronExpression(),
+                            task.runAt(),
+                            (task.timezone() == null || task.timezone().isBlank()) ? "UTC" : task.timezone(),
+                            task.prompt(),
+                            task.stopCondition(),
+                            (task.status() == null || task.status().isBlank()) ? existing.status() : task.status(),
+                            existing.lastRunAt(),
+                            task.nextRunAt(),
+                            task.notificationConfigJson() == null ? "{}" : task.notificationConfigJson(),
+                            existing.createdAt(),
+                            Instant.now()));
+            return 1;
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    @Override
     public int updateScheduleAfterRun(String id, String status, Instant lastRunAt, Instant nextRunAt) {
         if (id == null) {
             return 0;
@@ -164,6 +202,43 @@ public class InMemoryScheduledTaskRepository implements ScheduledTaskRepository 
                             lastRunAt,
                             nextRunAt,
                             existing.notificationConfigJson(),
+                            existing.createdAt(),
+                            Instant.now()));
+            return 1;
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    @Override
+    public int updateScheduleAndConfigAfterRun(
+            String id, String status, Instant lastRunAt, Instant nextRunAt, String notificationConfigJson) {
+        if (id == null) {
+            return 0;
+        }
+        writeLock.lock();
+        try {
+            ScheduledTaskRecord existing = store.get(id);
+            if (existing == null) {
+                return 0;
+            }
+            store.put(
+                    id,
+                    new ScheduledTaskRecord(
+                            existing.id(),
+                            existing.userId(),
+                            existing.threadId(),
+                            existing.name(),
+                            existing.scheduleType(),
+                            existing.cronExpression(),
+                            existing.runAt(),
+                            existing.timezone(),
+                            existing.prompt(),
+                            existing.stopCondition(),
+                            status,
+                            lastRunAt,
+                            nextRunAt,
+                            notificationConfigJson == null ? "{}" : notificationConfigJson,
                             existing.createdAt(),
                             Instant.now()));
             return 1;

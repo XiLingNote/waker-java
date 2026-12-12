@@ -3,6 +3,7 @@ package com.waker.runtime.hitl;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.waker.common.json.JsonUtils;
 import com.waker.common.trace.TraceContext;
+import com.waker.runtime.agent.WakerSessionContextHook;
 import com.waker.runtime.employee.DigitalEmployeeProfile;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
 import com.waker.storage.approval.ToolApprovalRecord;
@@ -138,13 +139,15 @@ public final class HitlToolApprovalHook implements Hook {
             effectiveInterruptOn.addAll(hitlCtx.interruptOnTools());
         }
 
+        RuntimeContext runtimeContext = extractRuntimeContext(ctxView);
+        ToolApprovalPolicy.ApprovalMode approvalMode = resolveApprovalMode(runtimeContext);
+
         boolean hitlEnabled = hitlCtx != null && hitlCtx.hitlEnabled();
-        if (!hitlEnabled && effectiveInterruptOn.isEmpty()) {
-            // Backward compatibility: leave non-HITL invocations completely untouched
+        if (approvalMode == null && !hitlEnabled && effectiveInterruptOn.isEmpty()) {
+            // Backward compatibility: leave non-HITL invocations without explicit approvalMode untouched
             return;
         }
 
-        RuntimeContext runtimeContext = extractRuntimeContext(ctxView);
         String sessionId = resolveSessionId(hitlCtx, runtimeContext);
         String runId = resolveRunId(hitlCtx);
         String userId = resolveUserId(hitlCtx, runtimeContext);
@@ -164,8 +167,8 @@ public final class HitlToolApprovalHook implements Hook {
             }
 
             Map<String, Object> args = toolCall.getInput() == null ? Map.of() : toolCall.getInput();
-            ToolApprovalPolicy.Evaluation evaluation =
-                    policy.evaluate(employeeId, toolCall.getName(), args, effectiveInterruptOn, hitlEnabled);
+            ToolApprovalPolicy.Evaluation evaluation = policy.evaluate(
+                    employeeId, toolCall.getName(), args, effectiveInterruptOn, hitlEnabled, approvalMode);
 
             if (evaluation.action() == ToolApprovalPolicy.DecisionAction.ALLOW) {
                 continue;
@@ -314,6 +317,20 @@ public final class HitlToolApprovalHook implements Hook {
             }
         }
         return result;
+    }
+
+    private static ToolApprovalPolicy.ApprovalMode resolveApprovalMode(RuntimeContext runtimeContext) {
+        if (runtimeContext == null) {
+            return null;
+        }
+        Object raw = runtimeContext.get(WakerSessionContextHook.CTX_KEY_APPROVAL_MODE);
+        if (raw == null) {
+            raw = runtimeContext.get("approval_mode");
+        }
+        if (raw == null) {
+            raw = runtimeContext.get("tool_approval_mode");
+        }
+        return ToolApprovalPolicy.ApprovalMode.parse(raw);
     }
 
     private static RuntimeContext extractRuntimeContext(ContextView ctxView) {

@@ -233,4 +233,151 @@ class CronAndTaskSchedulerServiceTest {
             assertFalse(okRun.stopTriggered());
         }
     }
+
+    @Test
+    void supportsIntervalSchedulingInlineEditingAndSafetyLimits() {
+        InMemoryScheduledTaskRepository taskRepo = new InMemoryScheduledTaskRepository();
+        InMemoryScheduledTaskRunRepository runRepo = new InMemoryScheduledTaskRunRepository();
+        InMemoryNotificationOutboxRepository outboxRepo = new InMemoryNotificationOutboxRepository();
+
+        TaskSchedulerService.TaskExecutor executor =
+                (task, effectivePrompt) -> new TaskSchedulerService.TaskExecutionOutput("ok: " + task.name(), false);
+
+        try (TaskSchedulerService service = new TaskSchedulerService(taskRepo, runRepo, outboxRepo, executor)) {
+            // Interval below 60 seconds is rejected
+            WakerException tooShort = assertThrows(
+                    WakerException.class,
+                    () -> service.createTask(
+                            "u1",
+                            new TaskSchedulerService.CreateTaskCommand(
+                                    "Too Fast",
+                                    null,
+                                    "interval",
+                                    "",
+                                    null,
+                                    "UTC",
+                                    "ping",
+                                    null,
+                                    Map.of(),
+                                    30L,
+                                    null,
+                                    null)));
+            assertEquals(ErrorCode.INVALID_ARGUMENT.code(), tooShort.code());
+
+            Instant futureEnd = Instant.now().plusSeconds(7200);
+            ScheduledTaskRecord task = service.createTask(
+                    "u1",
+                    new TaskSchedulerService.CreateTaskCommand(
+                            "Interval Watch",
+                            "th-int-1",
+                            "interval",
+                            "",
+                            null,
+                            "Asia/Shanghai",
+                            "check metrics",
+                            null,
+                            Map.of("channels", List.of("web")),
+                            120L,
+                            2,
+                            futureEnd));
+
+            assertEquals("interval", task.scheduleType());
+            assertEquals(120L, TaskSchedulerService.extractIntervalSeconds(task.notificationConfigJson()));
+            assertEquals(2, TaskSchedulerService.extractMaxRuns(task.notificationConfigJson()));
+            assertEquals(0, TaskSchedulerService.extractRunCount(task.notificationConfigJson()));
+            assertNotNull(task.nextRunAt());
+
+            // Inline edit name, prompt, interval_seconds, and stop_condition
+            ScheduledTaskRecord edited = service.updateTask(
+                    "u1",
+                    task.id(),
+                    new TaskSchedulerService.UpdateTaskCommand(
+                            "Interval Watch v2",
+                            false,
+                            null,
+                            "interval",
+                            null,
+                            false,
+                            null,
+                            true,
+                            180L,
+                            "Asia/Shanghai",
+                            "check updated metrics",
+                            true,
+                            "No alerts for 2 runs",
+                            true,
+                            2,
+                            true,
+                            futureEnd,
+                            false,
+                            null,
+                            null));
+            assertEquals("Interval Watch v2", edited.name());
+            assertEquals("check updated metrics", edited.prompt());
+            assertEquals("No alerts for 2 runs", edited.stopCondition());
+            assertEquals(180L, TaskSchedulerService.extractIntervalSeconds(edited.notificationConfigJson()));
+
+            // Run 1 via poll -> active, run_count = 1, next_run_at = runTime + 180s
+            Instant t1 = Instant.now().plusSeconds(10);
+            taskRepo.updateStatus(task.id(), "u1", "active", t1.minusSeconds(1));
+            List<ScheduledTaskRunRecord> runs1 = service.pollAndExecuteDueTasks(t1);
+            assertEquals(1, runs1.size());
+            assertEquals("interval", runs1.get(0).triggerType());
+            ScheduledTaskRecord after1 = service.getTask("u1", task.id());
+            assertEquals("active", after1.status());
+            assertEquals(1, TaskSchedulerService.extractRunCount(after1.notificationConfigJson()));
+            assertEquals(t1.plusSeconds(180), after1.nextRunAt());
+
+            // Run 2 via poll -> reaches max_runs=2 -> auto-completed with null next_run_at
+            Instant t2 = t1.plusSeconds(180);
+            List<ScheduledTaskRunRecord> runs2 = service.pollAndExecuteDueTasks(t2);
+            assertEquals(1, runs2.size());
+            ScheduledTaskRecord after2 = service.getTask("u1", task.id());
+            assertEquals("completed", after2.status());
+            assertNull(after2.nextRunAt());
+            assertEquals(2, TaskSchedulerService.extractRunCount(after2.notificationConfigJson()));
+
+            // Resuming without increasing max_runs fails with CONFLICT
+            WakerException exhausted = assertThrows(WakerException.class, () -> service.resumeTask("u1", task.id()));
+            assertEquals(ErrorCode.CONFLICT.code(), exhausted.code());
+
+            // Increasing max_runs and setting status active revives the task
+            ScheduledTaskRecord revived = service.updateTask(
+                    "u1",
+                    task.id(),
+                    new TaskSchedulerService.UpdateTaskCommand(
+                            null,
+                            false,
+                            null,
+                            null,
+                            null,
+                            false,
+                            null,
+                            false,
+                            null,
+                            null,
+                            null,
+                            false,
+                            null,
+                            true,
+                            5,
+                            false,
+                            null,
+                            false,
+                            null,
+                            "active"));
+            assertEquals("active", revived.status());
+            assertNotNull(revived.nextRunAt());
+            assertEquals(2, TaskSchedulerService.extractRunCount(revived.notificationConfigJson()));
+            assertEquals(5, TaskSchedulerService.extractMaxRuns(revived.notificationConfigJson()));
+
+            // Passing end_at auto-completes without executing during poll
+            Instant pastEnd = futureEnd.plusSeconds(60);
+            taskRepo.updateStatus(task.id(), "u1", "active", pastEnd.minusSeconds(10));
+            List<ScheduledTaskRunRecord> skipped = service.pollAndExecuteDueTasks(pastEnd);
+            assertTrue(skipped.isEmpty());
+            assertEquals("completed", service.getTask("u1", task.id()).status());
+            assertNull(service.getTask("u1", task.id()).nextRunAt());
+        }
+    }
 }

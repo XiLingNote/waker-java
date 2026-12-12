@@ -7,6 +7,9 @@ import com.waker.storage.feedback.JdbcRunFeedbackRepository;
 import com.waker.storage.feedback.RunFeedbackRepository;
 import com.waker.storage.project.ProjectDocumentRepository;
 import com.waker.storage.project.ProjectRepository;
+import com.waker.storage.run.InMemoryRunRepository;
+import com.waker.storage.run.JdbcRunRepository;
+import com.waker.storage.run.RunRepository;
 import com.waker.storage.share.InMemoryThreadShareRepository;
 import com.waker.storage.share.JdbcThreadShareRepository;
 import com.waker.storage.share.ThreadShareRepository;
@@ -56,6 +59,13 @@ public class WorkspaceConfiguration {
                         RunFeedbackRepository.class,
                         JdbcRunFeedbackRepository.class,
                         () -> new JdbcRunFeedbackRepository(beanFactory.getBean(JdbcTemplate.class)));
+                registerIfMissing(
+                        registry,
+                        beanFactory,
+                        "jdbcRunRepository",
+                        RunRepository.class,
+                        JdbcRunRepository.class,
+                        () -> new JdbcRunRepository(beanFactory.getBean(JdbcTemplate.class)));
             } else {
                 registerIfMissing(
                         registry,
@@ -71,6 +81,13 @@ public class WorkspaceConfiguration {
                         RunFeedbackRepository.class,
                         InMemoryRunFeedbackRepository.class,
                         InMemoryRunFeedbackRepository::new);
+                registerIfMissing(
+                        registry,
+                        beanFactory,
+                        "inMemoryRunRepository",
+                        RunRepository.class,
+                        InMemoryRunRepository.class,
+                        InMemoryRunRepository::new);
                 registerIfMissing(
                         registry,
                         beanFactory,

@@ -125,6 +125,38 @@ class JdbcSchedulerRepositoriesTest {
         assertEquals(1, taskRepository.updateStatus("task-2", "user-1", "paused", null));
         assertEquals("paused", taskRepository.findById("task-2").orElseThrow().status());
 
+        ScheduledTaskRecord edited = new ScheduledTaskRecord(
+                "task-2",
+                "user-1",
+                "thread-2",
+                "Future Check v2",
+                "interval",
+                "",
+                null,
+                "Asia/Shanghai",
+                "Run every 5m",
+                "Stop when done",
+                "active",
+                null,
+                now.plusSeconds(300),
+                "{\"interval_seconds\":300,\"max_runs\":5,\"run_count\":0}",
+                now,
+                now);
+        assertEquals(1, taskRepository.updateTask(edited));
+        ScheduledTaskRecord reloaded = taskRepository.findById("task-2").orElseThrow();
+        assertEquals("Future Check v2", reloaded.name());
+        assertEquals("interval", reloaded.scheduleType());
+        assertTrue(reloaded.notificationConfigJson().contains("\"interval_seconds\":300"));
+        assertEquals(
+                1,
+                taskRepository.updateScheduleAndConfigAfterRun(
+                        "task-2",
+                        "active",
+                        now.plusSeconds(300),
+                        now.plusSeconds(600),
+                        "{\"interval_seconds\":300,\"max_runs\":5,\"run_count\":1}"));
+        assertTrue(taskRepository.findById("task-2").orElseThrow().notificationConfigJson().contains("\"run_count\":1"));
+
         assertEquals(0, taskRepository.deleteById("task-2", "wrong-user"));
         assertEquals(1, taskRepository.deleteById("task-2", "user-1"));
         assertTrue(taskRepository.findById("task-2").isEmpty());

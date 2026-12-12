@@ -75,6 +75,20 @@ public final class ToolApprovalController {
         return Map.of("session_id", sessionId, "approvals", items, "total", items.size());
     }
 
+    @PostMapping("/session/{sessionId}/revoke-grants")
+    public Map<String, Object> revokeSessionGrants(@PathVariable("sessionId") String sessionId) {
+        AuthenticatedUser user = AuthContext.requireCurrent();
+        if (sessionId == null || sessionId.isBlank()) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "sessionId must not be blank");
+        }
+        String trimmed = sessionId.trim();
+        // Verify ownership if approvals exist for this session; safely returns empty when no grants exist.
+        getScopedSessionApprovals(trimmed, user);
+        int revokedCount =
+                hitlExecutionService.revokeSessionGrants(trimmed, user.isAdmin() ? null : user.userId(), user.userId());
+        return Map.of("session_id", trimmed, "revoked_count", revokedCount, "status", "revoked");
+    }
+
     @GetMapping("/{approvalId}")
     public ToolApprovalResponse getApproval(@PathVariable("approvalId") String approvalId) {
         AuthenticatedUser user = AuthContext.requireCurrent();

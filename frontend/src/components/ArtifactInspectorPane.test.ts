@@ -13,12 +13,16 @@ describe('ArtifactInspectorPane helpers', () => {
     expect(detectArtifactKind('outputs/chart.png')).toBe('image');
     expect(detectArtifactKind('outputs/diagram', 'image/svg+xml')).toBe('image');
     expect(detectArtifactKind('outputs/metrics.json')).toBe('json');
+    expect(detectArtifactKind('outputs/data.csv')).toBe('table');
+    expect(detectArtifactKind('outputs/data.tsv')).toBe('table');
+    expect(detectArtifactKind('outputs/export', 'text/csv')).toBe('table');
     expect(detectArtifactKind('outputs/script.py')).toBe('code');
     expect(detectArtifactKind('uploads/notes.txt')).toBe('text');
     expect(detectArtifactKind('outputs/report.pdf', 'application/pdf')).toBe('binary');
 
     expect(isEditableArtifactKind('markdown')).toBe(true);
     expect(isEditableArtifactKind('html')).toBe(true);
+    expect(isEditableArtifactKind('table')).toBe(true);
     expect(isEditableArtifactKind('code')).toBe(true);
     expect(isEditableArtifactKind('json')).toBe(true);
     expect(isEditableArtifactKind('image')).toBe(false);

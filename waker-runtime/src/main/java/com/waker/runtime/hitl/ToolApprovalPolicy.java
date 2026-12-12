@@ -28,6 +28,25 @@ public final class ToolApprovalPolicy {
         DENY
     }
 
+    public enum ApprovalMode {
+        ASK,
+        AUTO,
+        FULL;
+
+        public static ApprovalMode parse(Object raw) {
+            if (raw == null) {
+                return null;
+            }
+            String normalized = String.valueOf(raw).trim().toLowerCase(Locale.ROOT);
+            return switch (normalized) {
+                case "ask" -> ASK;
+                case "auto" -> AUTO;
+                case "full" -> FULL;
+                default -> null;
+            };
+        }
+    }
+
     public record Evaluation(
             DecisionAction action, String riskLevel, String source, String reason, String fingerprint) {}
 
@@ -99,13 +118,48 @@ public final class ToolApprovalPolicy {
             Map<String, Object> args,
             Collection<String> employeeInterruptOn,
             boolean hitlEnabled) {
+        return evaluate(employeeId, toolName, args, employeeInterruptOn, hitlEnabled, null);
+    }
+
+    public Evaluation evaluate(
+            String employeeId,
+            String toolName,
+            Map<String, Object> args,
+            Collection<String> employeeInterruptOn,
+            boolean hitlEnabled,
+            ApprovalMode approvalMode) {
         String normalizedTool = normalize(toolName);
         Map<String, Object> safeArgs = args == null ? Map.of() : args;
         Set<String> normalizedInterruptOn = normalizeSet(employeeInterruptOn);
         String fingerprint = computeFingerprint(employeeId, normalizedTool, safeArgs);
 
         boolean hasInterruptRules = !normalizedInterruptOn.isEmpty();
-        if (!hitlEnabled && !hasInterruptRules) {
+
+        // Full approval mode skips per-run interactive approval prompts while still enforcing critical security redlines
+        // (and employee allowedTools / toolkit restrictions at agent construction time).
+        if (approvalMode == ApprovalMode.FULL) {
+            if (SHELL_TOOL_NAMES.contains(normalizedTool)) {
+                String cmd = extractCommandString(safeArgs);
+                if (REDLINE_DESTRUCTIVE_PATTERN.matcher(cmd).find()) {
+                    return new Evaluation(
+                            DecisionAction.DENY,
+                            "critical",
+                            "builtin_redline_deny",
+                            "Command matched critical security redline even under full approval mode",
+                            fingerprint);
+                }
+            }
+            return new Evaluation(
+                    DecisionAction.ALLOW,
+                    "low",
+                    "approval_mode_full",
+                    "Skipped per-run approval interception under full approval mode",
+                    fingerprint);
+        }
+
+        // Ask mode explicitly activates high/medium-risk tool interception even without an explicit HitlApprovalContext.
+        boolean effectiveHitlEnabled = hitlEnabled || approvalMode == ApprovalMode.ASK;
+        if (approvalMode == null && !effectiveHitlEnabled && !hasInterruptRules) {
             return new Evaluation(
                     DecisionAction.ALLOW, "low", "hitl_disabled", "HITL protection is not active", fingerprint);
         }
@@ -132,7 +186,8 @@ public final class ToolApprovalPolicy {
                             fingerprint);
                 }
             }
-            if (SHELL_MUTATING_PATTERN.matcher(cmd).find()) {
+            if ((effectiveHitlEnabled || hasInterruptRules)
+                    && SHELL_MUTATING_PATTERN.matcher(cmd).find()) {
                 return new Evaluation(
                         DecisionAction.ASK,
                         "high",
@@ -140,6 +195,16 @@ public final class ToolApprovalPolicy {
                         "Shell command contains mutating or external network operation",
                         fingerprint);
             }
+        }
+
+        // Auto mode without explicit HITL run or employee interrupt_on rules allows non-critical standard tools.
+        if (approvalMode == ApprovalMode.AUTO && !effectiveHitlEnabled && !hasInterruptRules) {
+            return new Evaluation(
+                    DecisionAction.ALLOW,
+                    "low",
+                    "approval_mode_auto_standard",
+                    "Allowed under standard auto approval policy",
+                    fingerprint);
         }
 
         // 2. Check employee-configured interrupt_on rules

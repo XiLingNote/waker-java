@@ -250,6 +250,70 @@ class DeerMemServiceTest {
         }
     }
 
+    @Test
+    void shouldExportImportMergeReplaceValidateAndClearGlobalMemories() {
+        InMemoryMemoryRepository repo = new InMemoryMemoryRepository();
+        try (DeerMemService service = new DeerMemService(repo, new MemoryExtractor())) {
+            service.addGlobalMemory("u1", "default", "Prefer concise Chinese output", 0.90, 0.0);
+            service.addGlobalMemory("u1", "coder", "Use Java 21 virtual threads", 0.85, 0.1);
+            service.addGlobalMemory("u2", "default", "Other user isolated memory", 0.90, 0.0);
+
+            List<MemoryRecord> exported = service.exportGlobalMemories("u1", null);
+            assertEquals(2, exported.size());
+            assertEquals(1, service.exportGlobalMemories("u1", "coder").size());
+
+            // Invalid import (secret or too long) must fail BEFORE replace clears existing items
+            assertThrows(
+                    WakerException.class,
+                    () -> service.importGlobalMemories(
+                            "u1",
+                            "replace",
+                            null,
+                            List.of(new DeerMemService.ImportMemoryItem(
+                                    "default", "My secret key is sk-live-secret987654321", 0.9, 0.0, 30.0, null))));
+            assertThrows(
+                    WakerException.class,
+                    () -> service.importGlobalMemories(
+                            "u1",
+                            "replace",
+                            null,
+                            List.of(new DeerMemService.ImportMemoryItem(
+                                    "default", "x".repeat(DeerMemService.MAX_FACT_TEXT_LENGTH + 1), 0.9, 0.0, 30.0, null))));
+            assertEquals(2, service.exportGlobalMemories("u1", null).size());
+
+            // Merge import adds new item while keeping existing
+            DeerMemService.ImportMemoryResult merged = service.importGlobalMemories(
+                    "u1",
+                    "merge",
+                    null,
+                    List.of(new DeerMemService.ImportMemoryItem("analyst", "Summarize with KPI tables", 0.88, 0.0, 45.0, null)));
+            assertEquals("merge", merged.mode());
+            assertEquals(0, merged.deletedCount());
+            assertEquals(1, merged.importedCount());
+            assertEquals(3, merged.totalCount());
+
+            // Replace import clears previous u1 global memories but preserves u2
+            DeerMemService.ImportMemoryResult replaced = service.importGlobalMemories(
+                    "u1",
+                    "replace",
+                    null,
+                    List.of(
+                            new DeerMemService.ImportMemoryItem("default", "Imported fact A", 0.92, 0.2, 60.0, null),
+                            new DeerMemService.ImportMemoryItem("coder", "Imported fact B", 0.80, 0.0, 30.0, null)));
+            assertEquals("replace", replaced.mode());
+            assertEquals(3, replaced.deletedCount());
+            assertEquals(2, replaced.importedCount());
+            assertEquals(2, replaced.totalCount());
+            assertEquals(1, service.exportGlobalMemories("u2", null).size());
+
+            // Clear all global memories for u1
+            int cleared = service.clearGlobalMemories("u1", null);
+            assertEquals(2, cleared);
+            assertEquals(0, service.exportGlobalMemories("u1", null).size());
+            assertEquals(1, service.exportGlobalMemories("u2", null).size());
+        }
+    }
+
     private static final class MutableClock extends Clock {
         private final AtomicReference<Instant> current;
 

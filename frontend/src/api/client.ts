@@ -1,17 +1,26 @@
 import type {
+  AdminUserItem,
   ArtifactItem,
   AuthSession,
   AuthUser,
   ChannelConnection,
   ChannelProviderInfo,
+  ConsoleRunsResponse,
+  CreateScheduledTaskPayload,
+  CreateSubagentBatchPayload,
   CustomSkillDiagnostic,
   DigitalEmployee,
   FeaturesInfo,
   HealthInfo,
   HitlExecutionOutcome,
   InputPolishResult,
+  KnowledgeCatalogResponse,
   McpHealthReport,
   McpServer,
+  MemoryClearResult,
+  MemoryExportBackup,
+  MemoryImportPayload,
+  MemoryImportResult,
   MemoryItem,
   MemoryMarkdownResponse,
   ModelInfo,
@@ -27,6 +36,7 @@ import type {
   PublicShareSnapshot,
   RemoteThreadItem,
   ResolvedModelInfo,
+  RevokeSessionGrantsResult,
   RunFeedbackListResponse,
   RunFeedbackRecord,
   RunFeedbackStats,
@@ -39,11 +49,19 @@ import type {
   SignalSource,
   SkillDocument,
   SkillMetadata,
+  SubagentBatchDetail,
+  SubagentBatchSummary,
   TeamTask,
+  ThreadCompactResult,
+  ThreadGoalResponse,
+  ThreadUsageResponse,
+  ThreadWorkspaceChangesResponse,
   ToolApproval,
+  UpdateScheduledTaskPayload,
   UploadFileInfo,
   UploadLimits,
   UpsertThreadPayload,
+  UsageSummaryResponse,
   UserPreferences,
   WechatQrSession,
 } from '../types/waker';
@@ -337,6 +355,20 @@ export const wakerApi = {
       method: 'DELETE',
     }),
 
+  // 管理员用户管理
+  listAdminUsers: () =>
+    apiRequest<{ users?: AdminUserItem[]; items?: AdminUserItem[]; total: number }>(
+      '/api/admin/users',
+    ).then((r) => r.users ?? r.items ?? []),
+  disableAdminUser: (userId: string) =>
+    apiRequest<AdminUserItem>(`/api/admin/users/${encodeURIComponent(userId)}/disable`, {
+      method: 'POST',
+    }),
+  enableAdminUser: (userId: string) =>
+    apiRequest<AdminUserItem>(`/api/admin/users/${encodeURIComponent(userId)}/enable`, {
+      method: 'POST',
+    }),
+
   getHealth: () => apiRequest<HealthInfo>('/api/health/ready'),
   getFeatures: () => apiRequest<FeaturesInfo>('/api/features'),
   listModels: () =>
@@ -532,11 +564,24 @@ export const wakerApi = {
       { method: 'DELETE' },
     ),
 
-  // 线程列表跨端持久化（/api/threads）
-  listThreads: (params?: { project_id?: string; q?: string; limit?: number; offset?: number }) => {
+  // 线程列表跨端持久化与全生命周期治理（/api/threads）
+  listThreads: (params?: {
+    project_id?: string;
+    q?: string;
+    include_archived?: boolean;
+    archived_only?: boolean;
+    limit?: number;
+    offset?: number;
+  }) => {
     const q = new URLSearchParams();
     if (params?.project_id) q.set('project_id', params.project_id);
     if (params?.q) q.set('q', params.q);
+    if (params?.include_archived !== undefined) {
+      q.set('include_archived', String(params.include_archived));
+    }
+    if (params?.archived_only !== undefined) {
+      q.set('archived_only', String(params.archived_only));
+    }
     if (params?.limit !== undefined) q.set('limit', String(params.limit));
     if (params?.offset !== undefined) q.set('offset', String(params.offset));
     const qs = q.toString();
@@ -548,6 +593,39 @@ export const wakerApi = {
     apiRequest<RemoteThreadItem>(`/api/threads/${encodeURIComponent(threadId)}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+  pinThread: (threadId: string, pinned = true) =>
+    apiRequest<RemoteThreadItem>(
+      `/api/threads/${encodeURIComponent(threadId)}/${pinned ? 'pin' : 'unpin'}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ pinned }),
+      },
+    ),
+  archiveThread: (threadId: string, archived = true) =>
+    apiRequest<RemoteThreadItem>(
+      `/api/threads/${encodeURIComponent(threadId)}/${archived ? 'archive' : 'unarchive'}`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ archived }),
+      },
+    ),
+  getThreadGoal: (threadId: string) =>
+    apiRequest<ThreadGoalResponse>(`/api/threads/${encodeURIComponent(threadId)}/goal`),
+  setThreadGoal: (threadId: string, objective: string) =>
+    apiRequest<ThreadGoalResponse>(`/api/threads/${encodeURIComponent(threadId)}/goal`, {
+      method: 'PUT',
+      body: JSON.stringify({ objective }),
+    }),
+  clearThreadGoal: (threadId: string) =>
+    apiRequest<{ thread_id: string; cleared: boolean; active: boolean; objective: null; goal: null }>(
+      `/api/threads/${encodeURIComponent(threadId)}/goal`,
+      { method: 'DELETE' },
+    ),
+  compactThread: (threadId: string, payload?: { keep_recent?: number; focus?: string }) =>
+    apiRequest<ThreadCompactResult>(`/api/threads/${encodeURIComponent(threadId)}/compact`, {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
     }),
   deleteThread: (threadId: string) =>
     apiRequest<{ deleted: boolean; thread_id: string }>(
@@ -702,18 +780,14 @@ export const wakerApi = {
       { method: 'POST', body: JSON.stringify({ cron_expression: cronExpression, timezone, count: 5 }) },
     ),
   listScheduledTasks: () => apiRequest<ScheduledTask[]>('/api/scheduled-tasks'),
-  createScheduledTask: (payload: {
-    name: string;
-    thread_id?: string;
-    schedule_type: 'cron' | 'once';
-    cron_expression: string;
-    run_at?: string;
-    timezone?: string;
-    prompt: string;
-    stop_condition?: string;
-  }) =>
+  createScheduledTask: (payload: CreateScheduledTaskPayload) =>
     apiRequest<ScheduledTask>('/api/scheduled-tasks', {
       method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateScheduledTask: (taskId: string, payload: UpdateScheduledTaskPayload) =>
+    apiRequest<ScheduledTask>(`/api/scheduled-tasks/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload),
     }),
   pauseScheduledTask: (taskId: string) =>
@@ -749,6 +823,11 @@ export const wakerApi = {
     apiRequest<{ session_id: string; approvals: ToolApproval[]; total: number }>(
       `/api/approvals/session/${encodeURIComponent(sessionId)}`,
     ).then((r) => r.approvals ?? []),
+  revokeSessionApprovalGrants: (sessionId: string) =>
+    apiRequest<RevokeSessionGrantsResult>(
+      `/api/approvals/session/${encodeURIComponent(sessionId)}/revoke-grants`,
+      { method: 'POST' },
+    ),
   approveToolCall: (approvalId: string, note = '') =>
     apiRequest<HitlExecutionOutcome>(`/api/approvals/${encodeURIComponent(approvalId)}/approve`, {
       method: 'POST',
@@ -924,6 +1003,21 @@ export const wakerApi = {
     apiRequest<{ status: string; id: string }>(`/api/memory/${encodeURIComponent(memoryId)}`, {
       method: 'DELETE',
     }),
+  exportGlobalMemories: (agentName?: string) => {
+    const qs = agentName && agentName.trim() ? `?agent_name=${encodeURIComponent(agentName.trim())}` : '';
+    return apiRequest<MemoryExportBackup>(`/api/memory/export${qs}`);
+  },
+  importGlobalMemories: (payload: MemoryImportPayload) =>
+    apiRequest<MemoryImportResult>('/api/memory/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  clearGlobalMemories: (agentName?: string) => {
+    const qs = agentName && agentName.trim() ? `?agent_name=${encodeURIComponent(agentName.trim())}` : '';
+    return apiRequest<MemoryClearResult>(`/api/memory${qs}`, {
+      method: 'DELETE',
+    });
+  },
   getMemoryMarkdown: (params?: {
     agent_name?: string;
     project_id?: string;
@@ -966,5 +1060,90 @@ export const wakerApi = {
     apiRequest<MemoryItem>(
       `/api/projects/${encodeURIComponent(projectId)}/memory/${encodeURIComponent(memoryId)}/promote`,
       { method: 'POST', body: JSON.stringify({ agent_name: agentName }) },
+    ),
+
+  // Token 用量仪表盘、运行历史与线程工作区变更 Diff
+  getUsageSummary: (days: 7 | 30 = 7, tzOffsetMinutes?: number) => {
+    const q = new URLSearchParams();
+    q.set('days', String(days));
+    const offset =
+      tzOffsetMinutes !== undefined
+        ? tzOffsetMinutes
+        : typeof Date !== 'undefined'
+          ? -new Date().getTimezoneOffset()
+          : 0;
+    q.set('tz_offset_minutes', String(offset));
+    return apiRequest<UsageSummaryResponse>(`/api/console/usage?${q.toString()}`);
+  },
+  listConsoleRuns: (params?: { page?: number; size?: number; status?: string }) => {
+    const q = new URLSearchParams();
+    q.set('page', String(params?.page ?? 1));
+    q.set('size', String(params?.size ?? 20));
+    if (params?.status && params.status !== 'all') {
+      q.set('status', params.status);
+    }
+    return apiRequest<ConsoleRunsResponse>(`/api/console/runs?${q.toString()}`);
+  },
+  getThreadUsage: (threadId: string, modelName?: string) => {
+    const q = new URLSearchParams();
+    if (modelName && modelName.trim()) {
+      q.set('model_name', modelName.trim());
+    }
+    const qs = q.toString();
+    return apiRequest<ThreadUsageResponse>(
+      `/api/threads/${encodeURIComponent(threadId)}/usage${qs ? `?${qs}` : ''}`,
+    );
+  },
+  getThreadWorkspaceChanges: (threadId: string) =>
+    apiRequest<ThreadWorkspaceChangesResponse>(
+      `/api/threads/${encodeURIComponent(threadId)}/changes`,
+    ),
+
+  // 对话级知识库目录与 Subagent 批处理
+  getKnowledgeCatalog: (query?: string) => {
+    const qs = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+    return apiRequest<KnowledgeCatalogResponse>(`/api/knowledge/catalog${qs}`);
+  },
+  listSubagentBatches: (threadId: string, limit = 50, offset = 0) =>
+    apiRequest<{ batches: SubagentBatchSummary[]; total: number }>(
+      `/api/threads/${encodeURIComponent(threadId)}/subagent-batches?limit=${limit}&offset=${offset}`,
+    ).then((r) => r.batches ?? []),
+  createSubagentBatch: (threadId: string, payload: CreateSubagentBatchPayload) =>
+    apiRequest<SubagentBatchDetail>(
+      `/api/threads/${encodeURIComponent(threadId)}/subagent-batches`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
+  getSubagentBatch: (threadId: string, batchId: string) =>
+    apiRequest<SubagentBatchDetail>(
+      `/api/threads/${encodeURIComponent(threadId)}/subagent-batches/${encodeURIComponent(batchId)}`,
+    ),
+  pauseSubagentBatch: (threadId: string, batchId: string) =>
+    apiRequest<SubagentBatchDetail>(
+      `/api/threads/${encodeURIComponent(threadId)}/subagent-batches/${encodeURIComponent(batchId)}/pause`,
+      { method: 'POST' },
+    ),
+  resumeSubagentBatch: (threadId: string, batchId: string) =>
+    apiRequest<SubagentBatchDetail>(
+      `/api/threads/${encodeURIComponent(threadId)}/subagent-batches/${encodeURIComponent(batchId)}/resume`,
+      { method: 'POST' },
+    ),
+  cancelSubagentBatch: (threadId: string, batchId: string) =>
+    apiRequest<SubagentBatchDetail>(
+      `/api/threads/${encodeURIComponent(threadId)}/subagent-batches/${encodeURIComponent(batchId)}/cancel`,
+      { method: 'POST' },
+    ),
+  retrySubagentBatchItem: (threadId: string, batchId: string, itemId: string) =>
+    apiRequest<SubagentBatchDetail>(
+      `/api/threads/${encodeURIComponent(threadId)}/subagent-batches/${encodeURIComponent(batchId)}/items/${encodeURIComponent(itemId)}/retry`,
+      { method: 'POST' },
+    ),
+  exportSubagentBatchJsonl: (threadId: string, batchId: string) =>
+    fetchAuthorizedText(
+      `/api/threads/${encodeURIComponent(threadId)}/subagent-batches/${encodeURIComponent(batchId)}/export`,
+    ),
+  downloadSubagentBatchJsonl: (threadId: string, batchId: string) =>
+    downloadAuthorizedFile(
+      `/api/threads/${encodeURIComponent(threadId)}/subagent-batches/${encodeURIComponent(batchId)}/export`,
+      `subagent-batch-${batchId}.jsonl`,
     ),
 };

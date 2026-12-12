@@ -36,6 +36,26 @@ class InMemoryUserAndPatRepositoryTest {
         assertEquals(1, repo.bumpTokenVersion("u-1"));
         assertEquals(3, repo.findById("u-1").orElseThrow().tokenVersion());
         assertEquals(0, repo.bumpTokenVersion("missing"));
+
+        assertEquals("{}", repo.findPreferencesJson("u-1").orElseThrow());
+        assertEquals(
+                1,
+                repo.updatePreferencesJson(
+                        "u-1", "{\"mode\":\"pro\",\"workspace_mode\":\"research\",\"theme\":\"dark\"}"));
+        assertEquals(
+                "{\"mode\":\"pro\",\"workspace_mode\":\"research\",\"theme\":\"dark\"}",
+                repo.findPreferencesJson("u-1").orElseThrow());
+        assertEquals(0, repo.updatePreferencesJson("missing", "{}"));
+        assertTrue(repo.findPreferencesJson("missing").isEmpty());
+
+        assertEquals(1, repo.listAll().size());
+        assertEquals(1, repo.setActive("u-1", false));
+        assertFalse(repo.findById("u-1").orElseThrow().active());
+        assertEquals(0, repo.countActiveAdmins());
+        assertEquals(1, repo.setActive("u-1", true));
+        assertTrue(repo.findById("u-1").orElseThrow().active());
+        assertEquals(1, repo.countActiveAdmins());
+        assertEquals(0, repo.setActive("missing", false));
     }
 
     @Test

@@ -9,23 +9,43 @@ import com.waker.storage.user.PatRepository;
 import com.waker.storage.user.UserRecord;
 import com.waker.storage.user.UserRepository;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 /**
- * Core authentication, user initialization, JWT/PAT verification, and PAT lifecycle service.
+ * Core authentication, user initialization, JWT/PAT verification, user preferences persistence, and PAT lifecycle service.
  */
 @Service
 public final class AuthService {
 
     private static final Logger log = LoggerFactory.getLogger(AuthService.class);
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+
+    public static final Set<String> ALLOWED_PREFERENCE_KEYS = Set.of(
+            "notification_enabled",
+            "model_name",
+            "mode",
+            "reasoning_effort",
+            "locale",
+            "workspace_mode",
+            "theme");
+
+    private static final Set<String> ALLOWED_AGENT_MODES = Set.of("flash", "thinking", "pro", "ultra");
+    private static final Set<String> ALLOWED_WORKSPACE_MODES = Set.of("console", "research");
+    private static final Set<String> ALLOWED_REASONING_EFFORTS = Set.of("minimal", "low", "medium", "high");
+    private static final Set<String> ALLOWED_THEMES = Set.of("system", "light", "dark");
 
     private final UserRepository userRepository;
     private final PatRepository patRepository;
@@ -35,6 +55,9 @@ public final class AuthService {
     private final LoginThrottle loginThrottle;
     private final AuthProperties properties;
     private final ReentrantLock initLock = new ReentrantLock();
+    private final ReentrantLock adminUserLock = new ReentrantLock();
+    private final ConcurrentHashMap<String, ReentrantLock> preferenceLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> anonymousPreferencesFallback = new ConcurrentHashMap<>();
 
     public AuthService(
             UserRepository userRepository,
@@ -150,8 +173,206 @@ public final class AuthService {
         return toUserProfile(user);
     }
 
+    public List<UserProfile> listAllUsers(AuthenticatedUser actor) {
+        requireAdmin(actor);
+        return userRepository.listAll().stream().map(this::toUserProfile).toList();
+    }
+
+    public UserProfile setUserActive(AuthenticatedUser actor, String targetUserId, boolean active) {
+        requireAdmin(actor);
+        if (targetUserId == null || targetUserId.isBlank()) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "target userId must not be blank");
+        }
+        String normalizedTargetId = targetUserId.trim();
+        adminUserLock.lock();
+        try {
+            UserRecord target = userRepository
+                    .findById(normalizedTargetId)
+                    .orElseThrow(() -> new WakerException(ErrorCode.NOT_FOUND, "User not found: " + normalizedTargetId));
+            if (!active) {
+                if (Objects.equals(actor.userId(), target.id())) {
+                    throw new WakerException(ErrorCode.CONFLICT, "Cannot disable your own account");
+                }
+                if (target.isAdmin() && target.active() && userRepository.countActiveAdmins() <= 1) {
+                    throw new WakerException(ErrorCode.CONFLICT, "Cannot disable the last active admin");
+                }
+            }
+            userRepository.setActive(target.id(), active);
+            if (!active) {
+                userRepository.bumpTokenVersion(target.id());
+            }
+            UserRecord updated = userRepository
+                    .findById(target.id())
+                    .orElseThrow(() -> new WakerException(ErrorCode.INTERNAL_ERROR, "Failed to reload user"));
+            log.info(
+                    "Admin userId={} updated account userId={} active={}",
+                    actor.userId(),
+                    updated.id(),
+                    updated.active());
+            return toUserProfile(updated);
+        } finally {
+            adminUserLock.unlock();
+        }
+    }
+
+    private static void requireAdmin(AuthenticatedUser actor) {
+        if (actor == null || !actor.isAdmin()) {
+            throw new WakerException(ErrorCode.FORBIDDEN, "Admin privileges required");
+        }
+    }
+
     public void logout(String userId) {
         userRepository.bumpTokenVersion(userId);
+    }
+
+    public Map<String, Object> getUserPreferences(String userId) {
+        String rawJson = loadPreferencesJson(userId);
+        Map<String, Object> stored = normalizeLoadedPreferences(parsePreferencesMap(rawJson));
+        return projectPreferenceResponse(stored);
+    }
+
+    public Map<String, Object> patchUserPreferences(String userId, Map<String, Object> patch) {
+        ReentrantLock lock = preferenceLocks.computeIfAbsent(userId, ignored -> new ReentrantLock());
+        lock.lock();
+        try {
+            String rawJson = loadPreferencesJson(userId);
+            Map<String, Object> next = new LinkedHashMap<>(normalizeLoadedPreferences(parsePreferencesMap(rawJson)));
+            if (patch != null && !patch.isEmpty()) {
+                for (Map.Entry<String, Object> entry : patch.entrySet()) {
+                    String key = entry.getKey();
+                    if (!ALLOWED_PREFERENCE_KEYS.contains(key)) {
+                        continue;
+                    }
+                    Object rawValue = entry.getValue();
+                    if (rawValue == null) {
+                        next.remove(key);
+                        continue;
+                    }
+                    Object normalized = validateAndNormalizePreferenceValue(key, rawValue);
+                    if (normalized == null) {
+                        next.remove(key);
+                    } else {
+                        next.put(key, normalized);
+                    }
+                }
+            }
+            String serialized = JsonUtils.toJson(next);
+            int updated = userRepository.updatePreferencesJson(userId, serialized);
+            if (updated == 0) {
+                if (!properties.isEnabled()) {
+                    anonymousPreferencesFallback.put(userId, serialized);
+                } else {
+                    throw new WakerException(ErrorCode.UNAUTHORIZED, "User not found");
+                }
+            }
+            return projectPreferenceResponse(next);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private String loadPreferencesJson(String userId) {
+        if (userId == null || userId.isBlank()) {
+            throw new WakerException(ErrorCode.UNAUTHORIZED, "Authentication required");
+        }
+        Optional<String> persisted = userRepository.findPreferencesJson(userId);
+        if (persisted.isPresent()) {
+            return persisted.get();
+        }
+        if (!properties.isEnabled()) {
+            return anonymousPreferencesFallback.getOrDefault(userId, "{}");
+        }
+        throw new WakerException(ErrorCode.UNAUTHORIZED, "User not found");
+    }
+
+    private static Map<String, Object> parsePreferencesMap(String rawJson) {
+        if (rawJson == null || rawJson.isBlank()) {
+            return Map.of();
+        }
+        try {
+            Map<String, Object> parsed = JsonUtils.fromJson(rawJson, MAP_TYPE);
+            return parsed == null ? Map.of() : parsed;
+        } catch (Exception ex) {
+            log.warn("Failed to parse persisted user preferences_json; falling back to empty map: {}", ex.getMessage());
+            return Map.of();
+        }
+    }
+
+    /**
+     * Smoothly migrates legacy records that mistakenly stored {@code console|research} under {@code mode}
+     * into {@code workspace_mode} without polluting the 4-tier agent session {@code mode}.
+     */
+    private static Map<String, Object> normalizeLoadedPreferences(Map<String, Object> stored) {
+        Map<String, Object> normalized = new LinkedHashMap<>();
+        for (Map.Entry<String, Object> entry : stored.entrySet()) {
+            if (ALLOWED_PREFERENCE_KEYS.contains(entry.getKey()) && entry.getValue() != null) {
+                normalized.put(entry.getKey(), entry.getValue());
+            }
+        }
+        Object rawMode = normalized.get("mode");
+        if (rawMode instanceof String modeStr) {
+            String lower = modeStr.trim().toLowerCase(Locale.ROOT);
+            if (ALLOWED_WORKSPACE_MODES.contains(lower)) {
+                normalized.remove("mode");
+                normalized.putIfAbsent("workspace_mode", lower);
+            } else if (ALLOWED_AGENT_MODES.contains(lower)) {
+                normalized.put("mode", lower);
+            } else {
+                normalized.remove("mode");
+            }
+        }
+        return normalized;
+    }
+
+    private static Object validateAndNormalizePreferenceValue(String key, Object value) {
+        return switch (key) {
+            case "notification_enabled" -> {
+                if (value instanceof Boolean b) {
+                    yield b;
+                }
+                throw new WakerException(ErrorCode.INVALID_ARGUMENT, "notification_enabled must be a boolean");
+            }
+            case "mode" -> normalizeEnumPreference(key, value, ALLOWED_AGENT_MODES);
+            case "workspace_mode" -> normalizeEnumPreference(key, value, ALLOWED_WORKSPACE_MODES);
+            case "reasoning_effort" -> normalizeEnumPreference(key, value, ALLOWED_REASONING_EFFORTS);
+            case "theme" -> normalizeEnumPreference(key, value, ALLOWED_THEMES);
+            case "model_name", "locale" -> {
+                if (!(value instanceof String str)) {
+                    throw new WakerException(ErrorCode.INVALID_ARGUMENT, key + " must be a string");
+                }
+                String trimmed = str.trim();
+                yield trimmed.isEmpty() ? null : trimmed;
+            }
+            default -> throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Unsupported preference key: " + key);
+        };
+    }
+
+    private static String normalizeEnumPreference(String key, Object value, Set<String> allowed) {
+        if (!(value instanceof String str)) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, key + " must be a string");
+        }
+        String trimmed = str.trim().toLowerCase(Locale.ROOT);
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (!allowed.contains(trimmed)) {
+            throw new WakerException(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "Unsupported value for " + key + ": '" + value + "' (allowed: " + allowed + ")");
+        }
+        return trimmed;
+    }
+
+    private static Map<String, Object> projectPreferenceResponse(Map<String, Object> stored) {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("notification_enabled", stored.get("notification_enabled"));
+        result.put("model_name", stored.get("model_name"));
+        result.put("mode", stored.get("mode"));
+        result.put("reasoning_effort", stored.get("reasoning_effort"));
+        result.put("locale", stored.get("locale"));
+        result.put("workspace_mode", stored.get("workspace_mode"));
+        result.put("theme", stored.get("theme"));
+        return result;
     }
 
     public AuthSession changePassword(String userId, String currentPassword, String newPassword) {
