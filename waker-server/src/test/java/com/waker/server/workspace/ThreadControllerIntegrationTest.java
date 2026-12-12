@@ -45,11 +45,9 @@ class ThreadControllerIntegrationTest {
         mockMvc.perform(get("/api/threads")).andExpect(status().isUnauthorized());
 
         // 2. Initialize alice (admin) and register bob (secondary user)
-        MvcResult aliceInit = mockMvc.perform(
-                        post("/api/auth/initialize")
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .content(
-                                        "{\"username\":\"alice\",\"email\":\"alice@local\",\"password\":\"StrongPass123!\"}"))
+        MvcResult aliceInit = mockMvc.perform(post("/api/auth/initialize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"alice\",\"email\":\"alice@local\",\"password\":\"StrongPass123!\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
         String aliceToken = objectMapper
@@ -57,11 +55,9 @@ class ThreadControllerIntegrationTest {
                 .get("access_token")
                 .asText();
 
-        MvcResult bobReg = mockMvc.perform(
-                        post("/api/auth/register")
-                                .contentType(MediaType.APPLICATION_JSON)
-                                .content(
-                                        "{\"username\":\"bob\",\"email\":\"bob@local\",\"password\":\"StrongPass123!\"}"))
+        MvcResult bobReg = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"bob\",\"email\":\"bob@local\",\"password\":\"StrongPass123!\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
         String bobToken = objectMapper
@@ -104,11 +100,12 @@ class ThreadControllerIntegrationTest {
 
         Thread.sleep(15L);
 
-        mockMvc.perform(put("/api/threads/thr-beta")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(
-                                """
+        mockMvc.perform(
+                        put("/api/threads/thr-beta")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
                                 {
                                   "title": "Incident Postmortem",
                                   "employee_id": "ops-oncall",

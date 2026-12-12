@@ -113,13 +113,16 @@ public class InMemoryThreadMetaRepository implements ThreadMetaRepository {
         int safeLimit = Math.max(1, Math.min(limit, 200));
         int safeOffset = Math.max(0, offset);
         String trimmedProject = (projectId == null || projectId.isBlank()) ? null : projectId.trim();
-        String lowerQuery = (query == null || query.isBlank()) ? null : query.trim().toLowerCase(Locale.ROOT);
+        String lowerQuery =
+                (query == null || query.isBlank()) ? null : query.trim().toLowerCase(Locale.ROOT);
         return store.values().stream()
                 .filter(t -> t.deletedAt() == null && Objects.equals(userId, t.userId()))
                 .filter(t -> trimmedProject == null || Objects.equals(trimmedProject, t.projectId()))
                 .filter(t -> lowerQuery == null
-                        || (t.title() != null && t.title().toLowerCase(Locale.ROOT).contains(lowerQuery))
-                        || (t.threadId() != null && t.threadId().toLowerCase(Locale.ROOT).contains(lowerQuery))
+                        || (t.title() != null
+                                && t.title().toLowerCase(Locale.ROOT).contains(lowerQuery))
+                        || (t.threadId() != null
+                                && t.threadId().toLowerCase(Locale.ROOT).contains(lowerQuery))
                         || (t.metadataJson() != null
                                 && t.metadataJson().toLowerCase(Locale.ROOT).contains(lowerQuery)))
                 .sorted(Comparator.comparing(
