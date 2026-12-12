@@ -7,6 +7,8 @@ import com.waker.sandbox.SafePathValidator;
 import com.waker.sandbox.Sandbox;
 import com.waker.sandbox.SandboxClientLease;
 import com.waker.sandbox.SandboxCommandResult;
+import com.waker.sandbox.SandboxEnvProvider;
+import com.waker.sandbox.SandboxExecutionContext;
 import com.waker.sandbox.SandboxManager;
 import com.waker.sandbox.SandboxProperties;
 import com.waker.sandbox.SandboxRunner;
@@ -34,12 +36,17 @@ public final class BashTool {
     private final SandboxProperties properties;
 
     public BashTool(Sandbox sandbox) {
-        this(sandbox, SandboxProperties.defaults());
+        this(sandbox, SandboxProperties.defaults(), SandboxEnvProvider.NOOP);
     }
 
     public BashTool(Sandbox sandbox, SandboxProperties properties) {
+        this(sandbox, properties, SandboxEnvProvider.NOOP);
+    }
+
+    public BashTool(Sandbox sandbox, SandboxProperties properties, SandboxEnvProvider envProvider) {
         Objects.requireNonNull(sandbox, "sandbox must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
+        SandboxEnvProvider effectiveProvider = envProvider == null ? SandboxEnvProvider.NOOP : envProvider;
         this.executor = (command, safeWorkingDir, timeoutSeconds, scope) -> {
             if (!".".equals(safeWorkingDir)) {
                 Path targetDir = sandbox.resolvePath(safeWorkingDir);
@@ -49,14 +56,20 @@ public final class BashTool {
                 }
             }
             String effectiveCommand = wrapWorkingDirectory(command, safeWorkingDir);
-            return sandbox.execute(effectiveCommand, timeoutSeconds, Map.of(), scope);
+            Map<String, String> env = resolveSafeEnv(effectiveProvider, sandbox.workspaceId());
+            return sandbox.execute(effectiveCommand, timeoutSeconds, env, scope);
         };
     }
 
     public BashTool(SandboxManager sandboxManager, String workspaceId) {
+        this(sandboxManager, workspaceId, SandboxEnvProvider.NOOP);
+    }
+
+    public BashTool(SandboxManager sandboxManager, String workspaceId, SandboxEnvProvider envProvider) {
         Objects.requireNonNull(sandboxManager, "sandboxManager must not be null");
         String safeWorkspaceId = requireWorkspaceId(workspaceId);
         this.properties = sandboxManager.properties();
+        SandboxEnvProvider effectiveProvider = envProvider == null ? SandboxEnvProvider.NOOP : envProvider;
         this.executor = (command, safeWorkingDir, timeoutSeconds, scope) -> {
             try (SandboxClientLease lease = sandboxManager.acquire(safeWorkspaceId, scope)) {
                 Sandbox sandbox = lease.sandbox();
@@ -68,7 +81,8 @@ public final class BashTool {
                     }
                 }
                 String effectiveCommand = wrapWorkingDirectory(command, safeWorkingDir);
-                return sandbox.execute(effectiveCommand, timeoutSeconds, Map.of(), scope);
+                Map<String, String> env = resolveSafeEnv(effectiveProvider, safeWorkspaceId);
+                return sandbox.execute(effectiveCommand, timeoutSeconds, env, scope);
             }
         };
     }
@@ -127,6 +141,14 @@ public final class BashTool {
         }
         String quotedDir = "'" + safeWorkingDir.replace("'", "'\"'\"'") + "'";
         return "cd " + quotedDir + " && {\n" + command + "\n}";
+    }
+
+    private static Map<String, String> resolveSafeEnv(SandboxEnvProvider envProvider, String workspaceId) {
+        if (envProvider == null) {
+            return Map.of();
+        }
+        Map<String, String> resolved = envProvider.resolveEnv(workspaceId, SandboxExecutionContext.currentUserId());
+        return resolved == null ? Map.of() : resolved;
     }
 
     private static String requireWorkspaceId(String workspaceId) {

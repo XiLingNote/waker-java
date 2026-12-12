@@ -1,0 +1,9 @@
+# Optional override: mount the personal DingTalk Workspace (dws) CLI into waker-server.
+# Usage:
+#   echo 'WAKER_DWS_BIN=/absolute/path/to/dws' >> .env
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dws.yml --env-file .env up -d
+services:
+  waker-server:
+    volumes:
+      # Read-only; :z relabels for SELinux hosts (e.g. Oracle Linux / RHEL)
+      - ${WAKER_DWS_BIN:?Set WAKER_DWS_BIN in .env to the absolute path of the dws binary}:/usr/local/bin/dws:ro,z

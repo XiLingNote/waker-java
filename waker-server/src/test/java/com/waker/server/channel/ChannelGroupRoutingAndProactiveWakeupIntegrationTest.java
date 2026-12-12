@@ -291,7 +291,7 @@ class ChannelGroupRoutingAndProactiveWakeupIntegrationTest {
                 .accept(dingTalkMsg(
                         "m-grp-ops", "staff-alice", "grp-sre-1", "2", "@ops-oncall 排查内存 OOM", "SRE War Room"));
         assertEquals(3, DINGTALK_REPLIES.size());
-        assertTrue(DINGTALK_REPLIES.get(2).contains("Ops On-Call"));
+        assertTrue(DINGTALK_REPLIES.get(2).contains("运维值守专员"));
         assertTrue(DINGTALK_REPLIES.get(2).contains("排查内存 OOM"));
         ChannelThreadBindingRecord opsBinding = bindingRepository
                 .findByChannelAndExternal("dingtalk", "grp-sre-1", "staff-alice")
@@ -310,7 +310,7 @@ class ChannelGroupRoutingAndProactiveWakeupIntegrationTest {
                         "@WakerBot @research-analyst 分析竞品趋势",
                         "SRE War Room"));
         assertEquals(4, DINGTALK_REPLIES.size());
-        assertTrue(DINGTALK_REPLIES.get(3).contains("Research Analyst"));
+        assertTrue(DINGTALK_REPLIES.get(3).contains("研究分析师"));
         assertTrue(DINGTALK_REPLIES.get(3).contains("分析竞品趋势"));
         ChannelThreadBindingRecord resBinding = bindingRepository
                 .findByChannelAndExternal("dingtalk", "grp-sre-1", "staff-alice")
@@ -319,7 +319,7 @@ class ChannelGroupRoutingAndProactiveWakeupIntegrationTest {
         assertNotEquals(opsSessionId, resBinding.sessionId());
         // Verify research-analyst's LLM call history does NOT contain ops-oncall's "排查内存 OOM"
         RecordedLlmCall lastResCall = RECORDED_LLM_CALLS.getLast();
-        assertTrue(lastResCall.systemPrompt().contains("Research Analyst"));
+        assertTrue(lastResCall.systemPrompt().contains("研究分析师"));
         assertTrue(lastResCall.userAndAssistantTexts().stream().noneMatch(t -> t.contains("排查内存 OOM")));
 
         // 7c. Chinese employee name @技术调研分析师
@@ -415,10 +415,10 @@ class ChannelGroupRoutingAndProactiveWakeupIntegrationTest {
                 .accept(dingTalkMsg(
                         "m-wakeup-1", "staff-alice", "grp-sre-1", "2", "帮我确认 checkout-svc-7d9 是否已重启？", "SRE War Room"));
         assertEquals(8, DINGTALK_REPLIES.size());
-        assertTrue(DINGTALK_REPLIES.get(7).contains("Ops On-Call"));
+        assertTrue(DINGTALK_REPLIES.get(7).contains("运维值守专员"));
         RecordedLlmCall wakeupCall1 = RECORDED_LLM_CALLS.getLast();
         assertEquals(PriorityLlmLimiter.Priority.FOREGROUND, wakeupCall1.priority());
-        assertTrue(wakeupCall1.systemPrompt().contains("Ops On-Call"));
+        assertTrue(wakeupCall1.systemPrompt().contains("运维值守专员"));
         // Verify original S09 briefing context is present in messages sent to HarnessAgent's Model!
         assertTrue(
                 wakeupCall1.userAndAssistantTexts().stream()
@@ -454,7 +454,7 @@ class ChannelGroupRoutingAndProactiveWakeupIntegrationTest {
                 dingTalkMsg("m-wakeup-quote", "staff-alice", "grp-sre-1", "2", "执行第二步回滚方案", "SRE War Room"),
                 outboundDigestReceipt);
         assertEquals(10, DINGTALK_REPLIES.size());
-        assertTrue(DINGTALK_REPLIES.get(9).contains("Ops On-Call"));
+        assertTrue(DINGTALK_REPLIES.get(9).contains("运维值守专员"));
         RecordedLlmCall wakeupQuoteCall = RECORDED_LLM_CALLS.getLast();
         assertTrue(wakeupQuoteCall.userAndAssistantTexts().stream().anyMatch(t -> t.contains("是否已重启")));
         assertEquals(
@@ -579,7 +579,7 @@ class ChannelGroupRoutingAndProactiveWakeupIntegrationTest {
                 List.of(Map.of("type", 1, "text_item", Map.of("text", "请对比 v3.0 与我们的差异")))));
         wechatStreamChannel.pollOnce();
         assertEquals(3, WECHAT_REPLIES.size());
-        assertTrue(WECHAT_REPLIES.get(2).text().contains("Research Analyst"));
+        assertTrue(WECHAT_REPLIES.get(2).text().contains("研究分析师"));
         assertTrue(RECORDED_LLM_CALLS.getLast().userAndAssistantTexts().stream()
                 .anyMatch(t -> t.contains("Competitor launched v3.0")));
 
@@ -895,10 +895,10 @@ class ChannelGroupRoutingAndProactiveWakeupIntegrationTest {
         }
 
         private static String extractIdentity(String sysPrompt) {
-            if (sysPrompt.contains("Ops On-Call")) {
+            if (sysPrompt.contains("运维值守专员")) {
                 return "ops-oncall";
             }
-            if (sysPrompt.contains("Research Analyst")) {
+            if (sysPrompt.contains("研究分析师")) {
                 return "research-analyst";
             }
             if (sysPrompt.contains("技术调研分析师")) {

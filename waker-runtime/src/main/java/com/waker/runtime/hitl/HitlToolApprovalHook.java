@@ -241,7 +241,9 @@ public final class HitlToolApprovalHook implements Hook {
                 truncate(runId, 64),
                 truncate(employeeId, 64),
                 truncate(userId, 64),
-                truncate(toolCallId, 128),
+                // Never truncate: Gemini/LiteLLM encode thought signatures into tool_call_id
+                // (often 250+ chars). Resuming requires an exact match with AgentStateStore.
+                toolCallId,
                 truncate(toolName, 128),
                 JsonUtils.toJson(args),
                 evaluation.riskLevel(),

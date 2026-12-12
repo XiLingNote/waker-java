@@ -1,5 +1,6 @@
 package com.waker.sandbox.adapter;
 
+import com.waker.sandbox.SandboxEnvProvider;
 import com.waker.sandbox.SandboxManager;
 import com.waker.sandbox.tools.BashTool;
 import com.waker.sandbox.tools.BuiltInFileTools;
@@ -19,16 +20,30 @@ public final class WakerSandboxToolkitFactory {
     private final SandboxManager sandboxManager;
     private final WebTools webTools;
     private final WorkspaceChangeTracker changeTracker;
+    private final SandboxEnvProvider envProvider;
 
     public WakerSandboxToolkitFactory(SandboxManager sandboxManager) {
-        this(sandboxManager, new WebTools(new UrlSafetyValidator()), new WorkspaceChangeTracker());
+        this(
+                sandboxManager,
+                new WebTools(new UrlSafetyValidator()),
+                new WorkspaceChangeTracker(),
+                SandboxEnvProvider.NOOP);
     }
 
     public WakerSandboxToolkitFactory(
             SandboxManager sandboxManager, WebTools webTools, WorkspaceChangeTracker changeTracker) {
+        this(sandboxManager, webTools, changeTracker, SandboxEnvProvider.NOOP);
+    }
+
+    public WakerSandboxToolkitFactory(
+            SandboxManager sandboxManager,
+            WebTools webTools,
+            WorkspaceChangeTracker changeTracker,
+            SandboxEnvProvider envProvider) {
         this.sandboxManager = Objects.requireNonNull(sandboxManager, "sandboxManager must not be null");
         this.webTools = Objects.requireNonNull(webTools, "webTools must not be null");
         this.changeTracker = Objects.requireNonNull(changeTracker, "changeTracker must not be null");
+        this.envProvider = envProvider == null ? SandboxEnvProvider.NOOP : envProvider;
     }
 
     public Toolkit createToolkit(String workspaceId, Collection<String> allowedTools) {
@@ -54,7 +69,7 @@ public final class WakerSandboxToolkitFactory {
             toolkit.registerTool(new FilesystemToolAdapter(fileTools));
         }
         if (capabilities.shell()) {
-            BashTool bashTool = new BashTool(sandboxManager, workspaceId);
+            BashTool bashTool = new BashTool(sandboxManager, workspaceId, envProvider);
             toolkit.registerTool(new ShellToolAdapter(bashTool));
         }
         if (capabilities.web()) {

@@ -1,3 +1,9 @@
+import {
+  navigateOrOpenTab,
+  openHtmlInSandboxedTab,
+  openPlaceholderTab,
+  prepareHtmlPreview,
+} from '../utils/htmlPreview';
 import type {
   AdminUserItem,
   ArtifactItem,
@@ -10,6 +16,10 @@ import type {
   CreateSubagentBatchPayload,
   CustomSkillDiagnostic,
   DigitalEmployee,
+  DwsAutoReplyLogItem,
+  DwsAutoReplySettings,
+  DwsDeviceLoginSnapshot,
+  DwsStatusResponse,
   FeaturesInfo,
   HealthInfo,
   HitlExecutionOutcome,
@@ -57,6 +67,7 @@ import type {
   ThreadUsageResponse,
   ThreadWorkspaceChangesResponse,
   ToolApproval,
+  UpdateDwsAutoReplySettingsPayload,
   UpdateScheduledTaskPayload,
   UploadFileInfo,
   UploadLimits,
@@ -238,18 +249,37 @@ export async function fetchAuthorizedBlob(
 }
 
 export async function openAuthorizedInNewTab(url: string): Promise<void> {
-  const { blob } = await fetchAuthorizedBlob(url);
-  const blobUrl = URL.createObjectURL(blob);
-  const popup = window.open(blobUrl, '_blank', 'noopener,noreferrer');
-  if (!popup) {
-    const anchor = document.createElement('a');
-    anchor.href = blobUrl;
-    anchor.target = '_blank';
-    anchor.rel = 'noopener noreferrer';
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
+  // Open the tab synchronously within the user gesture, then fill it after the authorized fetch.
+  const placeholder = openPlaceholderTab();
+  try {
+    await fillAuthorizedPreview(url, placeholder);
+  } catch (err) {
+    placeholder?.close();
+    throw err;
   }
+}
+
+async function fillAuthorizedPreview(url: string, placeholder: Window | null): Promise<void> {
+  const { blob, contentType, filename } = await fetchAuthorizedBlob(url);
+  const lowerMime = contentType.toLowerCase();
+  const cleanUrlPath = url.split('?')[0].toLowerCase();
+  const isHtmlContent =
+    lowerMime.includes('text/html') ||
+    lowerMime.includes('application/xhtml+xml') ||
+    cleanUrlPath.endsWith('.html') ||
+    cleanUrlPath.endsWith('.htm');
+
+  if (isHtmlContent) {
+    const rawHtml = await blob.text();
+    const prepared = await prepareHtmlPreview(rawHtml, url, (assetUrl, signal) =>
+      fetchAuthorizedResponse(assetUrl, { signal }),
+    );
+    openHtmlInSandboxedTab(prepared.content, filename || 'HTML 沙箱预览', placeholder);
+    return;
+  }
+
+  const blobUrl = URL.createObjectURL(blob);
+  navigateOrOpenTab(blobUrl, placeholder);
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
 }
 
@@ -1146,4 +1176,42 @@ export const wakerApi = {
       `/api/threads/${encodeURIComponent(threadId)}/subagent-batches/${encodeURIComponent(batchId)}/export`,
       `subagent-batch-${batchId}.jsonl`,
     ),
+  getDwsStatus: () => apiRequest<DwsStatusResponse>('/api/dws/status'),
+  initDwsProfile: () =>
+    apiRequest<{ user_id: string; profile_initialized: boolean; credentials_present: boolean; status: string }>(
+      '/api/dws/profile/init',
+      { method: 'POST' },
+    ),
+  startDwsDeviceLogin: (intl = false) =>
+    apiRequest<DwsDeviceLoginSnapshot>('/api/dws/auth/device/start', {
+      method: 'POST',
+      body: JSON.stringify({ intl }),
+    }),
+  pollDwsDeviceLogin: (sessionId: string) =>
+    apiRequest<DwsDeviceLoginSnapshot>(`/api/dws/auth/device/${encodeURIComponent(sessionId)}`),
+  cancelDwsDeviceLogin: (sessionId: string) =>
+    apiRequest<DwsDeviceLoginSnapshot>(`/api/dws/auth/device/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    }),
+  logoutDws: () =>
+    apiRequest<{ success: boolean; status: string }>('/api/dws/auth/logout', { method: 'POST' }),
+  getDwsAutoReplySettings: () => apiRequest<DwsAutoReplySettings>('/api/dws/auto-reply/settings'),
+  updateDwsAutoReplySettings: (payload: UpdateDwsAutoReplySettingsPayload) =>
+    apiRequest<DwsAutoReplySettings>('/api/dws/auto-reply/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  listDwsAutoReplyLogs: (limit = 30) =>
+    apiRequest<{ logs: DwsAutoReplyLogItem[]; total: number }>(`/api/dws/auto-reply/logs?limit=${limit}`).then(
+      (r) => r.logs ?? [],
+    ),
+  sendDwsDraft: (logId: string, replyText?: string) =>
+    apiRequest<DwsAutoReplyLogItem>(`/api/dws/auto-reply/logs/${encodeURIComponent(logId)}/send`, {
+      method: 'POST',
+      body: JSON.stringify(replyText !== undefined ? { reply_text: replyText } : {}),
+    }),
+  discardDwsDraft: (logId: string) =>
+    apiRequest<DwsAutoReplyLogItem>(`/api/dws/auto-reply/logs/${encodeURIComponent(logId)}/discard`, {
+      method: 'POST',
+    }),
 };

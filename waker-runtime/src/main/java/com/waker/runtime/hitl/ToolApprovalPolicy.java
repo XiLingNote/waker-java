@@ -135,7 +135,8 @@ public final class ToolApprovalPolicy {
 
         boolean hasInterruptRules = !normalizedInterruptOn.isEmpty();
 
-        // Full approval mode skips per-run interactive approval prompts while still enforcing critical security redlines
+        // Full approval mode skips per-run interactive approval prompts while still enforcing critical security
+        // redlines
         // (and employee allowedTools / toolkit restrictions at agent construction time).
         if (approvalMode == ApprovalMode.FULL) {
             if (SHELL_TOOL_NAMES.contains(normalizedTool)) {
@@ -157,7 +158,8 @@ public final class ToolApprovalPolicy {
                     fingerprint);
         }
 
-        // Ask mode explicitly activates high/medium-risk tool interception even without an explicit HitlApprovalContext.
+        // Ask mode explicitly activates high/medium-risk tool interception even without an explicit
+        // HitlApprovalContext.
         boolean effectiveHitlEnabled = hitlEnabled || approvalMode == ApprovalMode.ASK;
         if (approvalMode == null && !effectiveHitlEnabled && !hasInterruptRules) {
             return new Evaluation(
@@ -193,6 +195,26 @@ public final class ToolApprovalPolicy {
                         "high",
                         "builtin_shell_mutating",
                         "Shell command contains mutating or external network operation",
+                        fingerprint);
+            }
+            DwsCommandRiskClassifier.Classification dwsClass = DwsCommandRiskClassifier.classify(cmd);
+            if (dwsClass == DwsCommandRiskClassifier.Classification.MUTATING) {
+                return new Evaluation(
+                        DecisionAction.ASK,
+                        "high",
+                        "builtin_dws_mutating",
+                        "DingTalk CLI (dws) write or external operation requires human approval",
+                        fingerprint);
+            }
+            if (dwsClass == DwsCommandRiskClassifier.Classification.READ_ONLY
+                    && !normalizedInterruptOn.contains("dws:read")
+                    && !normalizedInterruptOn.contains("*")
+                    && !normalizedInterruptOn.contains("all")) {
+                return new Evaluation(
+                        DecisionAction.ALLOW,
+                        "low",
+                        "builtin_dws_readonly",
+                        "Read-only DingTalk CLI (dws) query is allowed",
                         fingerprint);
             }
         }

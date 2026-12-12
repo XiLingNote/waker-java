@@ -230,10 +230,10 @@ class JdbcFlywayPersistenceIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM))
                 .andReturn();
-        String sseBody = completed.getResponse().getContentAsString();
+        String sseBody = completed.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
         assertTrue(sseBody.contains("RUN_STARTED"), "Expected RUN_STARTED in SSE: " + sseBody);
         assertTrue(sseBody.contains("TEXT_MESSAGE_CONTENT"), "Expected TEXT_MESSAGE_CONTENT in SSE: " + sseBody);
-        assertTrue(sseBody.contains("Ops On-Call"), "Expected DB-backed Ops On-Call persona: " + sseBody);
+        assertTrue(sseBody.contains("运维值守专员"), "Expected DB-backed Ops On-Call persona: " + sseBody);
         assertTrue(sseBody.contains("RUN_FINISHED"), "Expected RUN_FINISHED in SSE: " + sseBody);
 
         // 6. Verify /api/threads JDBC persistence (upsert, list, filter, rename, delete)
@@ -267,11 +267,12 @@ class JdbcFlywayPersistenceIntegrationTest {
                 .andExpect(jsonPath("$.count").value(0));
 
         // 7. Verify /api/auth/preferences JDBC persistence into users.preferences_json & strict key decoupling
-        mockMvc.perform(patch("/api/auth/preferences")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(
-                                """
+        mockMvc.perform(
+                        patch("/api/auth/preferences")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
                                 {
                                   "notification_enabled": true,
                                   "model_name": "gemini-4-hydrogen",
@@ -336,7 +337,7 @@ class JdbcFlywayPersistenceIntegrationTest {
                                 .map(Msg::getTextContent)
                                 .findFirst()
                                 .orElse("");
-                        String tag = sys.contains("Ops On-Call") ? "Ops On-Call" : "Digital Employee";
+                        String tag = sys.contains("运维值守专员") ? "运维值守专员" : "企业数字员工";
                         return Flux.just(ChatResponse.builder()
                                 .content(List.of(TextBlock.builder()
                                         .text("[" + tag + "] jdbc verified")

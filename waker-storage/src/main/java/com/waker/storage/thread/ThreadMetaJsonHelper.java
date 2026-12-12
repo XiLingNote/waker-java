@@ -63,8 +63,7 @@ public final class ThreadMetaJsonHelper {
         return asBoolean(parseJsonObject(record.metadataJson()).get("archived"));
     }
 
-    public static boolean matchesArchiveFilter(
-            ThreadMetaRecord record, boolean includeArchived, boolean archivedOnly) {
+    public static boolean matchesArchiveFilter(ThreadMetaRecord record, boolean includeArchived, boolean archivedOnly) {
         boolean archived = isArchived(record);
         if (archivedOnly) {
             return archived;

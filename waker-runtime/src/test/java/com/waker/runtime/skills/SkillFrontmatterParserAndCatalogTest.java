@@ -201,6 +201,32 @@ class SkillFrontmatterParserAndCatalogTest {
         assertFalse(repo.skillExists("disabled-skill"));
     }
 
+    @Test
+    void parsesYamlBlockAndMultilineScalarDescriptions() {
+        String folded = "---\nname: bootstrap\ndescription: >-\n  Generate a personalized SOUL.md.\n"
+                + "  Trigger when: the user wants onboarding.\n\n  Second paragraph.\nversion: 2.0.0\n---\n# Body\n";
+        SkillMetadata foldedMeta =
+                SkillFrontmatterParser.parse(folded, Path.of("SKILL.md")).metadata();
+        assertEquals(
+                "Generate a personalized SOUL.md. Trigger when: the user wants onboarding.\nSecond paragraph.",
+                foldedMeta.description());
+        assertEquals("2.0.0", foldedMeta.version());
+        assertFalse(foldedMeta.extraMetadata().containsKey("trigger when"));
+
+        String literal = "---\nname: lit\ndescription: |\n  line one\n  line two\n---\n";
+        assertEquals(
+                "line one\nline two",
+                SkillFrontmatterParser.parse(literal, Path.of("SKILL.md"))
+                        .metadata()
+                        .description());
+
+        String plain = "---\nname: plain\ndescription: first part\n  continued here\ncategory: ops\n---\n";
+        SkillMetadata plainMeta =
+                SkillFrontmatterParser.parse(plain, Path.of("SKILL.md")).metadata();
+        assertEquals("first part continued here", plainMeta.description());
+        assertEquals("ops", plainMeta.category());
+    }
+
     private static void writeSkill(Path root, String dirName, String skillMd, String auxRelative, String auxContent)
             throws IOException {
         Path skillDir = root.resolve(dirName);

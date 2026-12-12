@@ -46,18 +46,18 @@ public class InMemoryRunRepository implements RunRepository {
                     ? record.finishedAt()
                     : (existing != null ? existing.finishedAt() : null);
             Instant updatedAt = record.updatedAt() != null ? record.updatedAt() : now;
-            String modelName = record.modelName() != null
-                    ? record.modelName()
-                    : (existing != null ? existing.modelName() : null);
+            String modelName =
+                    record.modelName() != null ? record.modelName() : (existing != null ? existing.modelName() : null);
             String status = (record.status() == null || record.status().isBlank())
                     ? "completed"
                     : record.status().trim();
             String inputJson = record.inputJson() == null || record.inputJson().isBlank() ? "{}" : record.inputJson();
             String outputJson =
                     record.outputJson() == null || record.outputJson().isBlank() ? "{}" : record.outputJson();
-            String tokenUsageJson = record.tokenUsageJson() == null || record.tokenUsageJson().isBlank()
-                    ? "{}"
-                    : record.tokenUsageJson();
+            String tokenUsageJson =
+                    record.tokenUsageJson() == null || record.tokenUsageJson().isBlank()
+                            ? "{}"
+                            : record.tokenUsageJson();
 
             byRunId.put(
                     record.runId(),

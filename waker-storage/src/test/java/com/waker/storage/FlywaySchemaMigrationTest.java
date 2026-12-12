@@ -56,8 +56,8 @@ class FlywaySchemaMigrationTest {
                 .load();
         MigrateResult result = flyway.migrate();
 
-        assertEquals(3, result.migrationsExecuted);
-        assertEquals("003", result.targetSchemaVersion);
+        assertEquals(8, result.migrationsExecuted);
+        assertEquals("008", result.targetSchemaVersion);
 
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
         List<String> actualTables = jdbc.queryForList(
@@ -105,5 +105,95 @@ class FlywaySchemaMigrationTest {
         jdbc.update("DELETE FROM projects WHERE id = 'p1'");
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM signal_sources", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM signal_events", Integer.class));
+    }
+
+    @Test
+    void v006SeedsDefaultEmployeeCapabilitiesWithoutOverwritingCustomizations() {
+        String dbName = "waker_flyway_v006_" + UUID.randomUUID().toString().replace("-", "");
+        DriverManagerDataSource dataSource = new DriverManagerDataSource(
+                "jdbc:h2:mem:" + dbName + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
+
+        Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .target("005")
+                .load()
+                .migrate();
+
+        JdbcTemplate jdbc = new JdbcTemplate(dataSource);
+        jdbc.update("INSERT INTO digital_employees (employee_id, employee_no, name, allowed_tools_json, skills_json) "
+                + "VALUES ('general-assistant', 'EMP-001', '通用助手', '[]', '')");
+        jdbc.update("INSERT INTO digital_employees (employee_id, employee_no, name, allowed_tools_json, skills_json) "
+                + "VALUES ('research-analyst', 'EMP-002', '研究分析师', '[\"web\"]', '[]')");
+        jdbc.update("INSERT INTO digital_employees (employee_id, employee_no, name, allowed_tools_json, skills_json) "
+                + "VALUES ('ops-oncall', 'EMP-003', '运维值守专员', '[\"bash\"]', '[\"custom-ops\"]')");
+
+        MigrateResult upgrade = Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .target("006")
+                .load()
+                .migrate();
+        assertEquals(1, upgrade.migrationsExecuted);
+        assertEquals("006", upgrade.targetSchemaVersion);
+
+        assertEquals(
+                "[\"filesystem\",\"bash\",\"web\",\"knowledge\",\"memory\",\"media\",\"parallel-search\"]",
+                jdbc.queryForObject(
+                        "SELECT allowed_tools_json FROM digital_employees WHERE employee_id = 'general-assistant'",
+                        String.class));
+        assertEquals(
+                "[\"deep-research\",\"data-analysis\",\"chart-visualization\",\"ppt-generation\",\"image-generation\",\"newsletter-generation\",\"dingtalk-cli\"]",
+                jdbc.queryForObject(
+                        "SELECT skills_json FROM digital_employees WHERE employee_id = 'general-assistant'",
+                        String.class));
+
+        // Admin-customized allowed_tools_json is preserved while empty skills_json is populated
+        assertEquals(
+                "[\"web\"]",
+                jdbc.queryForObject(
+                        "SELECT allowed_tools_json FROM digital_employees WHERE employee_id = 'research-analyst'",
+                        String.class));
+        assertEquals(
+                "[\"deep-research\",\"systematic-literature-review\",\"github-deep-research\",\"consulting-analysis\",\"data-analysis\",\"chart-visualization\",\"image-generation\"]",
+                jdbc.queryForObject(
+                        "SELECT skills_json FROM digital_employees WHERE employee_id = 'research-analyst'",
+                        String.class));
+
+        // Fully admin-customized row is left untouched
+        assertEquals(
+                "[\"bash\"]",
+                jdbc.queryForObject(
+                        "SELECT allowed_tools_json FROM digital_employees WHERE employee_id = 'ops-oncall'",
+                        String.class));
+        assertEquals(
+                "[\"custom-ops\"]",
+                jdbc.queryForObject(
+                        "SELECT skills_json FROM digital_employees WHERE employee_id = 'ops-oncall'", String.class));
+
+        // Upgrading to V007 appends frontend-design for general-assistant & research-analyst while keeping ops-oncall
+        // untouched
+        MigrateResult upgradeV7 = Flyway.configure()
+                .dataSource(dataSource)
+                .locations("classpath:db/migration")
+                .target("7")
+                .load()
+                .migrate();
+        assertEquals(1, upgradeV7.migrationsExecuted);
+        assertEquals("007", upgradeV7.targetSchemaVersion);
+        assertEquals(
+                "[\"deep-research\",\"data-analysis\",\"chart-visualization\",\"ppt-generation\",\"image-generation\",\"newsletter-generation\",\"dingtalk-cli\",\"frontend-design\"]",
+                jdbc.queryForObject(
+                        "SELECT skills_json FROM digital_employees WHERE employee_id = 'general-assistant'",
+                        String.class));
+        assertEquals(
+                "[\"deep-research\",\"systematic-literature-review\",\"github-deep-research\",\"consulting-analysis\",\"data-analysis\",\"chart-visualization\",\"image-generation\",\"frontend-design\"]",
+                jdbc.queryForObject(
+                        "SELECT skills_json FROM digital_employees WHERE employee_id = 'research-analyst'",
+                        String.class));
+        assertEquals(
+                "[\"custom-ops\"]",
+                jdbc.queryForObject(
+                        "SELECT skills_json FROM digital_employees WHERE employee_id = 'ops-oncall'", String.class));
     }
 }

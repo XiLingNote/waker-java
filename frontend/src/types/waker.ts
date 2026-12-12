@@ -1066,3 +1066,79 @@ export interface QueuedResearchMessage {
   mode: QueuedMessageMode;
   createdAt: string;
 }
+
+export interface DwsStatusResponse {
+  user_id: string;
+  dws_installed: boolean;
+  isolation_enabled: boolean;
+  profile_initialized: boolean;
+  credentials_present: boolean;
+  authenticated: boolean;
+  token_valid: boolean;
+  profile: string;
+  account_name: string;
+  org_name: string;
+  auth_message: string;
+  listener_running: boolean;
+  listener_state: 'stopped' | 'starting' | 'listening' | 'error' | string;
+  active_kinds: string[];
+  listener_error: string;
+  hitl_write_guard_enabled: boolean;
+  login_instruction: string;
+}
+
+export interface DwsDeviceLoginSnapshot {
+  session_id: string;
+  status: 'starting' | 'awaiting_user' | 'completed' | 'failed' | 'cancelled' | 'expired' | string;
+  verification_url: string;
+  user_code: string;
+  message: string;
+  expires_at: string;
+}
+
+export type DwsAutoReplyMode = 'draft' | 'auto';
+export type DwsAutoReplyScope = 'direct' | 'at_me' | 'both';
+
+export interface DwsAutoReplySettings {
+  user_id: string;
+  enabled: boolean;
+  mode: DwsAutoReplyMode;
+  scope: DwsAutoReplyScope;
+  employee_id: string | null;
+  custom_instructions: string;
+  excluded_senders: string[];
+  max_replies_per_hour: number;
+  conversation_cooldown_seconds: number;
+  version: number;
+  updated_at: string;
+  listener_running: boolean;
+  listener_state: string;
+  active_kinds: string[];
+  listener_error: string;
+}
+
+export interface UpdateDwsAutoReplySettingsPayload {
+  enabled?: boolean;
+  mode?: DwsAutoReplyMode;
+  scope?: DwsAutoReplyScope;
+  employee_id?: string | null;
+  custom_instructions?: string;
+  excluded_senders?: string[];
+  max_replies_per_hour?: number;
+  conversation_cooldown_seconds?: number;
+}
+
+export interface DwsAutoReplyLogItem {
+  id: string;
+  event_key: string;
+  listen_kind: string;
+  conversation_id: string;
+  sender_open_id: string;
+  sender_name: string;
+  incoming_text: string;
+  reply_text: string;
+  status: 'draft' | 'sending' | 'sent' | 'skipped' | 'failed' | 'discarded' | string;
+  detail: string;
+  created_at: string;
+  updated_at: string;
+}

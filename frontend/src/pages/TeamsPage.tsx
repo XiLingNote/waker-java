@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -24,6 +24,15 @@ interface DraftSubtask {
   reviewer_employee_id: string;
   depends_on: string;
 }
+
+const TERMINAL_TEAM_TASK_STATUSES = new Set([
+  'completed',
+  'failed',
+  'rejected',
+  'cancelled',
+  'interrupted',
+  'expired',
+]);
 
 export function TeamsPage() {
   const { notify } = useToast();
@@ -90,7 +99,21 @@ export function TeamsPage() {
     queryKey: ['team-task', activeTaskId],
     queryFn: () => wakerApi.getTeamTask(activeTaskId),
     enabled: Boolean(activeTaskId),
+    // Keep polling the selected task until it reaches a terminal state.
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status && TERMINAL_TEAM_TASK_STATUSES.has(status) ? false : 5_000;
+    },
   });
+
+  // When the list poll observes a status change, refresh the detail pane immediately.
+  const listedActiveStatus = tasks.find((t) => t.task_id === activeTaskId)?.status;
+  const detailStatus = taskDetail?.status;
+  useEffect(() => {
+    if (activeTaskId && listedActiveStatus && detailStatus && listedActiveStatus !== detailStatus) {
+      void queryClient.invalidateQueries({ queryKey: ['team-task', activeTaskId] });
+    }
+  }, [activeTaskId, listedActiveStatus, detailStatus, queryClient]);
 
   const hasSelfReviewViolation = subtasks.some(
     (s) =>

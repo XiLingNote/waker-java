@@ -30,13 +30,14 @@ LABEL org.opencontainers.image.title="waker-java" \
       org.opencontainers.image.description="Waker Java 21 Enterprise Proactive Digital Employee Platform"
 
 RUN addgroup -S waker && adduser -S -G waker waker \
-    && apk add --no-cache curl tzdata \
+    && apk add --no-cache curl tzdata gcompat \
     && mkdir -p /app /app/data/workspace /app/data/workspace-data /app/data/state /app/data/skills/shared /app/data/skills/employees \
     && chown -R waker:waker /app
 
 WORKDIR /app
 
 COPY --from=builder --chown=waker:waker /build/waker-server/target/waker-server-*.jar /app/app.jar
+COPY --chown=waker:waker skills/builtin /app/skills/builtin
 
 USER waker
 
@@ -45,6 +46,7 @@ ENV TZ=UTC \
     WAKER_WORKSPACE_ROOT=/app/data/workspace \
     WAKER_WORKSPACE_DATA_DIR=/app/data/workspace-data \
     WAKER_STATE_STORE_FILE_ROOT=/app/data/state \
+    WAKER_SKILLS_BUILTIN_ROOT=/app/skills/builtin \
     WAKER_SKILLS_SHARED_ROOT=/app/data/skills/shared \
     WAKER_SKILLS_EMPLOYEES_ROOT=/app/data/skills/employees \
     JAVA_OPTS="-XX:MaxRAMPercentage=70.0 -XX:InitialRAMPercentage=25.0 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError -Djava.security.egd=file:/dev/./urandom"

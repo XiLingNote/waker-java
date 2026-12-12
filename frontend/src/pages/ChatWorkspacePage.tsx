@@ -30,6 +30,7 @@ import {
 import { MarkdownView } from '../components/MarkdownView';
 import { StatusBadge, formatBytes, formatTime } from '../components/StatusBadge';
 import { useToast } from '../components/ToastProvider';
+import { formatAguiExecutionError } from '../utils/llmErrorFormatting';
 import {
   deleteThreadOnServer,
   loadLocalThreads,
@@ -347,7 +348,7 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
           upsertThreadMessage(tid, empId, {
             id: `err-${Date.now()}`,
             role: 'system',
-            content: `执行异常：${finalState.error}`,
+            content: formatAguiExecutionError(finalState.error),
             runId: finalState.runId,
             ts: new Date().toISOString(),
           });

@@ -83,8 +83,7 @@ public final class ConsoleUsageController {
             @RequestParam(name = "tz_offset_minutes", defaultValue = "0") int tzOffsetMinutes) {
         String userId = AuthContext.requireCurrentUser().userId();
         if (days < 1 || days > MAX_PERIOD_DAYS) {
-            throw new WakerException(
-                    ErrorCode.INVALID_ARGUMENT, "days must be between 1 and " + MAX_PERIOD_DAYS);
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "days must be between 1 and " + MAX_PERIOD_DAYS);
         }
         int clampedOffset = Math.max(-720, Math.min(840, tzOffsetMinutes));
         ZoneOffset zoneOffset = ZoneOffset.ofTotalSeconds(clampedOffset * 60);
@@ -227,7 +226,8 @@ public final class ConsoleUsageController {
         }
 
         RunRecord latestRun = runs.isEmpty() ? null : runs.get(0);
-        RunTokenUsage latestUsage = latestRun == null ? RunTokenUsage.empty() : RunTokenUsage.parse(latestRun.tokenUsageJson());
+        RunTokenUsage latestUsage =
+                latestRun == null ? RunTokenUsage.empty() : RunTokenUsage.parse(latestRun.tokenUsageJson());
 
         String effectiveModelName = resolveEffectiveModelName(requestedModelName, latestRun);
         int contextWindow = resolveContextWindow(effectiveModelName);
@@ -264,8 +264,7 @@ public final class ConsoleUsageController {
         return workspaceChangesService.scanThreadChanges(threadId, userId);
     }
 
-    private ContextEstimate estimateCurrentContextTokens(
-            String userId, String threadId, RunTokenUsage latestUsage) {
+    private ContextEstimate estimateCurrentContextTokens(String userId, String threadId, RunTokenUsage latestUsage) {
         long stateTokens = estimateStateStoreTokens(userId, threadId);
         long runContextTokens = latestUsage.lastContextTokens();
         if (stateTokens > 0L && runContextTokens > 0L) {
@@ -286,15 +285,13 @@ public final class ConsoleUsageController {
     }
 
     private long estimateStateStoreTokens(String userId, String threadId) {
-        AgentStateStore stateStore =
-                agentStateStoreProvider == null ? null : agentStateStoreProvider.getIfAvailable();
+        AgentStateStore stateStore = agentStateStoreProvider == null ? null : agentStateStoreProvider.getIfAvailable();
         if (stateStore == null) {
             return 0L;
         }
         for (String candidateUser : List.of(userId, "")) {
             String effectiveUser = candidateUser.isBlank() ? null : candidateUser;
-            Optional<AgentState> stateOpt =
-                    stateStore.get(effectiveUser, threadId, AGENT_STATE_KEY, AgentState.class);
+            Optional<AgentState> stateOpt = stateStore.get(effectiveUser, threadId, AGENT_STATE_KEY, AgentState.class);
             if (stateOpt.isPresent()) {
                 AgentState state = stateOpt.get();
                 long tokens = RunUsageAccumulator.estimateTokensForMessages(state.getContext());
@@ -315,7 +312,9 @@ public final class ConsoleUsageController {
         if (requestedModelName != null && !requestedModelName.isBlank()) {
             return requestedModelName.trim();
         }
-        if (latestRun != null && latestRun.modelName() != null && !latestRun.modelName().isBlank()) {
+        if (latestRun != null
+                && latestRun.modelName() != null
+                && !latestRun.modelName().isBlank()) {
             return latestRun.modelName().trim();
         }
         return modelCatalogService.defaultModel();
@@ -356,7 +355,9 @@ public final class ConsoleUsageController {
         item.put("thread_title", threadMeta != null && threadMeta.title() != null ? threadMeta.title() : "");
         item.put(
                 "employee_id",
-                threadMeta != null && threadMeta.agentName() != null && !threadMeta.agentName().isBlank()
+                threadMeta != null
+                                && threadMeta.agentName() != null
+                                && !threadMeta.agentName().isBlank()
                         ? threadMeta.agentName()
                         : "general-assistant");
         item.put("status", RunRepository.canonicalStatus(run.status()));

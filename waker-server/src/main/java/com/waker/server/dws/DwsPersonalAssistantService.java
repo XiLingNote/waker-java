@@ -1,0 +1,916 @@
+package com.waker.server.dws;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.waker.common.error.ErrorCode;
+import com.waker.common.error.WakerException;
+import com.waker.common.json.JsonUtils;
+import com.waker.common.limiter.PriorityLlmLimiter;
+import com.waker.runtime.employee.DigitalEmployeeProfile;
+import com.waker.runtime.employee.DigitalEmployeeRegistry;
+import com.waker.runtime.llm.LlmPriorityContext;
+import com.waker.runtime.llm.WakerLlmModelFactory;
+import com.waker.storage.dws.DwsAutoReplyLogRecord;
+import com.waker.storage.dws.DwsAutoReplyLogRepository;
+import com.waker.storage.dws.DwsAutoReplySettingsRecord;
+import com.waker.storage.dws.DwsAutoReplySettingsRepository;
+import io.agentscope.core.message.ContentBlock;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.MsgRole;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.model.ChatResponse;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.Model;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantLock;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
+
+/**
+ * Manages per-employee DingTalk personal message takeover ({@code dws event +listen-im}) and
+ * AI auto-reply / draft-approval workflows ({@code dws chat +messages-send --as user}).
+ */
+public final class DwsPersonalAssistantService implements AutoCloseable, DisposableBean {
+
+    private static final Logger log = LoggerFactory.getLogger(DwsPersonalAssistantService.class);
+    private static final Duration SEND_TIMEOUT = Duration.ofSeconds(30);
+    private static final int MAX_RECONNECT_ATTEMPTS = 3;
+
+    @FunctionalInterface
+    public interface ReplyGenerator {
+        String generate(
+                String userId,
+                DwsAutoReplySettingsRecord settings,
+                DigitalEmployeeProfile employee,
+                IncomingImEvent event);
+    }
+
+    public record IncomingImEvent(
+            String eventKey,
+            String listenKind,
+            String eventType,
+            String conversationId,
+            String senderOpenId,
+            String senderName,
+            String content,
+            String quotedContent) {}
+
+    public record RuntimeState(boolean running, String state, List<String> activeKinds, String lastError) {}
+
+    private final DwsAutoReplySettingsRepository settingsRepo;
+    private final DwsAutoReplyLogRepository logRepo;
+    private final DwsCliExecutor cliExecutor;
+    private final DigitalEmployeeRegistry employeeRegistry;
+    private final ReplyGenerator replyGenerator;
+    private final Clock clock;
+
+    private final ConcurrentHashMap<String, UserListenerGroup> listeners = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, RateLimiterState> rateLimiters = new ConcurrentHashMap<>();
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+
+    public DwsPersonalAssistantService(
+            DwsAutoReplySettingsRepository settingsRepo,
+            DwsAutoReplyLogRepository logRepo,
+            DwsCliExecutor cliExecutor,
+            DigitalEmployeeRegistry employeeRegistry,
+            WakerLlmModelFactory modelFactory,
+            String defaultModelName) {
+        this(
+                settingsRepo,
+                logRepo,
+                cliExecutor,
+                employeeRegistry,
+                defaultLlmReplyGenerator(modelFactory, defaultModelName),
+                Clock.systemUTC());
+    }
+
+    public DwsPersonalAssistantService(
+            DwsAutoReplySettingsRepository settingsRepo,
+            DwsAutoReplyLogRepository logRepo,
+            DwsCliExecutor cliExecutor,
+            DigitalEmployeeRegistry employeeRegistry,
+            ReplyGenerator replyGenerator,
+            Clock clock) {
+        this.settingsRepo = Objects.requireNonNull(settingsRepo, "settingsRepo must not be null");
+        this.logRepo = Objects.requireNonNull(logRepo, "logRepo must not be null");
+        this.cliExecutor = Objects.requireNonNull(cliExecutor, "cliExecutor must not be null");
+        this.employeeRegistry = employeeRegistry;
+        this.replyGenerator = Objects.requireNonNull(replyGenerator, "replyGenerator must not be null");
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+    }
+
+    public DwsAutoReplySettingsRecord getSettings(String userId) {
+        return settingsRepo.findByUser(userId).orElseGet(() -> DwsAutoReplySettingsRecord.defaults(userId));
+    }
+
+    public DwsAutoReplySettingsRecord updateSettings(String userId, DwsAutoReplySettingsRecord next) {
+        DwsAutoReplySettingsRecord saved = settingsRepo.save(next);
+        syncListeners(userId, saved);
+        return saved;
+    }
+
+    public List<DwsAutoReplyLogRecord> listLogs(String userId, int limit) {
+        return logRepo.listRecentByUser(userId, limit);
+    }
+
+    public RuntimeState getRuntimeState(String userId) {
+        UserListenerGroup group = listeners.get(userId);
+        if (group == null) {
+            return new RuntimeState(false, "stopped", List.of(), "");
+        }
+        return group.snapshot();
+    }
+
+    public void stopForUser(String userId) {
+        UserListenerGroup group = listeners.remove(userId);
+        if (group != null) {
+            group.stopAll();
+        }
+    }
+
+    public DwsAutoReplyLogRecord sendDraft(String userId, String logId, String editedReplyText) {
+        DwsAutoReplyLogRecord existing = logRepo.findByIdAndUser(logId, userId)
+                .orElseThrow(() -> new WakerException(ErrorCode.NOT_FOUND, "未找到对应的自动回复记录: " + logId));
+        if (!DwsAutoReplyLogRecord.STATUS_DRAFT.equals(existing.status())) {
+            throw new WakerException(ErrorCode.CONFLICT, "当前记录状态为 " + existing.status() + "，仅草稿状态支持发送");
+        }
+        String finalText = (editedReplyText != null && !editedReplyText.isBlank())
+                ? editedReplyText.trim()
+                : existing.replyText().trim();
+        if (finalText.isEmpty()) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "回复内容不能为空");
+        }
+
+        Instant now = clock.instant();
+        int claimed = logRepo.transition(
+                existing.id(),
+                userId,
+                DwsAutoReplyLogRecord.STATUS_DRAFT,
+                DwsAutoReplyLogRecord.STATUS_SENDING,
+                finalText,
+                "正在通过 dws 发送...",
+                now);
+        if (claimed == 0) {
+            throw new WakerException(ErrorCode.CONFLICT, "该草稿已被处理或正在发送中");
+        }
+
+        DwsCliExecutor.CommandOutcome outcome = sendReplyViaDws(
+                userId,
+                existing.listenKind(),
+                existing.conversationId(),
+                existing.senderOpenId(),
+                finalText,
+                existing.id());
+        Instant doneAt = clock.instant();
+        if (outcome.isSuccess()) {
+            logRepo.transition(
+                    existing.id(),
+                    userId,
+                    DwsAutoReplyLogRecord.STATUS_SENDING,
+                    DwsAutoReplyLogRecord.STATUS_SENT,
+                    finalText,
+                    "已人工确认并通过个人钉钉发送",
+                    doneAt);
+        } else {
+            logRepo.transition(
+                    existing.id(),
+                    userId,
+                    DwsAutoReplyLogRecord.STATUS_SENDING,
+                    DwsAutoReplyLogRecord.STATUS_FAILED,
+                    finalText,
+                    sanitizeError(outcome),
+                    doneAt);
+        }
+        return logRepo.findByIdAndUser(existing.id(), userId).orElseThrow();
+    }
+
+    public DwsAutoReplyLogRecord discardDraft(String userId, String logId) {
+        DwsAutoReplyLogRecord existing = logRepo.findByIdAndUser(logId, userId)
+                .orElseThrow(() -> new WakerException(ErrorCode.NOT_FOUND, "未找到对应的自动回复记录: " + logId));
+        int updated = logRepo.transition(
+                existing.id(),
+                userId,
+                DwsAutoReplyLogRecord.STATUS_DRAFT,
+                DwsAutoReplyLogRecord.STATUS_DISCARDED,
+                null,
+                "已人工丢弃草稿",
+                clock.instant());
+        if (updated == 0) {
+            throw new WakerException(ErrorCode.CONFLICT, "当前记录状态为 " + existing.status() + "，无法丢弃");
+        }
+        return logRepo.findByIdAndUser(existing.id(), userId).orElseThrow();
+    }
+
+    /**
+     * Parses one NDJSON line emitted by {@code dws event +listen-im --flatten --format ndjson} and runs the
+     * deduplication, guardrails, AI generation, and draft/auto-send pipeline.
+     */
+    public Optional<DwsAutoReplyLogRecord> handleIncomingNdjsonLine(
+            String userId, String listenKind, String ndjsonLine) {
+        Optional<IncomingImEvent> eventOpt = parseIncomingEvent(listenKind, ndjsonLine);
+        if (eventOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        return handleIncomingEvent(userId, eventOpt.get());
+    }
+
+    public Optional<DwsAutoReplyLogRecord> handleIncomingEvent(String userId, IncomingImEvent event) {
+        if (event == null || event.content().isBlank()) {
+            return Optional.empty();
+        }
+        DwsAutoReplySettingsRecord settings = getSettings(userId);
+        if (!settings.enabled()) {
+            return Optional.empty();
+        }
+        Instant now = clock.instant();
+        String logId = "dwsr_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
+
+        // 1. Excluded sender guardrail
+        if (isExcludedSender(settings.excludedSenders(), event.senderName(), event.senderOpenId())) {
+            DwsAutoReplyLogRecord skipped = new DwsAutoReplyLogRecord(
+                    logId,
+                    userId,
+                    event.eventKey(),
+                    event.listenKind(),
+                    event.conversationId(),
+                    event.senderOpenId(),
+                    event.senderName(),
+                    truncate(event.content(), 2000),
+                    "",
+                    DwsAutoReplyLogRecord.STATUS_SKIPPED,
+                    "发件人在免打扰名单中",
+                    now,
+                    now);
+            return logRepo.createIfAbsent(skipped) ? Optional.of(skipped) : Optional.empty();
+        }
+
+        // 2. Atomic event deduplication before invoking LLM
+        DwsAutoReplyLogRecord placeholder = new DwsAutoReplyLogRecord(
+                logId,
+                userId,
+                event.eventKey(),
+                event.listenKind(),
+                event.conversationId(),
+                event.senderOpenId(),
+                event.senderName(),
+                truncate(event.content(), 2000),
+                "",
+                DwsAutoReplyLogRecord.STATUS_SENDING,
+                "正在生成回复...",
+                now,
+                now);
+        if (!logRepo.createIfAbsent(placeholder)) {
+            return Optional.empty();
+        }
+
+        // 3. Rate limit & conversation cooldown check
+        String conversationKey = !event.conversationId().isBlank() ? event.conversationId() : event.senderOpenId();
+        String throttleReason = checkAndRecordRateLimit(
+                userId, conversationKey, settings.maxRepliesPerHour(), settings.conversationCooldownSeconds(), now);
+        if (throttleReason != null) {
+            logRepo.transition(
+                    logId,
+                    userId,
+                    DwsAutoReplyLogRecord.STATUS_SENDING,
+                    DwsAutoReplyLogRecord.STATUS_SKIPPED,
+                    "",
+                    throttleReason,
+                    clock.instant());
+            return logRepo.findByIdAndUser(logId, userId);
+        }
+
+        // 4. Generate reply with employee persona + custom instructions
+        DigitalEmployeeProfile employee = resolveEmployee(settings.employeeId());
+        String generated;
+        try {
+            generated = replyGenerator.generate(userId, settings, employee, event);
+        } catch (Exception ex) {
+            log.warn("Failed to generate DWS auto-reply for userId={}: {}", userId, ex.getMessage());
+            logRepo.transition(
+                    logId,
+                    userId,
+                    DwsAutoReplyLogRecord.STATUS_SENDING,
+                    DwsAutoReplyLogRecord.STATUS_FAILED,
+                    "",
+                    "AI 生成回复失败: " + ex.getClass().getSimpleName(),
+                    clock.instant());
+            return logRepo.findByIdAndUser(logId, userId);
+        }
+
+        String trimmedReply = generated == null ? "" : generated.trim();
+        if (trimmedReply.isEmpty() || "[SKIP]".equalsIgnoreCase(trimmedReply)) {
+            logRepo.transition(
+                    logId,
+                    userId,
+                    DwsAutoReplyLogRecord.STATUS_SENDING,
+                    DwsAutoReplyLogRecord.STATUS_SKIPPED,
+                    "",
+                    "模型判断该消息无需回复",
+                    clock.instant());
+            return logRepo.findByIdAndUser(logId, userId);
+        }
+
+        // 5. Draft mode vs Auto-send mode
+        if (!settings.autoSend()) {
+            logRepo.transition(
+                    logId,
+                    userId,
+                    DwsAutoReplyLogRecord.STATUS_SENDING,
+                    DwsAutoReplyLogRecord.STATUS_DRAFT,
+                    trimmedReply,
+                    "已生成回复草稿，等待本人确认发送",
+                    clock.instant());
+            return logRepo.findByIdAndUser(logId, userId);
+        }
+
+        DwsCliExecutor.CommandOutcome outcome = sendReplyViaDws(
+                userId, event.listenKind(), event.conversationId(), event.senderOpenId(), trimmedReply, logId);
+        if (outcome.isSuccess()) {
+            logRepo.transition(
+                    logId,
+                    userId,
+                    DwsAutoReplyLogRecord.STATUS_SENDING,
+                    DwsAutoReplyLogRecord.STATUS_SENT,
+                    trimmedReply,
+                    "已通过个人钉钉自动发送",
+                    clock.instant());
+        } else {
+            logRepo.transition(
+                    logId,
+                    userId,
+                    DwsAutoReplyLogRecord.STATUS_SENDING,
+                    DwsAutoReplyLogRecord.STATUS_FAILED,
+                    trimmedReply,
+                    sanitizeError(outcome),
+                    clock.instant());
+        }
+        return logRepo.findByIdAndUser(logId, userId);
+    }
+
+    public void syncListeners(String userId, DwsAutoReplySettingsRecord settings) {
+        if (closed.get() || settings == null || !settings.enabled()) {
+            stopForUser(userId);
+            return;
+        }
+        if (!cliExecutor.isAvailable()) {
+            UserListenerGroup group = listeners.computeIfAbsent(userId, UserListenerGroup::new);
+            group.markError("未检测到 dws 命令行工具，无法启动消息接管");
+            return;
+        }
+        UserListenerGroup group = listeners.computeIfAbsent(userId, UserListenerGroup::new);
+        List<String> targetKinds = new ArrayList<>();
+        if (settings.listensDirect()) {
+            targetKinds.add("direct");
+        }
+        if (settings.listensAtMe()) {
+            targetKinds.add("at_me");
+        }
+        group.reconcile(targetKinds, (kind, handle) -> startListenProcess(userId, kind, handle));
+    }
+
+    private void startListenProcess(String userId, String listenKind, ListenerHandle handle) {
+        String dwsKind = "direct".equals(listenKind) ? "all-direct" : "at-me";
+        List<String> args = List.of("event", "+listen-im", "--kind", dwsKind, "--flatten", "--format", "ndjson");
+        Thread.startVirtualThread(() -> {
+            int attempt = 0;
+            while (!closed.get() && !handle.isStopped()) {
+                Process process;
+                try {
+                    process = cliExecutor.startLongRunning(userId, args);
+                    handle.attachProcess(process);
+                } catch (Exception ex) {
+                    handle.markError("启动 dws 监听失败: " + ex.getMessage());
+                    return;
+                }
+
+                Thread stderrThread =
+                        Thread.startVirtualThread(() -> readListenerStderr(process.getErrorStream(), handle));
+                Thread stdoutThread = Thread.startVirtualThread(
+                        () -> readListenerStdout(userId, listenKind, process.getInputStream(), handle));
+
+                int exitCode = -1;
+                try {
+                    exitCode = process.waitFor();
+                    stdoutThread.join(2000);
+                    stderrThread.join(2000);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    terminateGracefully(process);
+                    return;
+                }
+
+                if (handle.isStopped() || closed.get()) {
+                    return;
+                }
+                attempt++;
+                if (attempt > MAX_RECONNECT_ATTEMPTS) {
+                    handle.markError("钉钉监听进程异常退出（退出码 " + exitCode + "），请确认 DWS 登录态有效后重试");
+                    return;
+                }
+                handle.markError("监听中断（退出码 " + exitCode + "），正在第 " + attempt + " 次重连...");
+                try {
+                    Thread.sleep(5_000L * attempt);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        });
+    }
+
+    private void readListenerStderr(InputStream errStream, ListenerHandle handle) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(errStream, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.contains("[event] ready")) {
+                    handle.markReady();
+                } else if (line.toLowerCase(Locale.ROOT).contains("error")
+                        || line.contains("unauthenticated")
+                        || line.contains("token")) {
+                    handle.recordStderrHint(truncate(line.trim(), 200));
+                }
+            }
+        } catch (IOException ignored) {
+            // Stream closed on process exit
+        }
+    }
+
+    private void readListenerStdout(String userId, String listenKind, InputStream outStream, ListenerHandle handle) {
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(outStream, StandardCharsets.UTF_8))) {
+            String line;
+            while (!handle.isStopped() && (line = reader.readLine()) != null) {
+                String trimmed = line.trim();
+                if (!trimmed.startsWith("{")) {
+                    continue;
+                }
+                final String payloadLine = trimmed;
+                Thread.startVirtualThread(() -> {
+                    try {
+                        handleIncomingNdjsonLine(userId, listenKind, payloadLine);
+                    } catch (Exception ex) {
+                        log.warn(
+                                "Error handling incoming DWS IM event for userId={} kind={}: {}",
+                                userId,
+                                listenKind,
+                                ex.getMessage());
+                    }
+                });
+            }
+        } catch (IOException ignored) {
+            // Stream closed on process exit
+        }
+    }
+
+    DwsCliExecutor.CommandOutcome sendReplyViaDws(
+            String userId,
+            String listenKind,
+            String conversationId,
+            String senderOpenId,
+            String replyText,
+            String idempotencyKey) {
+        List<String> args = new ArrayList<>();
+        args.add("chat");
+        args.add("+messages-send");
+        args.add("--as");
+        args.add("user");
+        if ("direct".equals(listenKind) && senderOpenId != null && !senderOpenId.isBlank()) {
+            args.add("--open-dingtalk-id");
+            args.add(senderOpenId.trim());
+        } else if (conversationId != null && !conversationId.isBlank()) {
+            args.add("--group");
+            args.add(conversationId.trim());
+        } else if (senderOpenId != null && !senderOpenId.isBlank()) {
+            args.add("--open-dingtalk-id");
+            args.add(senderOpenId.trim());
+        } else {
+            return new DwsCliExecutor.CommandOutcome(1, "", "缺少有效的接收者会话 ID 或发送者 ID", false);
+        }
+        args.add("--text");
+        args.add(replyText);
+        if (idempotencyKey != null && !idempotencyKey.isBlank()) {
+            args.add("--idempotency-key");
+            args.add(idempotencyKey);
+        }
+        args.add("--format");
+        args.add("json");
+        return cliExecutor.exec(userId, args, SEND_TIMEOUT);
+    }
+
+    static Optional<IncomingImEvent> parseIncomingEvent(String listenKind, String ndjsonLine) {
+        if (ndjsonLine == null || ndjsonLine.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            JsonNode node = JsonUtils.mapper().readTree(ndjsonLine.trim());
+            if (node == null || !node.isObject()) {
+                return Optional.empty();
+            }
+            String type = textOrEmpty(node, "type");
+            String lowerType = type.toLowerCase(Locale.ROOT);
+            if (!lowerType.isEmpty()
+                    && (lowerType.contains("read")
+                            || lowerType.contains("recall")
+                            || lowerType.contains("reaction")
+                            || lowerType.contains("member")
+                            || lowerType.contains("disband"))) {
+                return Optional.empty();
+            }
+            String content = textOrEmpty(node, "content");
+            if (content.isBlank()) {
+                return Optional.empty();
+            }
+            String conversationId = textOrEmpty(node, "conversation_id");
+            String senderOpenId = textOrEmpty(node, "sender_open_dingtalk_id");
+            String senderName = textOrEmpty(node, "sender");
+            if (senderName.isBlank()) {
+                senderName = senderOpenId;
+            }
+            String eventId = textOrEmpty(node, "event_id");
+            String messageId = textOrEmpty(node, "message_id");
+            String eventKey = !eventId.isBlank()
+                    ? eventId
+                    : (!messageId.isBlank()
+                            ? messageId
+                            : listenKind + ":" + conversationId + ":" + senderOpenId + ":" + content.hashCode());
+
+            String quoted = "";
+            JsonNode quotedNode = node.get("quoted_message");
+            if (quotedNode != null && quotedNode.isObject()) {
+                quoted = textOrEmpty(quotedNode, "content");
+            }
+            return Optional.of(new IncomingImEvent(
+                    eventKey, listenKind, type, conversationId, senderOpenId, senderName, content, quoted));
+        } catch (Exception ex) {
+            return Optional.empty();
+        }
+    }
+
+    private DigitalEmployeeProfile resolveEmployee(String employeeId) {
+        if (employeeRegistry == null) {
+            return null;
+        }
+        if (employeeId != null && !employeeId.isBlank()) {
+            Optional<DigitalEmployeeProfile> found = employeeRegistry.findById(employeeId.trim());
+            if (found.isPresent()) {
+                return found.get();
+            }
+        }
+        return employeeRegistry.findById(employeeRegistry.defaultEmployeeId()).orElse(null);
+    }
+
+    private static boolean isExcludedSender(List<String> excluded, String senderName, String senderOpenId) {
+        if (excluded == null || excluded.isEmpty()) {
+            return false;
+        }
+        String lowerName = senderName == null ? "" : senderName.trim().toLowerCase(Locale.ROOT);
+        String lowerId = senderOpenId == null ? "" : senderOpenId.trim().toLowerCase(Locale.ROOT);
+        for (String entry : excluded) {
+            String target = entry.trim().toLowerCase(Locale.ROOT);
+            if (!target.isEmpty() && (target.equals(lowerName) || target.equals(lowerId))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private String checkAndRecordRateLimit(
+            String userId, String conversationKey, int maxPerHour, int cooldownSeconds, Instant now) {
+        RateLimiterState state = rateLimiters.computeIfAbsent(userId, ignored -> new RateLimiterState());
+        return state.tryAcquire(conversationKey, maxPerHour, cooldownSeconds, now);
+    }
+
+    private static ReplyGenerator defaultLlmReplyGenerator(WakerLlmModelFactory modelFactory, String defaultModelName) {
+        return (userId, settings, employee, event) -> {
+            if (modelFactory == null) {
+                throw new IllegalStateException("WakerLlmModelFactory is unavailable");
+            }
+            String modelName = (employee != null
+                            && employee.model() != null
+                            && !employee.model().isBlank())
+                    ? employee.model()
+                    : defaultModelName;
+            Model model = modelFactory.createModel(modelName);
+
+            StringBuilder sys = new StringBuilder();
+            sys.append("你正在作为员工本人的钉钉个人助理代为起草/回复钉钉消息。\n");
+            sys.append("要求：\n");
+            sys.append("1. 使用简体中文，语气自然、礼貌、简洁干练，直接给出回复正文，不要加任何“回复如下：”之类的前缀。\n");
+            sys.append("2. 严禁虚构承诺、价格、排期或未核实的数据；拿不准的事项请礼貌说明稍后由本人确认。\n");
+            sys.append("3. 如果对方发来的是无需回复的纯通知、表情、无意义刷屏或系统广播，请仅输出 [SKIP]。\n");
+            if (employee != null
+                    && employee.systemPrompt() != null
+                    && !employee.systemPrompt().isBlank()) {
+                sys.append("\n参考数字员工人设（")
+                        .append(employee.name())
+                        .append("）：\n")
+                        .append(truncate(employee.systemPrompt(), 800))
+                        .append("\n");
+            }
+            if (settings.customInstructions() != null
+                    && !settings.customInstructions().isBlank()) {
+                sys.append("\n员工自定义回复规则：\n")
+                        .append(settings.customInstructions())
+                        .append("\n");
+            }
+
+            StringBuilder userPrompt = new StringBuilder();
+            userPrompt
+                    .append("消息场景：")
+                    .append("direct".equals(event.listenKind()) ? "单聊消息" : "群聊 @我 消息")
+                    .append("\n");
+            userPrompt.append("发送人：").append(event.senderName()).append("\n");
+            if (!event.quotedContent().isBlank()) {
+                userPrompt
+                        .append("引用原消息：")
+                        .append(truncate(event.quotedContent(), 400))
+                        .append("\n");
+            }
+            userPrompt.append("对方消息内容：\n").append(truncate(event.content(), 1500));
+
+            List<Msg> messages = List.of(
+                    Msg.builder()
+                            .role(MsgRole.SYSTEM)
+                            .textContent(sys.toString())
+                            .build(),
+                    Msg.builder()
+                            .role(MsgRole.USER)
+                            .textContent(userPrompt.toString())
+                            .build());
+            // Never set reasoning_effort for LiteLLM compatibility
+            GenerateOptions options =
+                    GenerateOptions.builder().temperature(0.3).maxTokens(512).build();
+            List<ChatResponse> chunks = LlmPriorityContext.withPriority(
+                    PriorityLlmLimiter.Priority.BACKGROUND, () -> model.stream(messages, List.of(), options)
+                            .contextWrite(LlmPriorityContext.reactorContext(PriorityLlmLimiter.Priority.BACKGROUND))
+                            .collectList()
+                            .block());
+            return collectResponseText(chunks);
+        };
+    }
+
+    private static String collectResponseText(List<ChatResponse> chunks) {
+        if (chunks == null || chunks.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (ChatResponse chunk : chunks) {
+            if (chunk == null || chunk.getContent() == null) {
+                continue;
+            }
+            for (ContentBlock block : chunk.getContent()) {
+                if (block instanceof TextBlock tb && tb.getText() != null) {
+                    sb.append(tb.getText());
+                }
+            }
+        }
+        return sb.toString().trim();
+    }
+
+    private static String textOrEmpty(JsonNode node, String field) {
+        JsonNode v = node.get(field);
+        return (v != null && v.isTextual()) ? v.asText().trim() : "";
+    }
+
+    private static String truncate(String s, int maxLen) {
+        if (s == null) {
+            return "";
+        }
+        return s.length() <= maxLen ? s : s.substring(0, maxLen) + "...";
+    }
+
+    private static String sanitizeError(DwsCliExecutor.CommandOutcome outcome) {
+        if (outcome.timedOut()) {
+            return "dws 发送超时";
+        }
+        String raw = (outcome.stderr() != null && !outcome.stderr().isBlank())
+                ? outcome.stderr().trim()
+                : (outcome.stdout() == null ? "" : outcome.stdout().trim());
+        return raw.isEmpty() ? "dws 发送失败（退出码 " + outcome.exitCode() + "）" : truncate(raw, 240);
+    }
+
+    private static void terminateGracefully(Process process) {
+        if (process == null) {
+            return;
+        }
+        process.destroy();
+        try {
+            if (!process.waitFor(3, TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+            }
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+        }
+    }
+
+    @Override
+    public void destroy() {
+        close();
+    }
+
+    @Override
+    public void close() {
+        if (closed.compareAndSet(false, true)) {
+            for (UserListenerGroup group : List.copyOf(listeners.values())) {
+                group.stopAll();
+            }
+            listeners.clear();
+        }
+    }
+
+    @FunctionalInterface
+    private interface ListenerStarter {
+        void start(String kind, ListenerHandle handle);
+    }
+
+    private static final class ListenerHandle {
+        private final String kind;
+        private final AtomicBoolean stopped = new AtomicBoolean(false);
+        private volatile Process process;
+        private volatile boolean ready;
+        private volatile String lastError = "";
+
+        ListenerHandle(String kind) {
+            this.kind = kind;
+        }
+
+        void attachProcess(Process process) {
+            this.process = process;
+        }
+
+        void markReady() {
+            this.ready = true;
+            this.lastError = "";
+        }
+
+        void markError(String err) {
+            this.ready = false;
+            this.lastError = err == null ? "" : err;
+        }
+
+        void recordStderrHint(String hint) {
+            if (this.lastError.isBlank()) {
+                this.lastError = hint;
+            }
+        }
+
+        boolean isStopped() {
+            return stopped.get();
+        }
+
+        boolean isAlive() {
+            Process p = this.process;
+            return !stopped.get() && p != null && p.isAlive();
+        }
+
+        void stop() {
+            if (stopped.compareAndSet(false, true)) {
+                terminateGracefully(process);
+            }
+        }
+    }
+
+    private static final class UserListenerGroup {
+        private final String userId;
+        private final ReentrantLock lock = new ReentrantLock();
+        private final ConcurrentHashMap<String, ListenerHandle> handles = new ConcurrentHashMap<>();
+        private volatile String groupError = "";
+
+        UserListenerGroup(String userId) {
+            this.userId = userId;
+        }
+
+        void reconcile(List<String> desiredKinds, ListenerStarter starter) {
+            lock.lock();
+            try {
+                this.groupError = "";
+                for (String existingKind : List.copyOf(handles.keySet())) {
+                    if (!desiredKinds.contains(existingKind)) {
+                        ListenerHandle removed = handles.remove(existingKind);
+                        if (removed != null) {
+                            removed.stop();
+                        }
+                    }
+                }
+                for (String kind : desiredKinds) {
+                    ListenerHandle current = handles.get(kind);
+                    if (current == null
+                            || current.isStopped()
+                            || (!current.isAlive() && !current.lastError.isBlank())) {
+                        if (current != null) {
+                            current.stop();
+                        }
+                        ListenerHandle next = new ListenerHandle(kind);
+                        handles.put(kind, next);
+                        starter.start(kind, next);
+                    }
+                }
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        void markError(String err) {
+            lock.lock();
+            try {
+                this.groupError = err == null ? "" : err;
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        void stopAll() {
+            lock.lock();
+            try {
+                for (ListenerHandle handle : List.copyOf(handles.values())) {
+                    handle.stop();
+                }
+                handles.clear();
+            } finally {
+                lock.unlock();
+            }
+        }
+
+        RuntimeState snapshot() {
+            lock.lock();
+            try {
+                if (handles.isEmpty()) {
+                    if (!groupError.isBlank()) {
+                        return new RuntimeState(false, "error", List.of(), groupError);
+                    }
+                    return new RuntimeState(false, "stopped", List.of(), "");
+                }
+                List<String> active = new ArrayList<>();
+                boolean anyReady = false;
+                boolean anyAlive = false;
+                String err = groupError;
+                for (ListenerHandle h : handles.values()) {
+                    if (h.isAlive()) {
+                        anyAlive = true;
+                        active.add(h.kind);
+                    }
+                    if (h.ready) {
+                        anyReady = true;
+                    }
+                    if (err.isBlank() && !h.lastError.isBlank()) {
+                        err = h.lastError;
+                    }
+                }
+                String state = anyReady ? "listening" : (anyAlive ? "starting" : "error");
+                return new RuntimeState(anyAlive, state, List.copyOf(active), err);
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+
+    private static final class RateLimiterState {
+        private final ReentrantLock lock = new ReentrantLock();
+        private final Deque<Instant> recentReplies = new ArrayDeque<>();
+        private final ConcurrentHashMap<String, Instant> lastByConversation = new ConcurrentHashMap<>();
+
+        String tryAcquire(String conversationKey, int maxPerHour, int cooldownSeconds, Instant now) {
+            lock.lock();
+            try {
+                Instant oneHourAgo = now.minus(Duration.ofHours(1));
+                while (!recentReplies.isEmpty() && recentReplies.peekFirst().isBefore(oneHourAgo)) {
+                    recentReplies.pollFirst();
+                }
+                if (recentReplies.size() >= maxPerHour) {
+                    return "已触发每小时自动回复上限（" + maxPerHour + " 条/小时）";
+                }
+                if (cooldownSeconds > 0 && conversationKey != null && !conversationKey.isBlank()) {
+                    Instant last = lastByConversation.get(conversationKey);
+                    if (last != null && Duration.between(last, now).getSeconds() < cooldownSeconds) {
+                        return "会话处于冷却期内（" + cooldownSeconds + " 秒）";
+                    }
+                }
+                recentReplies.addLast(now);
+                if (conversationKey != null && !conversationKey.isBlank()) {
+                    lastByConversation.put(conversationKey, now);
+                }
+                return null;
+            } finally {
+                lock.unlock();
+            }
+        }
+    }
+}

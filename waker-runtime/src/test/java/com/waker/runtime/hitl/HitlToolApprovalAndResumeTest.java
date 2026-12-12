@@ -60,8 +60,22 @@ class HitlToolApprovalAndResumeTest {
     @TempDir
     Path tempDir;
 
+    /** Gemini (via LiteLLM) embeds a base64 thought signature into tool call IDs (250+ chars). */
+    private static final String GEMINI_THOUGHT_SIGNATURE_TOOL_CALL_ID =
+            "call_9521783331527589866__thought__EqMBCqABAVjVB3sHB+jkCLmLspMVK26P2bN/4TDDO16GLywyI1pgPqqcjs6eha5gYMg3bld4ErXaSDVSMY/t+OTQt2nUxUm1YsHa4YOytwtvXK/9pN5CXAUhRuVwg3YOLb9GdU5kGiyNf2eGzpEe4umlbSwjOWUKJtaTNU/4yzOnDS+3dXY1SCkI9CzRDpiYF3DCG1dUa+fx2yIqNSmbEAch6O1rcw==";
+
     @Test
     void suspendsHighRiskBashExecutesOnApprovalAndResumesSameSession() throws Exception {
+        assertApproveAndResume("call-bash-1", "sess-hitl-approve");
+    }
+
+    @Test
+    void resumesWithLongGeminiThoughtSignatureToolCallIdWithoutTruncation() throws Exception {
+        assertTrue(GEMINI_THOUGHT_SIGNATURE_TOOL_CALL_ID.length() > 128);
+        assertApproveAndResume(GEMINI_THOUGHT_SIGNATURE_TOOL_CALL_ID, "sess-hitl-gemini-long-id");
+    }
+
+    private void assertApproveAndResume(String toolCallId, String sessionId) throws Exception {
         InMemoryDigitalEmployeeRegistry registry = new InMemoryDigitalEmployeeRegistry();
         registry.save(DigitalEmployeeProfile.builder()
                 .employeeId("hitl-ops")
@@ -98,7 +112,7 @@ class HitlToolApprovalAndResumeTest {
                         if (toolResults.isEmpty()) {
                             return Flux.just(ChatResponse.builder()
                                     .content(List.of(ToolUseBlock.builder()
-                                            .id("call-bash-1")
+                                            .id(toolCallId)
                                             .name("bash")
                                             .input(Map.of("command", "echo HITL_VERIFIED > approved.txt"))
                                             .build()))
@@ -146,13 +160,14 @@ class HitlToolApprovalAndResumeTest {
             HitlExecutionService executionService = new HitlExecutionService(factory, approvalRepo);
 
             // 1. Trigger execution -> intercepted at PostReasoningEvent before bash executes
-            HitlExecutionResult suspended = executionService.executeWithHitl(
-                    "hitl-ops", "sess-hitl-approve", "u-alice", "Write HITL marker file");
+            HitlExecutionResult suspended =
+                    executionService.executeWithHitl("hitl-ops", sessionId, "u-alice", "Write HITL marker file");
             assertEquals(HitlExecutionResult.Status.APPROVAL_REQUIRED, suspended.status());
             assertEquals(1, suspended.pendingApprovals().size());
 
             ToolApprovalRecord pending = suspended.pendingApprovals().get(0);
             assertEquals("bash", pending.toolName());
+            assertEquals(toolCallId, pending.toolCallId(), "tool_call_id must be persisted verbatim");
             assertEquals("high", pending.riskLevel());
             assertEquals("pending", pending.status());
             assertEquals("u-alice", pending.userId());
@@ -742,7 +757,9 @@ class HitlToolApprovalAndResumeTest {
                         }
                         String out = results.get(results.size() - 1).getOutput().toString();
                         return Flux.just(ChatResponse.builder()
-                                .content(List.of(TextBlock.builder().text("RESULT:" + out).build()))
+                                .content(List.of(TextBlock.builder()
+                                        .text("RESULT:" + out)
+                                        .build()))
                                 .finishReason("stop")
                                 .build());
                     }
@@ -836,7 +853,9 @@ class HitlToolApprovalAndResumeTest {
                     now,
                     now));
             assertEquals(1, execSvc.revokeSessionGrants("ses-mode-ask", "u-1", "u-1"));
-            assertEquals("revoked", approvalRepo.findById("apr-sess-grant").orElseThrow().status());
+            assertEquals(
+                    "revoked",
+                    approvalRepo.findById("apr-sess-grant").orElseThrow().status());
         }
     }
 }

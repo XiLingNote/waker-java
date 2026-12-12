@@ -35,6 +35,7 @@ import {
   ApiError,
   downloadAuthorizedFile,
   fetchAuthorizedBlob,
+  fetchAuthorizedResponse,
   fetchAuthorizedTextWithMeta,
   openAuthorizedInNewTab,
   wakerApi,
@@ -46,6 +47,10 @@ import type {
   WorkspaceChangeItem,
 } from '../types/waker';
 import { detectDelimiterFromPath } from '../utils/delimitedTable';
+import {
+  prepareHtmlPreview,
+  type PreparedHtmlPreview,
+} from '../utils/htmlPreview';
 import { CsvTablePreview } from './CsvTablePreview';
 import { MarkdownView } from './MarkdownView';
 import { formatBytes } from './StatusBadge';
@@ -411,6 +416,8 @@ export function ArtifactInspectorPane({
   const [draftText, setDraftText] = useState('');
   const [loadedSha256, setLoadedSha256] = useState<string | undefined>(undefined);
   const [imageObjectUrl, setImageObjectUrl] = useState<string | null>(null);
+  const [htmlPreviewState, setHtmlPreviewState] = useState<PreparedHtmlPreview | null>(null);
+  const [preparingHtml, setPreparingHtml] = useState(false);
 
   // 保存与 409 冲突状态
   const [saving, setSaving] = useState(false);
@@ -567,6 +574,41 @@ export function ArtifactInspectorPane({
       });
     };
   }, []);
+
+  // 为 HTML 产物解析并安全内联同线程内的相对路径 CSS/JS/图片资源，确保在隔离沙箱中完整渲染
+  useEffect(() => {
+    if (selectedKind !== 'html' || !selectedArtifact || !loadedText) {
+      setHtmlPreviewState(null);
+      setPreparingHtml(false);
+      return;
+    }
+    const controller = new AbortController();
+    setPreparingHtml(true);
+    void prepareHtmlPreview(
+      loadedText,
+      selectedArtifact.url,
+      (assetUrl, signal) => fetchAuthorizedResponse(assetUrl, { signal }),
+      controller.signal,
+    )
+      .then((prepared) => {
+        if (!controller.signal.aborted) {
+          setHtmlPreviewState(prepared);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setHtmlPreviewState({ content: loadedText, failedResources: 0, inlinedCount: 0 });
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setPreparingHtml(false);
+        }
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [selectedKind, selectedArtifact?.url, loadedText]);
 
   const handleSelectArtifact = (artifact: ArtifactItem) => {
     if (artifact.path === selectedPath) return;
@@ -1186,8 +1228,18 @@ export function ArtifactInspectorPane({
               </div>
             ) : selectedKind === 'html' ? (
               <div className="flex h-full flex-col overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-white">
-                <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-[10px] text-[var(--text-muted)]">
-                  <span>HTML 沙箱预览（sandbox=&quot;allow-scripts&quot;，不暴露鉴权 Token）</span>
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-1.5 text-[10px] text-[var(--text-muted)]">
+                  <span>
+                    HTML 沙箱预览（隔离源 · 支持脚本与表单）
+                    {preparingHtml
+                      ? ' · 正在解析本地资源...'
+                      : htmlPreviewState && htmlPreviewState.inlinedCount > 0
+                        ? ` · 已内联 ${htmlPreviewState.inlinedCount} 个本地资源`
+                        : ''}
+                    {htmlPreviewState && htmlPreviewState.failedResources > 0
+                      ? ` · ${htmlPreviewState.failedResources} 个相对资源未能加载`
+                      : ''}
+                  </span>
                   <button
                     type="button"
                     onClick={() => setViewMode('edit')}
@@ -1198,8 +1250,8 @@ export function ArtifactInspectorPane({
                 </div>
                 <iframe
                   title={`HTML 预览 - ${getArtifactDisplayName(selectedArtifact)}`}
-                  srcDoc={loadedText}
-                  sandbox="allow-scripts"
+                  srcDoc={htmlPreviewState?.content ?? loadedText}
+                  sandbox="allow-scripts allow-forms"
                   className="min-h-[360px] w-full flex-1 border-0 bg-white"
                 />
               </div>

@@ -80,7 +80,7 @@ public final class LocalProcessSandbox implements Sandbox {
         ProcessBuilder pb = new ProcessBuilder(SHELL_BINARY, "-c", command);
         pb.directory(workspaceDir.toFile());
         pb.environment().clear();
-        pb.environment().putAll(EnvPolicy.sanitize(System.getenv(), env));
+        pb.environment().putAll(EnvPolicy.sanitize(System.getenv(), env, resolveTrustedExtraPathDirs(env)));
         pb.environment().put("WORKSPACE_DIR", workspaceDir.toString());
 
         Process process;
@@ -184,6 +184,21 @@ public final class LocalProcessSandbox implements Sandbox {
         } catch (Exception ignored) {
             // Best-effort second-pass descendant cleanup
         }
+    }
+
+    private static List<String> resolveTrustedExtraPathDirs(Map<String, String> env) {
+        if (env == null || !env.containsKey(DwsUserProfileEnvProvider.ENV_DWS_CONFIG_DIR)) {
+            return List.of();
+        }
+        String userHome = System.getProperty("user.home");
+        if (userHome == null || userHome.isBlank()) {
+            return List.of();
+        }
+        Path localBin = Path.of(userHome, ".local", "bin").toAbsolutePath().normalize();
+        if (Files.isExecutable(localBin.resolve("dws"))) {
+            return List.of(localBin.toString());
+        }
+        return List.of();
     }
 
     private static void drainStream(InputStream in, BoundedByteBuffer target) {

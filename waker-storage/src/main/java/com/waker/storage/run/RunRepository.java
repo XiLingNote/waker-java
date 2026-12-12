@@ -49,8 +49,8 @@ public interface RunRepository {
             case "completed", "success", "succeeded" -> List.of("completed", "success", "succeeded");
             case "failed", "error", "timeout" -> List.of("failed", "error", "timeout");
             case "running", "queued", "pending" -> List.of("running", "queued", "pending");
-            case "interrupted", "approval_required", "cancelled", "canceled", "rejected" ->
-                List.of("interrupted", "approval_required", "cancelled", "canceled", "rejected");
+            case "interrupted", "approval_required", "cancelled", "canceled", "rejected" -> List.of(
+                    "interrupted", "approval_required", "cancelled", "canceled", "rejected");
             default -> List.of(normalized);
         };
     }

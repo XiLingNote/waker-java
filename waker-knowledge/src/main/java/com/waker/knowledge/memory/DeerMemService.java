@@ -307,8 +307,7 @@ public final class DeerMemService implements AutoCloseable, DisposableBean {
                 (mode == null || mode.isBlank()) ? "merge" : mode.trim().toLowerCase(Locale.ROOT);
         if (!"replace".equals(normalizedMode) && !"merge".equals(normalizedMode)) {
             throw new WakerException(
-                    ErrorCode.INVALID_ARGUMENT,
-                    "Unsupported import mode '" + mode + "' (allowed: replace, merge)");
+                    ErrorCode.INVALID_ARGUMENT, "Unsupported import mode '" + mode + "' (allowed: replace, merge)");
         }
         if (items == null) {
             throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Import items list is required");
@@ -320,7 +319,9 @@ public final class DeerMemService implements AutoCloseable, DisposableBean {
         }
 
         String fallbackAgent = validateImportAgentName(
-                (defaultAgentName == null || defaultAgentName.isBlank() || "all".equalsIgnoreCase(defaultAgentName.trim()))
+                (defaultAgentName == null
+                                || defaultAgentName.isBlank()
+                                || "all".equalsIgnoreCase(defaultAgentName.trim()))
                         ? "default"
                         : defaultAgentName);
 
@@ -382,9 +383,7 @@ public final class DeerMemService implements AutoCloseable, DisposableBean {
                 if (!Double.isFinite(h) || h < 1.0 || h > 3650.0) {
                     throw new WakerException(
                             ErrorCode.INVALID_ARGUMENT,
-                            "Memory item at index "
-                                    + i
-                                    + " has invalid half_life_days (must be within [1.0, 3650.0])");
+                            "Memory item at index " + i + " has invalid half_life_days (must be within [1.0, 3650.0])");
                 }
                 halfLife = h;
             }
@@ -428,16 +427,18 @@ public final class DeerMemService implements AutoCloseable, DisposableBean {
                 imported.add(saved);
             }
             int totalCount = memoryRepository.listByUserAndScope(uid, "global").size();
-            return new ImportMemoryResult(normalizedMode, deletedCount, imported.size(), totalCount, List.copyOf(imported));
+            return new ImportMemoryResult(
+                    normalizedMode, deletedCount, imported.size(), totalCount, List.copyOf(imported));
         } finally {
             userLock.unlock();
         }
     }
 
     private int clearGlobalMemoriesLocked(String uid, @Nullable String agentName) {
-        List<MemoryRecord> targets = (agentName == null || agentName.isBlank() || "all".equalsIgnoreCase(agentName.trim()))
-                ? memoryRepository.listByUserAndScope(uid, "global")
-                : memoryRepository.listGlobal(uid, normalizeAgent(agentName));
+        List<MemoryRecord> targets =
+                (agentName == null || agentName.isBlank() || "all".equalsIgnoreCase(agentName.trim()))
+                        ? memoryRepository.listByUserAndScope(uid, "global")
+                        : memoryRepository.listGlobal(uid, normalizeAgent(agentName));
         if (targets.isEmpty()) {
             return 0;
         }

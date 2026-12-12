@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -19,6 +20,7 @@ import java.util.regex.Pattern;
 public final class SkillFrontmatterParser {
 
     private static final Pattern VALID_SKILL_NAME = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$");
+    private static final Pattern BLOCK_SCALAR_INDICATOR = Pattern.compile("^([|>])[+-]?\\d?[+-]?$");
     private static final Set<String> CORE_KEYS =
             Set.of("name", "description", "license", "category", "version", "enabled", "tags");
 
@@ -158,10 +160,13 @@ public final class SkillFrontmatterParser {
     }
 
     private static void parseFrontmatterBlock(String block, Map<String, String> fields, List<String> tags) {
-        String[] lines = block.split("\n");
+        String[] lines = block.split("\n", -1);
         String currentListKey = null;
-        for (String line : lines) {
+        int i = 0;
+        while (i < lines.length) {
+            String line = lines[i];
             String trimmed = line.trim();
+            i++;
             if (trimmed.isEmpty() || trimmed.startsWith("#")) {
                 continue;
             }
@@ -173,35 +178,99 @@ public final class SkillFrontmatterParser {
                 continue;
             }
             int colon = trimmed.indexOf(':');
-            if (colon > 0) {
-                String key = trimmed.substring(0, colon).trim().toLowerCase(Locale.ROOT);
-                String val = trimmed.substring(colon + 1).trim();
-                if ("tags".equals(key)) {
-                    currentListKey = "tags";
-                    if (val.startsWith("[") && val.endsWith("]")) {
-                        String inner = val.substring(1, val.length() - 1);
-                        for (String part : inner.split(",")) {
-                            String item = unquote(part.trim());
-                            if (!item.isEmpty()) {
-                                tags.add(item);
-                            }
+            if (colon <= 0) {
+                continue;
+            }
+            String key = trimmed.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+            String val = trimmed.substring(colon + 1).trim();
+            if ("tags".equals(key)) {
+                currentListKey = "tags";
+                if (val.startsWith("[") && val.endsWith("]")) {
+                    String inner = val.substring(1, val.length() - 1);
+                    for (String part : inner.split(",")) {
+                        String item = unquote(part.trim());
+                        if (!item.isEmpty()) {
+                            tags.add(item);
                         }
-                        currentListKey = null;
-                    } else if (!val.isEmpty()) {
-                        for (String part : val.split(",")) {
-                            String item = unquote(part.trim());
-                            if (!item.isEmpty()) {
-                                tags.add(item);
-                            }
-                        }
-                        currentListKey = null;
                     }
-                } else {
                     currentListKey = null;
-                    fields.put(key, val);
+                } else if (!val.isEmpty()) {
+                    for (String part : val.split(",")) {
+                        String item = unquote(part.trim());
+                        if (!item.isEmpty()) {
+                            tags.add(item);
+                        }
+                    }
+                    currentListKey = null;
+                }
+                continue;
+            }
+            currentListKey = null;
+            boolean topLevel = !Character.isWhitespace(line.charAt(0));
+            if (topLevel) {
+                Matcher blockScalar = BLOCK_SCALAR_INDICATOR.matcher(val);
+                if (blockScalar.matches()) {
+                    // YAML block scalar: "|" keeps newlines (literal), ">" folds lines into spaces.
+                    List<String> blockLines = new ArrayList<>();
+                    while (i < lines.length && isIndentedOrBlank(lines[i])) {
+                        blockLines.add(lines[i]);
+                        i++;
+                    }
+                    fields.put(key, renderBlockScalar(blockLines, "|".equals(blockScalar.group(1))));
+                    continue;
+                }
+                if (!val.isEmpty()) {
+                    // Plain or quoted multi-line scalar: indented continuation lines fold into spaces.
+                    StringBuilder folded = new StringBuilder(val);
+                    while (i < lines.length && !lines[i].trim().isEmpty() && isIndentedOrBlank(lines[i])) {
+                        folded.append(' ').append(lines[i].trim());
+                        i++;
+                    }
+                    val = folded.toString();
                 }
             }
+            fields.put(key, val);
         }
+    }
+
+    private static boolean isIndentedOrBlank(String line) {
+        return line.trim().isEmpty() || Character.isWhitespace(line.charAt(0));
+    }
+
+    private static String renderBlockScalar(List<String> blockLines, boolean literal) {
+        int indent = Integer.MAX_VALUE;
+        for (String l : blockLines) {
+            if (!l.trim().isEmpty()) {
+                int n = 0;
+                while (n < l.length() && Character.isWhitespace(l.charAt(n))) {
+                    n++;
+                }
+                indent = Math.min(indent, n);
+            }
+        }
+        if (indent == Integer.MAX_VALUE) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        boolean previousBlank = true;
+        for (String l : blockLines) {
+            if (l.trim().isEmpty()) {
+                out.append('\n');
+                previousBlank = true;
+                continue;
+            }
+            String content = l.length() > indent ? l.substring(indent) : l.trim();
+            if (literal) {
+                out.append(content).append('\n');
+            } else {
+                if (!previousBlank) {
+                    out.append(' ');
+                }
+                out.append(content.trim());
+                previousBlank = false;
+            }
+        }
+        return out.toString().strip();
     }
 
     private static boolean parseBooleanOrDefault(String raw, boolean defaultValue) {

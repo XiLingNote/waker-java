@@ -122,14 +122,7 @@ public class WakerKnowledgeTools {
 
         if (runtimeScope.mode() == KnowledgeContracts.ScopeMode.SELECTED) {
             return executeSelectedScopeSearch(
-                    query,
-                    effectiveUserId,
-                    callerUserId,
-                    projectId,
-                    corpusIds,
-                    layers,
-                    k,
-                    runtimeScope);
+                    query, effectiveUserId, callerUserId, projectId, corpusIds, layers, k, runtimeScope);
         }
 
         String effectiveProjectId = resolveProjectId(projectId, runtimeContext);
@@ -181,9 +174,8 @@ public class WakerKnowledgeTools {
         if (!selectedProjects.isEmpty() && layerAllows(baseLayers, "project_document")) {
             List<String> targetProjects;
             if (cleanRequestedProject != null) {
-                targetProjects = selectedProjects.contains(cleanRequestedProject)
-                        ? List.of(cleanRequestedProject)
-                        : List.of();
+                targetProjects =
+                        selectedProjects.contains(cleanRequestedProject) ? List.of(cleanRequestedProject) : List.of();
             } else {
                 targetProjects = selectedProjects;
             }
@@ -490,15 +482,13 @@ public class WakerKnowledgeTools {
                 modeRaw = normalizeNullable(asString(scopeMap.get("mode")));
             }
             if (datasetIds.isEmpty()) {
-                Object ds = scopeMap.containsKey("datasetIds")
-                        ? scopeMap.get("datasetIds")
-                        : scopeMap.get("dataset_ids");
+                Object ds =
+                        scopeMap.containsKey("datasetIds") ? scopeMap.get("datasetIds") : scopeMap.get("dataset_ids");
                 datasetIds = extractStringList(ds);
             }
             if (projectIds.isEmpty()) {
-                Object ps = scopeMap.containsKey("projectIds")
-                        ? scopeMap.get("projectIds")
-                        : scopeMap.get("project_ids");
+                Object ps =
+                        scopeMap.containsKey("projectIds") ? scopeMap.get("projectIds") : scopeMap.get("project_ids");
                 projectIds = extractStringList(ps);
             }
         }

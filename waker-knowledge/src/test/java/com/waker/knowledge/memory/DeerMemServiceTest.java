@@ -278,7 +278,12 @@ class DeerMemServiceTest {
                             "replace",
                             null,
                             List.of(new DeerMemService.ImportMemoryItem(
-                                    "default", "x".repeat(DeerMemService.MAX_FACT_TEXT_LENGTH + 1), 0.9, 0.0, 30.0, null))));
+                                    "default",
+                                    "x".repeat(DeerMemService.MAX_FACT_TEXT_LENGTH + 1),
+                                    0.9,
+                                    0.0,
+                                    30.0,
+                                    null))));
             assertEquals(2, service.exportGlobalMemories("u1", null).size());
 
             // Merge import adds new item while keeping existing
@@ -286,7 +291,8 @@ class DeerMemServiceTest {
                     "u1",
                     "merge",
                     null,
-                    List.of(new DeerMemService.ImportMemoryItem("analyst", "Summarize with KPI tables", 0.88, 0.0, 45.0, null)));
+                    List.of(new DeerMemService.ImportMemoryItem(
+                            "analyst", "Summarize with KPI tables", 0.88, 0.0, 45.0, null)));
             assertEquals("merge", merged.mode());
             assertEquals(0, merged.deletedCount());
             assertEquals(1, merged.importedCount());

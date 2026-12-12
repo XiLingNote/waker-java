@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   FileCode2,
   Loader2,
   Lock,
@@ -19,11 +20,16 @@ import {
   Sun,
   User,
   Wrench,
+  X,
 } from 'lucide-react';
 import { ApiError, wakerApi } from '../api/client';
 import { MarkdownView } from '../components/MarkdownView';
 import { formatBytes, formatTime } from '../components/StatusBadge';
 import { useToast } from '../components/ToastProvider';
+import {
+  openHtmlInSandboxedTab,
+  prepareHtmlPreview,
+} from '../utils/htmlPreview';
 
 export function extractPublicShareToken(pathname: string, search: string): string | null {
   const pathMatch = /^\/shares?\/([^/?#]+)\/?$/i.exec((pathname || '').trim());
@@ -84,6 +90,62 @@ export function PublicSharePage({
   const { notify } = useToast();
   const [copiedLink, setCopiedLink] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [previewingHtml, setPreviewingHtml] = useState<{
+    path: string;
+    name: string;
+    html: string;
+    inlinedCount: number;
+    failedResources: number;
+  } | null>(null);
+  const [loadingHtmlPath, setLoadingHtmlPath] = useState<string | null>(null);
+
+  const isHtmlArtifact = (path: string, mimeType?: string): boolean => {
+    const clean = path.toLowerCase();
+    const mime = (mimeType || '').toLowerCase();
+    return clean.endsWith('.html') || clean.endsWith('.htm') || mime.includes('text/html');
+  };
+
+  const handleToggleShareHtmlPreview = async (
+    artifactPath: string,
+    displayName: string,
+    viewUrl: string,
+  ) => {
+    if (previewingHtml?.path === artifactPath) {
+      setPreviewingHtml(null);
+      return;
+    }
+    setLoadingHtmlPath(artifactPath);
+    try {
+      const resp = await fetch(viewUrl, {
+        credentials: 'omit',
+        cache: 'no-store',
+        referrerPolicy: 'no-referrer',
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const rawHtml = await resp.text();
+      const prepared = await prepareHtmlPreview(rawHtml, viewUrl, (assetUrl, signal) =>
+        fetch(assetUrl, {
+          credentials: 'omit',
+          cache: 'no-store',
+          referrerPolicy: 'no-referrer',
+          signal,
+        }),
+      );
+      setPreviewingHtml({
+        path: artifactPath,
+        name: displayName,
+        html: prepared.content,
+        inlinedCount: prepared.inlinedCount,
+        failedResources: prepared.failedResources,
+      });
+    } catch (err) {
+      notify(err instanceof Error ? `HTML 预览加载失败：${err.message}` : 'HTML 预览加载失败', 'error');
+    } finally {
+      setLoadingHtmlPath(null);
+    }
+  };
 
   const {
     data: snapshot,
@@ -268,6 +330,8 @@ export function PublicSharePage({
                     const displayName = art.filename || art.name || art.path;
                     const viewUrl = buildSharedArtifactUrl(shareToken, art.path, false);
                     const downloadUrl = buildSharedArtifactUrl(shareToken, art.path, true);
+                    const htmlDoc = isHtmlArtifact(art.path, art.mime_type);
+                    const activeHtml = previewingHtml?.path === art.path;
                     return (
                       <div
                         key={art.path}
@@ -283,15 +347,38 @@ export function PublicSharePage({
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
-                          <a
-                            href={viewUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--brand)] hover:text-[var(--brand)]"
-                            title="新窗口预览产物"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" />
-                          </a>
+                          {htmlDoc ? (
+                            <button
+                              type="button"
+                              disabled={loadingHtmlPath === art.path}
+                              onClick={() =>
+                                void handleToggleShareHtmlPreview(art.path, displayName, viewUrl)
+                              }
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                                activeHtml
+                                  ? 'border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand)]'
+                                  : 'border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--brand)] hover:text-[var(--brand)]'
+                              }`}
+                              title="在页面隔离沙箱中预览 HTML"
+                            >
+                              {loadingHtmlPath === art.path ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <Eye className="h-3.5 w-3.5" />
+                              )}
+                              <span>{activeHtml ? '收起预览' : '预览'}</span>
+                            </button>
+                          ) : (
+                            <a
+                              href={viewUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="rounded-lg border border-[var(--border-subtle)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--brand)] hover:text-[var(--brand)]"
+                              title="新窗口预览产物"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                            </a>
+                          )}
                           <a
                             href={downloadUrl}
                             download={displayName}
@@ -305,6 +392,49 @@ export function PublicSharePage({
                     );
                   })}
                 </div>
+                {previewingHtml && (
+                  <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-white">
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-xs">
+                      <div className="min-w-0 truncate text-[var(--text-secondary)]">
+                        <span className="font-medium text-[var(--text-primary)]">
+                          {previewingHtml.name}
+                        </span>
+                        <span className="ml-2 text-[11px] text-[var(--text-muted)]">
+                          隔离沙箱预览（sandbox=&quot;allow-scripts allow-forms&quot;）
+                          {previewingHtml.inlinedCount > 0
+                            ? ` · 已内联 ${previewingHtml.inlinedCount} 个资源`
+                            : ''}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openHtmlInSandboxedTab(previewingHtml.html, previewingHtml.name)
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--brand)] hover:text-[var(--brand)]"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          新窗口
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewingHtml(null)}
+                          className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+                          title="关闭预览"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    <iframe
+                      title={`公开快照 HTML 预览 - ${previewingHtml.name}`}
+                      srcDoc={previewingHtml.html}
+                      sandbox="allow-scripts allow-forms"
+                      className="h-[62vh] min-h-[380px] w-full border-0 bg-white"
+                    />
+                  </div>
+                )}
               </section>
             )}
 

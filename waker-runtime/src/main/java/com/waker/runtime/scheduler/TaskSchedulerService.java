@@ -237,8 +237,9 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
         CronScheduleHelper.parseZone(timezone);
 
         Instant now = Instant.now();
-        Map<String, Object> configMap =
-                command.notificationConfig() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(command.notificationConfig());
+        Map<String, Object> configMap = command.notificationConfig() == null
+                ? new LinkedHashMap<>()
+                : new LinkedHashMap<>(command.notificationConfig());
 
         Long resolvedInterval = command.intervalSeconds() != null
                 ? command.intervalSeconds()
@@ -278,8 +279,7 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
         }
 
         if (resolvedEndAt != null && nextRunAt != null && nextRunAt.isAfter(resolvedEndAt)) {
-            throw new WakerException(
-                    ErrorCode.INVALID_ARGUMENT, "end_at must be later than the first scheduled run");
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "end_at must be later than the first scheduled run");
         }
 
         applySafetyMetadata(configMap, resolvedMaxRuns, resolvedEndAt, 0);
@@ -333,11 +333,9 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
                 nextPrompt = command.prompt().trim();
             }
 
-            String nextThreadId =
-                    command.hasThreadId() ? normalizeOptional(command.threadId()) : existing.threadId();
-            String nextStopCondition = command.hasStopCondition()
-                    ? normalizeOptional(command.stopCondition())
-                    : existing.stopCondition();
+            String nextThreadId = command.hasThreadId() ? normalizeOptional(command.threadId()) : existing.threadId();
+            String nextStopCondition =
+                    command.hasStopCondition() ? normalizeOptional(command.stopCondition()) : existing.stopCondition();
 
             String nextTimezone = existing.timezone();
             if (command.timezone() != null) {
@@ -348,9 +346,10 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
             }
             CronScheduleHelper.parseZone(nextTimezone);
 
-            String nextScheduleType = (command.scheduleType() == null || command.scheduleType().isBlank())
-                    ? existing.scheduleType()
-                    : command.scheduleType().trim().toLowerCase(Locale.ROOT);
+            String nextScheduleType =
+                    (command.scheduleType() == null || command.scheduleType().isBlank())
+                            ? existing.scheduleType()
+                            : command.scheduleType().trim().toLowerCase(Locale.ROOT);
 
             Map<String, Object> existingConfig = parseNotificationConfig(existing.notificationConfigJson());
             Map<String, Object> configMap = command.hasNotificationConfig()
@@ -408,7 +407,8 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
                 configMap.remove("every_seconds");
                 computedNextRun = nextRunAtSpec;
             } else if ("cron".equals(nextScheduleType)) {
-                String rawCron = command.cronExpression() != null ? command.cronExpression() : existing.cronExpression();
+                String rawCron =
+                        command.cronExpression() != null ? command.cronExpression() : existing.cronExpression();
                 CronScheduleHelper.parseCron(rawCron);
                 nextCron = CronScheduleHelper.normalizeExpression(rawCron);
                 configMap.remove(CONFIG_KEY_INTERVAL_SECONDS);
@@ -426,15 +426,18 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
             Instant persistedNextRunAt;
             if ("active".equals(nextStatus)) {
                 if (nextMaxRuns != null && preservedRunCount >= nextMaxRuns) {
-                    if (command.status() != null && "active".equalsIgnoreCase(command.status().trim())) {
+                    if (command.status() != null
+                            && "active".equalsIgnoreCase(command.status().trim())) {
                         throw new WakerException(
                                 ErrorCode.CONFLICT, "Task has already reached max_runs; increase max_runs first");
                     }
                     nextStatus = "completed";
                     persistedNextRunAt = null;
                 } else if (nextEndAt != null
-                        && (!nextEndAt.isAfter(now) || (computedNextRun != null && computedNextRun.isAfter(nextEndAt)))) {
-                    if (command.status() != null && "active".equalsIgnoreCase(command.status().trim())) {
+                        && (!nextEndAt.isAfter(now)
+                                || (computedNextRun != null && computedNextRun.isAfter(nextEndAt)))) {
+                    if (command.status() != null
+                            && "active".equalsIgnoreCase(command.status().trim())) {
                         throw new WakerException(
                                 ErrorCode.CONFLICT, "end_at must be later than the next scheduled run");
                     }
@@ -568,8 +571,7 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
                 Integer maxRuns = extractMaxRuns(config);
                 Instant endAt = extractEndAt(config);
                 int runCount = extractRunCount(config);
-                if ((maxRuns != null && runCount >= maxRuns)
-                        || (endAt != null && refTime.isAfter(endAt))) {
+                if ((maxRuns != null && runCount >= maxRuns) || (endAt != null && refTime.isAfter(endAt))) {
                     taskRepository.updateScheduleAndConfigAfterRun(
                             task.id(), "completed", task.lastRunAt(), null, task.notificationConfigJson());
                     continue;
@@ -785,8 +787,7 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
             return new LinkedHashMap<>();
         }
         try {
-            Map<String, Object> parsed =
-                    JsonUtils.mapper().readValue(notificationConfigJson, new TypeReference<>() {});
+            Map<String, Object> parsed = JsonUtils.mapper().readValue(notificationConfigJson, new TypeReference<>() {});
             return parsed == null ? new LinkedHashMap<>() : new LinkedHashMap<>(parsed);
         } catch (Exception ex) {
             log.debug("Failed to parse notification_config_json: {}", ex.getMessage());

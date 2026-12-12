@@ -129,6 +129,13 @@ class ChannelPoliciesAndMentionsTest {
                 .enabled(false)
                 .build());
 
+        registry.save(DigitalEmployeeProfile.builder()
+                .employeeId("en-multiword")
+                .name("Ops On-Call Helper")
+                .role("Multi-word EN Helper")
+                .enabled(true)
+                .build());
+
         Set<String> aliases = EmployeeMentionResolver.DEFAULT_BOT_ALIASES;
 
         // 1. Direct @employeeId
@@ -143,11 +150,16 @@ class ChannelPoliciesAndMentionsTest {
         assertEquals("research-analyst", r2.employee().employeeId());
         assertEquals("分析竞品", r2.remainingText());
 
-        // 3. Multi-word employee name
-        var r3 = EmployeeMentionResolver.resolve("@Ops On-Call: 检查集群状态", registry, aliases);
+        // 3. Multi-word employee name & default localized Chinese employee name
+        var r3 = EmployeeMentionResolver.resolve("@Ops On-Call Helper: 检查集群状态", registry, aliases);
         assertEquals(EmployeeMentionResolver.Status.MATCHED, r3.status());
-        assertEquals("ops-oncall", r3.employee().employeeId());
+        assertEquals("en-multiword", r3.employee().employeeId());
         assertEquals("检查集群状态", r3.remainingText());
+
+        var r3Zh = EmployeeMentionResolver.resolve("@运维值守专员: 检查集群状态", registry, aliases);
+        assertEquals(EmployeeMentionResolver.Status.MATCHED, r3Zh.status());
+        assertEquals("ops-oncall", r3Zh.employee().employeeId());
+        assertEquals("检查集群状态", r3Zh.remainingText());
 
         // 4. Chinese employee name
         var r4 = EmployeeMentionResolver.resolve("@技术调研分析师 总结趋势", registry, aliases);

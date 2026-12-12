@@ -14,7 +14,6 @@ import com.waker.storage.subagent.SubagentBatchItemRecord;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -67,13 +66,15 @@ class SubagentBatchServiceTest {
                             "Parallel Research",
                             3,
                             List.of(
-                                    new SubagentBatchService.CreateBatchItemSpec("a", "researcher", null, "Study A", List.of()),
-                                    new SubagentBatchService.CreateBatchItemSpec("b", "researcher", null, "Study B", List.of()),
+                                    new SubagentBatchService.CreateBatchItemSpec(
+                                            "a", "researcher", null, "Study A", List.of()),
+                                    new SubagentBatchService.CreateBatchItemSpec(
+                                            "b", "researcher", null, "Study B", List.of()),
                                     new SubagentBatchService.CreateBatchItemSpec(
                                             "merge", "synthesizer", null, "Synthesize A and B", List.of("a", "b")))));
 
-            SubagentBatchService.BatchView afterFirstPass =
-                    awaitBatchStatus(service, "user-1", "thread-batch-1", created.batch().id(), "partial_failed");
+            SubagentBatchService.BatchView afterFirstPass = awaitBatchStatus(
+                    service, "user-1", "thread-batch-1", created.batch().id(), "partial_failed");
             assertTrue(allRanOnVirtualThreads.get(), "Expected all batch items to execute on virtual threads");
             assertTrue(maxObservedConcurrency.get() >= 2, "Expected parallel execution of independent items");
             assertEquals(1, afterFirstPass.stats().completedItems());
@@ -87,8 +88,8 @@ class SubagentBatchServiceTest {
 
             // Retry failed item 'b' -> should automatically re-run 'b' AND its downstream dependent 'merge'
             service.retryItem("user-1", "thread-batch-1", created.batch().id(), itemB.id());
-            SubagentBatchService.BatchView completed =
-                    awaitBatchStatus(service, "user-1", "thread-batch-1", created.batch().id(), "completed");
+            SubagentBatchService.BatchView completed = awaitBatchStatus(
+                    service, "user-1", "thread-batch-1", created.batch().id(), "completed");
             assertEquals(3, completed.stats().completedItems());
             assertEquals(0, completed.stats().failedItems());
 
@@ -99,7 +100,8 @@ class SubagentBatchServiceTest {
             assertEquals("Merged[Done:a + Done:b]", merged.resultSummary());
 
             // Verify JSONL export has one valid JSON object per item
-            String jsonl = service.exportBatchJsonl("user-1", "thread-batch-1", created.batch().id());
+            String jsonl = service.exportBatchJsonl(
+                    "user-1", "thread-batch-1", created.batch().id());
             String[] lines = jsonl.strip().split("\n");
             assertEquals(3, lines.length);
             JsonNode third = JsonUtils.readTree(lines[2]);
@@ -110,7 +112,8 @@ class SubagentBatchServiceTest {
             // Cross-user isolation
             WakerException notFound = assertThrows(
                     WakerException.class,
-                    () -> service.getBatch("user-2", "thread-batch-1", created.batch().id()));
+                    () -> service.getBatch(
+                            "user-2", "thread-batch-1", created.batch().id()));
             assertEquals(ErrorCode.NOT_FOUND, notFound.errorCode());
         }
     }
@@ -142,25 +145,29 @@ class SubagentBatchServiceTest {
                             "Sequential Pause Test",
                             1,
                             List.of(
-                                    new SubagentBatchService.CreateBatchItemSpec("step-1", "researcher", null, "First", List.of()),
-                                    new SubagentBatchService.CreateBatchItemSpec("step-2", "researcher", null, "Second", List.of("step-1")))));
+                                    new SubagentBatchService.CreateBatchItemSpec(
+                                            "step-1", "researcher", null, "First", List.of()),
+                                    new SubagentBatchService.CreateBatchItemSpec(
+                                            "step-2", "researcher", null, "Second", List.of("step-1")))));
 
             assertTrue(step1Started.await(3, TimeUnit.SECONDS));
-            SubagentBatchService.BatchView paused = service.pauseBatch("user-1", "thread-pause-1", created.batch().id());
+            SubagentBatchService.BatchView paused = service.pauseBatch(
+                    "user-1", "thread-pause-1", created.batch().id());
             assertEquals("paused", paused.batch().status());
 
             // Release step-1; step-2 must remain pending while paused
             releaseStep1.countDown();
             Thread.sleep(150);
-            SubagentBatchService.BatchView whilePaused = service.getBatch("user-1", "thread-pause-1", created.batch().id());
+            SubagentBatchService.BatchView whilePaused =
+                    service.getBatch("user-1", "thread-pause-1", created.batch().id());
             assertEquals("paused", whilePaused.batch().status());
             assertEquals(1, whilePaused.stats().completedItems());
             assertEquals(1, whilePaused.stats().pendingItems());
 
             // Resume -> step-2 finishes and batch completes
             service.resumeBatch("user-1", "thread-pause-1", created.batch().id());
-            SubagentBatchService.BatchView finished =
-                    awaitBatchStatus(service, "user-1", "thread-pause-1", created.batch().id(), "completed");
+            SubagentBatchService.BatchView finished = awaitBatchStatus(
+                    service, "user-1", "thread-pause-1", created.batch().id(), "completed");
             assertEquals(2, finished.stats().completedItems());
 
             // Cancel a running batch
@@ -183,11 +190,13 @@ class SubagentBatchServiceTest {
                                 "Cancel Test",
                                 1,
                                 List.of(
-                                        new SubagentBatchService.CreateBatchItemSpec("c1", "r", null, "Slow", List.of()),
-                                        new SubagentBatchService.CreateBatchItemSpec("c2", "r", null, "Queued", List.of("c1")))));
+                                        new SubagentBatchService.CreateBatchItemSpec(
+                                                "c1", "r", null, "Slow", List.of()),
+                                        new SubagentBatchService.CreateBatchItemSpec(
+                                                "c2", "r", null, "Queued", List.of("c1")))));
                 assertTrue(startedCancelTarget.await(3, TimeUnit.SECONDS));
-                SubagentBatchService.BatchView cancelled =
-                        cancelService.cancelBatch("user-1", "thread-cancel-1", running.batch().id());
+                SubagentBatchService.BatchView cancelled = cancelService.cancelBatch(
+                        "user-1", "thread-cancel-1", running.batch().id());
                 assertEquals("cancelled", cancelled.batch().status());
                 assertEquals(2, cancelled.stats().cancelledItems());
                 assertNotNull(cancelled.batch().updatedAt());
@@ -198,7 +207,8 @@ class SubagentBatchServiceTest {
     @Test
     void rejectsCyclicDependencies() {
         InMemorySubagentBatchRepository repo = new InMemorySubagentBatchRepository();
-        try (SubagentBatchService service = new SubagentBatchService(repo, (b, i, d) -> new SubagentBatchService.ItemExecutionOutput("ok"))) {
+        try (SubagentBatchService service =
+                new SubagentBatchService(repo, (b, i, d) -> new SubagentBatchService.ItemExecutionOutput("ok"))) {
             WakerException ex = assertThrows(
                     WakerException.class,
                     () -> service.createAndStartBatch(
@@ -208,8 +218,10 @@ class SubagentBatchServiceTest {
                                     "Cycle",
                                     2,
                                     List.of(
-                                            new SubagentBatchService.CreateBatchItemSpec("x", "r", null, "X", List.of("y")),
-                                            new SubagentBatchService.CreateBatchItemSpec("y", "r", null, "Y", List.of("x"))))));
+                                            new SubagentBatchService.CreateBatchItemSpec(
+                                                    "x", "r", null, "X", List.of("y")),
+                                            new SubagentBatchService.CreateBatchItemSpec(
+                                                    "y", "r", null, "Y", List.of("x"))))));
             assertEquals(ErrorCode.INVALID_ARGUMENT, ex.errorCode());
         }
     }
@@ -229,7 +241,8 @@ class SubagentBatchServiceTest {
         assertEquals(
                 expectedStatus,
                 latest == null ? null : latest.batch().status(),
-                "Batch did not reach expected status in time: " + (latest == null ? "null" : latest.batch().summaryText()));
+                "Batch did not reach expected status in time: "
+                        + (latest == null ? "null" : latest.batch().summaryText()));
         return latest;
     }
 }

@@ -10,6 +10,9 @@ import com.waker.runtime.hitl.HitlToolApprovalHook;
 import com.waker.runtime.llm.WakerLlmModelFactory;
 import com.waker.runtime.mcp.McpClientManager;
 import com.waker.runtime.mcp.McpServerConfig;
+import com.waker.runtime.media.ImageGenerationClient;
+import com.waker.runtime.media.ImageGenerationProperties;
+import com.waker.runtime.media.ImageGenerationTool;
 import com.waker.runtime.skills.SkillCatalog;
 import com.waker.runtime.skills.SkillMetadata;
 import com.waker.runtime.studio.AgentScopeStudioLifecycle;
@@ -59,6 +62,8 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
     private final ThreadWorkspaceBridge threadWorkspaceBridge;
     private final ThreadGoalProvider threadGoalProvider;
     private final RunRecorder runRecorder;
+    private final ImageGenerationProperties imageGenerationProperties;
+    private final ImageGenerationClient imageGenerationClient;
 
     private final ConcurrentHashMap<String, ManagedAgent> managedAgents = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ReentrantLock> employeeLocks = new ConcurrentHashMap<>();
@@ -216,6 +221,42 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             ThreadWorkspaceBridge threadWorkspaceBridge,
             ThreadGoalProvider threadGoalProvider,
             RunRecorder runRecorder) {
+        this(
+                employeeRegistry,
+                modelFactory,
+                properties,
+                stateStore,
+                studioLifecycle,
+                mcpClientManager,
+                skillCatalog,
+                sandboxToolkitFactory,
+                knowledgeToolFactory,
+                hitlToolApprovalHook,
+                projectContextProvider,
+                threadWorkspaceBridge,
+                threadGoalProvider,
+                runRecorder,
+                null,
+                null);
+    }
+
+    public DigitalEmployeeAgentFactory(
+            DigitalEmployeeRegistry employeeRegistry,
+            WakerLlmModelFactory modelFactory,
+            WakerRuntimeProperties properties,
+            AgentStateStore stateStore,
+            AgentScopeStudioLifecycle studioLifecycle,
+            McpClientManager mcpClientManager,
+            SkillCatalog skillCatalog,
+            WakerSandboxToolkitFactory sandboxToolkitFactory,
+            KnowledgeToolFactory knowledgeToolFactory,
+            HitlToolApprovalHook hitlToolApprovalHook,
+            ProjectContextProvider projectContextProvider,
+            ThreadWorkspaceBridge threadWorkspaceBridge,
+            ThreadGoalProvider threadGoalProvider,
+            RunRecorder runRecorder,
+            ImageGenerationProperties imageGenerationProperties,
+            ImageGenerationClient imageGenerationClient) {
         this.employeeRegistry = Objects.requireNonNull(employeeRegistry, "employeeRegistry must not be null");
         this.modelFactory = Objects.requireNonNull(modelFactory, "modelFactory must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
@@ -230,6 +271,8 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
         this.threadWorkspaceBridge = threadWorkspaceBridge;
         this.threadGoalProvider = threadGoalProvider;
         this.runRecorder = runRecorder;
+        this.imageGenerationProperties = imageGenerationProperties;
+        this.imageGenerationClient = imageGenerationClient;
     }
 
     /**
@@ -379,6 +422,16 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
                 }
             }
 
+            Path effectiveSandboxWorkspace = resolveSandboxWorkspace(profile, workspacePath);
+            boolean allowMedia = normalizedTools.contains("media") || normalizedTools.contains("generate_image");
+            if (allowMedia && imageGenerationProperties != null && imageGenerationClient != null) {
+                if (customToolkit == null) {
+                    customToolkit = new Toolkit();
+                }
+                customToolkit.registerTool(new ImageGenerationTool(
+                        imageGenerationProperties, imageGenerationClient, effectiveSandboxWorkspace));
+            }
+
             int effectiveMaxIters = profile.maxSteps() > 0
                     ? profile.maxSteps()
                     : properties.llm().maxIters();
@@ -410,10 +463,10 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             if (useWakerSandboxWeb || !normalizedTools.contains("web")) {
                 builder.disableWebTools();
             }
-            if (useWakerMemory || !allowMemory) {
-                builder.disableMemoryTools();
-                builder.disableMemoryHooks();
-            }
+            // Waker manages long-term memory exclusively via DeerMemService (WakerKnowledgeTools),
+            // never via AgentScope's workspace-wide built-in memory hooks (which would leak across sessions).
+            builder.disableMemoryTools();
+            builder.disableMemoryHooks();
 
             if (profile.skills().isEmpty()) {
                 builder.skillsEnabled(false);
@@ -427,9 +480,9 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             if (hitlToolApprovalHook != null) {
                 builder.hook(hitlToolApprovalHook.boundToEmployee(profile.employeeId()));
             }
-            Path effectiveSandboxWorkspace = resolveSandboxWorkspace(profile, workspacePath);
             boolean hasSandboxTools = useWakerSandboxFs
                     || useWakerSandboxShell
+                    || allowMedia
                     || normalizedTools.contains("filesystem")
                     || normalizedTools.contains("shell")
                     || normalizedTools.contains("bash");

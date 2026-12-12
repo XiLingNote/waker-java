@@ -18,6 +18,7 @@ import {
 import { streamAguiRun } from '../api/agui';
 import { MarkdownView } from './MarkdownView';
 import { useToast } from './ToastProvider';
+import { formatAguiExecutionError } from '../utils/llmErrorFormatting';
 import {
   buildSidecarPromptWithQuote,
   buildSidecarSessionId,
@@ -227,7 +228,7 @@ export function SidecarChatDrawer({
         appendSidecarMsg({
           id: `sc-err-${Date.now()}`,
           role: 'system',
-          content: `侧边追问执行异常：${finalState.error}`,
+          content: formatAguiExecutionError(finalState.error, '侧边追问执行异常'),
           ts: new Date().toISOString(),
         });
       } else {

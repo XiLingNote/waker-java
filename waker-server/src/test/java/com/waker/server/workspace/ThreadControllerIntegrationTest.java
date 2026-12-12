@@ -222,10 +222,11 @@ class ThreadControllerIntegrationTest {
             aliceToken = node.get("access_token").asText();
             aliceUserId = node.get("user").get("id").asText();
         } else {
-            MvcResult aliceInit = mockMvc.perform(post("/api/auth/initialize")
-                            .contentType(MediaType.APPLICATION_JSON)
-                            .content(
-                                    "{\"username\":\"alice\",\"email\":\"alice@local\",\"password\":\"StrongPass123!\"}"))
+            MvcResult aliceInit = mockMvc.perform(
+                            post("/api/auth/initialize")
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(
+                                            "{\"username\":\"alice\",\"email\":\"alice@local\",\"password\":\"StrongPass123!\"}"))
                     .andExpect(status().isOk())
                     .andReturn();
             var node = objectMapper.readTree(aliceInit.getResponse().getContentAsString());
@@ -290,8 +291,7 @@ class ThreadControllerIntegrationTest {
                 .andExpect(status().isOk());
 
         // 1. Pin oldest thread -> must appear first even when another thread is updated later
-        mockMvc.perform(post("/api/threads/thr-life-1/pin")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+        mockMvc.perform(post("/api/threads/thr-life-1/pin").header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.pinned").value(true));
 
@@ -347,14 +347,12 @@ class ThreadControllerIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.archived").value(false));
 
-        mockMvc.perform(post("/api/threads/thr-life-1/unpin")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+        mockMvc.perform(post("/api/threads/thr-life-1/unpin").header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.pinned").value(false));
 
         // 3. Goal CRUD + validation + ThreadGoalProvider integration + user isolation
-        mockMvc.perform(get("/api/threads/thr-life-1/goal")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+        mockMvc.perform(get("/api/threads/thr-life-1/goal").header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.active").value(false))
                 .andExpect(jsonPath("$.objective").value(nullValue()));
@@ -385,8 +383,7 @@ class ThreadControllerIntegrationTest {
                 .andExpect(jsonPath("$.objective").value(validObjective))
                 .andExpect(jsonPath("$.goal.objective").value(validObjective));
 
-        mockMvc.perform(get("/api/threads/thr-life-1/goal")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+        mockMvc.perform(get("/api/threads/thr-life-1/goal").header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.active").value(true))
                 .andExpect(jsonPath("$.objective").value(validObjective));
@@ -398,16 +395,14 @@ class ThreadControllerIntegrationTest {
                         .orElse(""));
 
         // Cross-user isolation on goal & compact
-        mockMvc.perform(get("/api/threads/thr-life-1/goal")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
+        mockMvc.perform(get("/api/threads/thr-life-1/goal").header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
                 .andExpect(status().isNotFound());
         mockMvc.perform(put("/api/threads/thr-life-1/goal")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"objective\":\"hijack\"}"))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(post("/api/threads/thr-life-1/compact")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
+        mockMvc.perform(post("/api/threads/thr-life-1/compact").header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
                 .andExpect(status().isNotFound());
 
         // Clear goal

@@ -346,26 +346,8 @@ class CronAndTaskSchedulerServiceTest {
                     "u1",
                     task.id(),
                     new TaskSchedulerService.UpdateTaskCommand(
-                            null,
-                            false,
-                            null,
-                            null,
-                            null,
-                            false,
-                            null,
-                            false,
-                            null,
-                            null,
-                            null,
-                            false,
-                            null,
-                            true,
-                            5,
-                            false,
-                            null,
-                            false,
-                            null,
-                            "active"));
+                            null, false, null, null, null, false, null, false, null, null, null, false, null, true, 5,
+                            false, null, false, null, "active"));
             assertEquals("active", revived.status());
             assertNotNull(revived.nextRunAt());
             assertEquals(2, TaskSchedulerService.extractRunCount(revived.notificationConfigJson()));

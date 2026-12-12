@@ -54,14 +54,29 @@ class Wave2RuntimeIntegrationTest {
                     DigitalEmployeeRegistry registry = ctx.getBean(DigitalEmployeeRegistry.class);
                     DigitalEmployeeAgentFactory factory = ctx.getBean(DigitalEmployeeAgentFactory.class);
 
-                    // 1. Default employee with empty allowedTools must stay locked down
+                    // 1. Employee with empty allowedTools must stay locked down
+                    registry.save(DigitalEmployeeProfile.builder()
+                            .employeeId("locked-down-bot")
+                            .name("Locked Down Bot")
+                            .role("Zero-Privilege Employee")
+                            .enabled(true)
+                            .build());
+                    HarnessAgent lockedDown = factory.getOrCreateAgent("locked-down-bot");
+                    Set<String> lockedDownTools = lockedDown.getToolkit().getToolNames();
+                    assertFalse(lockedDownTools.contains("bash"));
+                    assertFalse(lockedDownTools.contains("write_file"));
+                    assertFalse(lockedDownTools.contains("web_fetch"));
+                    assertFalse(lockedDownTools.contains("knowledge_search"));
+                    assertFalse(lockedDownTools.contains("memory_save"));
+
+                    // Built-in research-analyst receives out-of-the-box research capabilities
                     HarnessAgent analyst = factory.getOrCreateAgent("research-analyst");
                     Set<String> analystTools = analyst.getToolkit().getToolNames();
-                    assertFalse(analystTools.contains("bash"));
-                    assertFalse(analystTools.contains("write_file"));
-                    assertFalse(analystTools.contains("web_fetch"));
-                    assertFalse(analystTools.contains("knowledge_search"));
-                    assertFalse(analystTools.contains("memory_save"));
+                    assertTrue(analystTools.contains("bash"));
+                    assertTrue(analystTools.contains("write_file"));
+                    assertTrue(analystTools.contains("web_fetch"));
+                    assertTrue(analystTools.contains("knowledge_search"));
+                    assertTrue(analystTools.contains("memory_save"));
 
                     // 2. Full-capability employee gets sandbox + knowledge + DeerMem tools
                     registry.save(DigitalEmployeeProfile.builder()

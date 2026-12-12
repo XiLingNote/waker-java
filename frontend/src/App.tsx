@@ -74,6 +74,33 @@ const NAV_ITEMS: NavItem[] = [
 
 const SECTIONS = ['工作台', '治理与协同', '组织与能力'] as const;
 
+type PreferencePatch = Parameters<typeof wakerApi.patchPreferences>[0];
+
+let preferencePatchTimer: number | null = null;
+let pendingPreferencePatch: PreferencePatch = {};
+
+/** Coalesces rapid preference toggles (theme / workspace mode) into a single PATCH request. */
+function schedulePreferencePatch(
+  patch: PreferencePatch,
+  expectedUserId: string | undefined,
+  onSynced: () => void,
+): void {
+  pendingPreferencePatch = { ...pendingPreferencePatch, ...patch };
+  if (preferencePatchTimer !== null) {
+    window.clearTimeout(preferencePatchTimer);
+  }
+  preferencePatchTimer = window.setTimeout(() => {
+    const payload = pendingPreferencePatch;
+    pendingPreferencePatch = {};
+    preferencePatchTimer = null;
+    void wakerApi.patchPreferences(payload, expectedUserId).then((ok) => {
+      if (ok) {
+        onSynced();
+      }
+    });
+  }, 300);
+}
+
 export function App() {
   const { notify } = useToast();
   const queryClient = useQueryClient();
@@ -237,13 +264,9 @@ export function App() {
     const nextTheme: ThemePreference = dark ? 'light' : 'dark';
     setThemePreference(nextTheme);
     if (isAuthenticated) {
-      void wakerApi
-        .patchPreferences({ theme: nextTheme }, currentUser?.id)
-        .then((ok) => {
-          if (ok) {
-            void queryClient.invalidateQueries({ queryKey: ['auth-preferences'] });
-          }
-        });
+      schedulePreferencePatch({ theme: nextTheme }, currentUser?.id, () => {
+        void queryClient.invalidateQueries({ queryKey: ['auth-preferences'] });
+      });
     }
   };
 
@@ -263,13 +286,9 @@ export function App() {
       // Ignore storage unavailability
     }
     if (isAuthenticated) {
-      void wakerApi
-        .patchPreferences({ workspace_mode: nextMode }, currentUser?.id)
-        .then((ok) => {
-          if (ok) {
-            void queryClient.invalidateQueries({ queryKey: ['auth-preferences'] });
-          }
-        });
+      schedulePreferencePatch({ workspace_mode: nextMode }, currentUser?.id, () => {
+        void queryClient.invalidateQueries({ queryKey: ['auth-preferences'] });
+      });
     }
   };
 

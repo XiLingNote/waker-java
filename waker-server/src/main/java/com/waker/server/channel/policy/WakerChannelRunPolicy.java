@@ -1,6 +1,7 @@
 package com.waker.server.channel.policy;
 
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.waker.common.error.WakerException;
 import com.waker.common.json.JsonUtils;
 import com.waker.common.trace.TraceContext;
 import com.waker.runtime.employee.DigitalEmployeeProfile;
@@ -9,6 +10,7 @@ import com.waker.server.channel.bus.ChannelAttachment;
 import com.waker.server.channel.bus.ChannelMessageBus;
 import com.waker.server.channel.bus.InboundMessage;
 import com.waker.server.channel.bus.OutboundMessage;
+import com.waker.storage.approval.ToolApprovalRecord;
 import com.waker.storage.channel.ChannelConnectCodeRecord;
 import com.waker.storage.channel.ChannelConnectCodeRepository;
 import com.waker.storage.channel.ChannelConnectionRecord;
@@ -180,7 +182,9 @@ public final class WakerChannelRunPolicy {
                         route.threadId(),
                         cleanText,
                         message.attachments());
-                String formattedReply = formatEmployeeReply(result.employee(), result.replyText());
+                String formattedReply = result.requiresApproval()
+                        ? formatApprovalRequiredReply(result.employee(), result.replyText(), result.pendingApprovals())
+                        : formatEmployeeReply(result.employee(), result.replyText());
                 reply(message, route.threadId(), formattedReply, result.outboundAttachments());
             }
         } catch (Exception ex) {
@@ -331,12 +335,61 @@ public final class WakerChannelRunPolicy {
                 String formatted = models.isEmpty() ? "默认模型" : String.join(", ", models);
                 reply(message, null, "当前可用模型: " + formatted);
             }
+            case "/approvals" -> {
+                List<ToolApprovalRecord> pending = agentBridge.listPendingApprovals(userId);
+                reply(message, null, formatPendingApprovalsList(pending));
+            }
+            case "/approve", "/reject" -> {
+                boolean approve = "/approve".equals(cmd);
+                String arg = ChannelCommands.commandArgument(normalizedText);
+                ApprovalCommandArgs parsed = parseApprovalCommandArgs(arg);
+                try {
+                    Optional<ChannelAgentBridge.ApprovalDecisionOutcome> outcomeOpt =
+                            agentBridge.decideApproval(userId, parsed.approvalId(), approve, parsed.note());
+                    if (outcomeOpt.isEmpty()) {
+                        reply(
+                                message,
+                                null,
+                                parsed.approvalId() == null
+                                        ? "当前没有待您审批的高危工具请求。"
+                                        : "未找到审批单号 `" + parsed.approvalId() + "`，请发送 `/approvals` 查看待审批列表。");
+                        return;
+                    }
+                    ChannelAgentBridge.ApprovalDecisionOutcome outcome = outcomeOpt.get();
+                    if (outcome.requiresApproval()) {
+                        reply(
+                                message,
+                                null,
+                                formatApprovalRequiredReply(
+                                        outcome.employee(), outcome.replyText(), outcome.pendingApprovals()));
+                        return;
+                    }
+                    String actionLabel = approve ? "已批准并执行" : "已拒绝执行";
+                    String decisionHeader = outcome.decidedApproval() != null
+                            ? actionLabel
+                                    + "（单号 `"
+                                    + outcome.decidedApproval().id()
+                                    + "`，工具 `"
+                                    + outcome.decidedApproval().toolName()
+                                    + "`）"
+                            : actionLabel;
+                    String body = outcome.replyText().isBlank()
+                            ? decisionHeader
+                            : decisionHeader + "\n\n" + outcome.replyText();
+                    reply(message, null, formatEmployeeReply(outcome.employee(), body));
+                } catch (WakerException ex) {
+                    reply(message, null, "审批处理失败：" + ex.getMessage());
+                }
+            }
             case "/help" -> reply(
                     message,
                     null,
                     "可用指令：\n"
                             + "- `@<员工ID> <任务>` 直接指派群内/私聊数字员工（如 `@ops-oncall 排查告警`）\n"
                             + "- `/connect <绑定码>` 绑定 Waker Web 账号\n"
+                            + "- `/approvals` 查看当前待审批的高危工具/钉钉写操作\n"
+                            + "- `/approve [单号] [备注]` 批准并继续执行待审批操作（不填单号默认批准最近一条）\n"
+                            + "- `/reject [单号] [原因]` 拒绝执行待审批操作\n"
                             + "- `/employees` 查看已启用的数字员工列表\n"
                             + "- `/employee <员工ID>` 切换当前会话默认员工\n"
                             + "- `/new` 开启新会话\n"
@@ -352,11 +405,10 @@ public final class WakerChannelRunPolicy {
                         route.threadId(),
                         normalizedText,
                         message.attachments());
-                reply(
-                        message,
-                        route.threadId(),
-                        formatEmployeeReply(result.employee(), result.replyText()),
-                        result.outboundAttachments());
+                String formatted = result.requiresApproval()
+                        ? formatApprovalRequiredReply(result.employee(), result.replyText(), result.pendingApprovals())
+                        : formatEmployeeReply(result.employee(), result.replyText());
+                reply(message, route.threadId(), formatted, result.outboundAttachments());
             }
         }
     }
@@ -645,6 +697,96 @@ public final class WakerChannelRunPolicy {
             return headerTag;
         }
         return headerTag + "\n\n" + text;
+    }
+
+    private static String formatApprovalRequiredReply(
+            DigitalEmployeeProfile employee, String replyText, List<ToolApprovalRecord> pendingApprovals) {
+        StringBuilder sb = new StringBuilder();
+        if (employee != null) {
+            sb.append("**[").append(employee.name()).append("]** ");
+        }
+        sb.append("⚠️ **高危操作待您审批**\n");
+        if (replyText != null && !replyText.isBlank()) {
+            sb.append("\n").append(replyText.trim()).append("\n");
+        }
+        for (ToolApprovalRecord rec : pendingApprovals) {
+            sb.append("\n- **审批单号**: `").append(rec.id()).append("`");
+            sb.append("\n- **风险等级**: `").append(rec.riskLevel()).append("`");
+            sb.append("\n- **调用工具**: `").append(rec.toolName()).append("`");
+            String summary = summarizeToolArgs(rec.toolArgsJson());
+            if (!summary.isBlank()) {
+                sb.append("\n- **执行内容**: `").append(summary).append("`");
+            }
+            sb.append("\n");
+        }
+        String latestId = pendingApprovals.isEmpty()
+                ? ""
+                : pendingApprovals.get(pendingApprovals.size() - 1).id();
+        sb.append("\n请确认是否放行：\n");
+        sb.append("- 回复 `/approve` 或 `/approve ").append(latestId).append("` 同意执行\n");
+        sb.append("- 回复 `/reject` 或 `/reject ").append(latestId).append(" <原因>` 拒绝执行");
+        return sb.toString();
+    }
+
+    private static String formatPendingApprovalsList(List<ToolApprovalRecord> pending) {
+        if (pending == null || pending.isEmpty()) {
+            return "当前没有待您审批的高危工具请求。";
+        }
+        StringBuilder sb =
+                new StringBuilder("当前待审批请求（共 ").append(pending.size()).append(" 条）：\n");
+        for (ToolApprovalRecord rec : pending) {
+            sb.append("\n- `")
+                    .append(rec.id())
+                    .append("` [")
+                    .append(rec.riskLevel())
+                    .append("] 工具 `")
+                    .append(rec.toolName())
+                    .append("`");
+            String summary = summarizeToolArgs(rec.toolArgsJson());
+            if (!summary.isBlank()) {
+                sb.append(" -> `").append(summary).append("`");
+            }
+        }
+        sb.append("\n\n回复 `/approve <单号>` 同意，或 `/reject <单号> <原因>` 拒绝（不填单号默认处理最近一条）。");
+        return sb.toString();
+    }
+
+    private static String summarizeToolArgs(String toolArgsJson) {
+        if (toolArgsJson == null || toolArgsJson.isBlank()) {
+            return "";
+        }
+        Map<String, Object> parsed = parseMap(toolArgsJson);
+        for (String key : List.of("command", "cmd", "script", "path", "url")) {
+            Object v = parsed.get(key);
+            if (v != null && !v.toString().isBlank()) {
+                String text = v.toString().trim().replace('\n', ' ');
+                return text.length() > 160 ? text.substring(0, 160) + "..." : text;
+            }
+        }
+        String compact = toolArgsJson.trim().replace('\n', ' ');
+        return compact.length() > 160 ? compact.substring(0, 160) + "..." : compact;
+    }
+
+    private record ApprovalCommandArgs(String approvalId, String note) {}
+
+    private static ApprovalCommandArgs parseApprovalCommandArgs(String rawArg) {
+        if (rawArg == null || rawArg.isBlank()) {
+            return new ApprovalCommandArgs(null, "");
+        }
+        String trimmed = rawArg.trim();
+        int spaceIdx = -1;
+        for (int i = 0; i < trimmed.length(); i++) {
+            if (Character.isWhitespace(trimmed.charAt(i))) {
+                spaceIdx = i;
+                break;
+            }
+        }
+        String first = spaceIdx < 0 ? trimmed : trimmed.substring(0, spaceIdx);
+        String rest = spaceIdx < 0 ? "" : trimmed.substring(spaceIdx + 1).trim();
+        if (first.startsWith("apr_")) {
+            return new ApprovalCommandArgs(first, rest);
+        }
+        return new ApprovalCommandArgs(null, trimmed);
     }
 
     private static void enrichInboundMetadata(Map<String, Object> targetMeta, InboundMessage message) {

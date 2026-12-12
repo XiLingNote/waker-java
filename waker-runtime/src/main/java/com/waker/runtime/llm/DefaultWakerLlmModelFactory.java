@@ -2,9 +2,12 @@ package com.waker.runtime.llm;
 
 import com.waker.common.limiter.PriorityLlmLimiter;
 import com.waker.runtime.config.WakerRuntimeProperties;
+import io.agentscope.core.model.ExecutionConfig;
+import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.transport.HttpTransport;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
+import java.time.Duration;
 import java.util.Objects;
 
 /**
@@ -12,6 +15,8 @@ import java.util.Objects;
  * {@link PriorityGuardedModel} and backed by {@link SanitizingHttpTransport}.
  */
 public final class DefaultWakerLlmModelFactory implements WakerLlmModelFactory {
+
+    private static final Duration DEFAULT_MODEL_TIMEOUT = Duration.ofMinutes(5);
 
     private final WakerRuntimeProperties properties;
     private final PriorityLlmLimiter limiter;
@@ -35,12 +40,24 @@ public final class DefaultWakerLlmModelFactory implements WakerLlmModelFactory {
         String effectiveModel =
                 (modelName == null || modelName.isBlank()) ? properties.defaultModel() : modelName.trim();
 
+        ExecutionConfig executionConfig = ExecutionConfig.builder()
+                .timeout(DEFAULT_MODEL_TIMEOUT)
+                .maxAttempts(llmProps.maxAttempts())
+                .initialBackoff(Duration.ofMillis(llmProps.retryInitialBackoffMillis()))
+                .maxBackoff(Duration.ofMillis(llmProps.retryMaxBackoffMillis()))
+                .backoffMultiplier(2.0)
+                .retryOn(LlmTransientErrorClassifier::isRetryable)
+                .build();
+
         OpenAIChatModel.Builder builder =
                 OpenAIChatModel.builder()
                         .baseUrl(llmProps.baseUrl())
                         .apiKey(llmProps.apiKey())
                         .modelName(effectiveModel)
                         .stream(llmProps.isStream())
+                        .generateOptions(GenerateOptions.builder()
+                                .executionConfig(executionConfig)
+                                .build())
                         .httpTransport(httpTransport);
 
         if (llmProps.endpointPath() != null && !llmProps.endpointPath().isBlank()) {
@@ -53,6 +70,7 @@ public final class DefaultWakerLlmModelFactory implements WakerLlmModelFactory {
                 limiter,
                 llmProps.acquireTimeoutMillis(),
                 llmProps.isStripReasoningEffort(),
-                metricsRecorder);
+                metricsRecorder,
+                llmProps.fallbackModels());
     }
 }

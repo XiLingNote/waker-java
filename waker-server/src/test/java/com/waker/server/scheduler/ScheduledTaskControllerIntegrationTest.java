@@ -201,11 +201,12 @@ class ScheduledTaskControllerIntegrationTest {
                 .andExpect(jsonPath("$", hasSize(0)));
 
         // 9. Interval validation (<60s rejected) & creation with interval_value/interval_unit + max_runs + end_at
-        mockMvc.perform(post("/api/scheduled-tasks")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(
-                                """
+        mockMvc.perform(
+                        post("/api/scheduled-tasks")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
                                 {
                                   "name": "Invalid Interval",
                                   "schedule_type": "interval",
@@ -249,11 +250,12 @@ class ScheduledTaskControllerIntegrationTest {
                 .asText();
 
         // 10. PATCH inline editing (name, prompt, interval_seconds, stop_condition)
-        mockMvc.perform(patch("/api/scheduled-tasks/" + intervalTaskId)
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(
-                                """
+        mockMvc.perform(
+                        patch("/api/scheduled-tasks/" + intervalTaskId)
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
                                 {
                                   "name": "Interval Poll Updated",
                                   "interval_seconds": 600,

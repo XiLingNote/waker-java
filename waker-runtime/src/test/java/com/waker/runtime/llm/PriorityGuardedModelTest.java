@@ -15,10 +15,12 @@ import io.agentscope.core.model.ChatResponse;
 import io.agentscope.core.model.GenerateOptions;
 import io.agentscope.core.model.Model;
 import io.agentscope.core.model.ToolSchema;
+import io.agentscope.extensions.model.openai.exception.OpenAIException;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
@@ -171,6 +173,101 @@ class PriorityGuardedModelTest {
         assertNotNull(rejected);
         assertEquals(1.0, rejected.count());
         assertTrue(limiter.availablePermits() == 1);
+    }
+
+    @Test
+    void doesNotFallbackAfterVisibleContentIsEmittedOrOnNonRetryableErrors() {
+        PriorityLlmLimiter limiter = new PriorityLlmLimiter(2);
+        List<String> invokedModels = new ArrayList<>();
+        Model partialFailureDelegate = new StubModel("primary-model", (msgs, tools, opts) -> {
+            invokedModels.add(opts != null && opts.getModelName() != null ? opts.getModelName() : "primary-model");
+            return Flux.concat(
+                    Flux.just(textResponse("partial answer")),
+                    Flux.error(OpenAIException.create(503, "ServiceUnavailableError", "503", null)));
+        });
+
+        PriorityGuardedModel guardedPartial = new PriorityGuardedModel(
+                partialFailureDelegate,
+                limiter,
+                2000L,
+                true,
+                LlmMetricsRecorder.noop(limiter),
+                List.of("fallback-model"));
+
+        assertThrows(OpenAIException.class, () -> guardedPartial.stream(List.of(userMsg("hi")), List.of(), null)
+                .collectList()
+                .block());
+        assertEquals(List.of("primary-model"), invokedModels);
+        assertEquals(2, limiter.availablePermits());
+
+        // Non-retryable 401 should not trigger fallback
+        invokedModels.clear();
+        Model authFailDelegate = new StubModel("primary-model", (msgs, tools, opts) -> {
+            invokedModels.add(opts != null && opts.getModelName() != null ? opts.getModelName() : "primary-model");
+            return Flux.error(OpenAIException.create(401, "Invalid API key", "invalid_api_key", null));
+        });
+        PriorityGuardedModel guardedAuthFail = new PriorityGuardedModel(
+                authFailDelegate, limiter, 2000L, true, LlmMetricsRecorder.noop(limiter), List.of("fallback-model"));
+
+        assertThrows(OpenAIException.class, () -> guardedAuthFail.stream(List.of(userMsg("hi")), List.of(), null)
+                .collectList()
+                .block());
+        assertEquals(List.of("primary-model"), invokedModels);
+        assertEquals(2, limiter.availablePermits());
+    }
+
+    @Test
+    void skipsEmptyChunkAndMissingFallbackModelWhilePreservingPrimaryErrorWhenAllFallbacksFail() {
+        PriorityLlmLimiter limiter = new PriorityLlmLimiter(2);
+        List<String> invokedModels = new ArrayList<>();
+        SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+        LlmMetricsRecorder metrics = new LlmMetricsRecorder(limiter, meterRegistry);
+
+        Model delegate = new StubModel("primary-model", (msgs, tools, opts) -> {
+            String modelName = opts != null && opts.getModelName() != null ? opts.getModelName() : "primary-model";
+            invokedModels.add(modelName);
+            if ("primary-model".equals(modelName)) {
+                return Flux.concat(
+                        Flux.just(textResponse("")),
+                        Flux.error(OpenAIException.create(
+                                400,
+                                "OpenAI API error in streaming response: litellm.ServiceUnavailableError: UNAVAILABLE",
+                                "unknown_error",
+                                null)));
+            }
+            if ("missing-fallback".equals(modelName)) {
+                return Flux.error(OpenAIException.create(404, "Model does not exist", "model_not_found", null));
+            }
+            return Flux.just(textResponse("ok from backup-2"));
+        });
+
+        PriorityGuardedModel guarded = new PriorityGuardedModel(
+                delegate, limiter, 2000L, true, metrics, List.of("missing-fallback", "backup-2"));
+
+        List<ChatResponse> responses = guarded.stream(List.of(userMsg("hi")), List.of(), null)
+                .collectList()
+                .block();
+        assertNotNull(responses);
+        assertEquals(List.of("primary-model", "missing-fallback", "backup-2"), invokedModels);
+        assertEquals(2, limiter.availablePermits());
+        assertEquals(0, metrics.activeCalls());
+        Counter backupSuccess = meterRegistry
+                .find(LlmMetricsRecorder.METRIC_TOTAL_CALLS)
+                .tag("model", "backup-2")
+                .tag("outcome", "success")
+                .counter();
+        assertNotNull(backupSuccess);
+        assertEquals(1.0, backupSuccess.count());
+
+        // If every configured fallback is 404, surface the original transient error from primary
+        PriorityGuardedModel allMissingFallback = new PriorityGuardedModel(
+                delegate, limiter, 2000L, true, LlmMetricsRecorder.noop(limiter), List.of("missing-fallback"));
+        OpenAIException ex = assertThrows(
+                OpenAIException.class, () -> allMissingFallback.stream(List.of(userMsg("hi")), List.of(), null)
+                        .collectList()
+                        .block());
+        assertTrue(ex.getMessage().contains("ServiceUnavailableError"));
+        assertEquals(2, limiter.availablePermits());
     }
 
     private static Msg userMsg(String text) {

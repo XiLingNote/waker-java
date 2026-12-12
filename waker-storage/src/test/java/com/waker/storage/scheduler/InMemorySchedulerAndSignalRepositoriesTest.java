@@ -110,7 +110,8 @@ class InMemorySchedulerAndSignalRepositoriesTest {
                         null,
                         "{\"interval_seconds\":120,\"max_runs\":3,\"run_count\":3}"));
         assertEquals("completed", taskRepo.findById("t1").orElseThrow().status());
-        assertTrue(taskRepo.findById("t1").orElseThrow().notificationConfigJson().contains("\"run_count\":3"));
+        assertTrue(
+                taskRepo.findById("t1").orElseThrow().notificationConfigJson().contains("\"run_count\":3"));
     }
 
     @Test

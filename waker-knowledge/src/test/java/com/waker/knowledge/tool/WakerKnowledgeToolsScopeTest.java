@@ -34,7 +34,8 @@ class WakerKnowledgeToolsScopeTest {
         InMemoryProjectDocumentRepository docRepo = new InMemoryProjectDocumentRepository();
         Instant now = Instant.parse("2026-12-12T04:00:00Z");
 
-        projectRepo.create(new ProjectRecord("proj-alpha", "u-1", "Alpha Project", "", "", false, true, "{}", now, now));
+        projectRepo.create(
+                new ProjectRecord("proj-alpha", "u-1", "Alpha Project", "", "", false, true, "{}", now, now));
         projectRepo.create(new ProjectRecord("proj-beta", "u-1", "Beta Project", "", "", false, true, "{}", now, now));
         docRepo.create(doc("doc-a", "proj-alpha", "u-1", "Alpha Architecture", "Alpha latency budget is 42ms", now));
         docRepo.create(doc("doc-b", "proj-beta", "u-1", "Beta Architecture", "Beta latency budget is 99ms", now));
@@ -88,7 +89,8 @@ class WakerKnowledgeToolsScopeTest {
                     .sessionId("thr-1")
                     .put(WakerKnowledgeTools.CTX_KEY_KNOWLEDGE_SCOPE_MODE, "disabled")
                     .build();
-            String disabledText = textOf(tools.knowledgeSearch("latency budget", null, "proj-alpha", null, null, 5, disabledCtx));
+            String disabledText =
+                    textOf(tools.knowledgeSearch("latency budget", null, "proj-alpha", null, null, 5, disabledCtx));
             assertTrue(disabledText.contains("disabled"));
             assertEquals(0, externalCalls.get());
 
@@ -100,7 +102,8 @@ class WakerKnowledgeToolsScopeTest {
                     .put(WakerKnowledgeTools.CTX_KEY_KNOWLEDGE_PROJECT_IDS, List.of("proj-alpha"))
                     .put(WakerKnowledgeTools.CTX_KEY_KNOWLEDGE_DATASET_IDS, List.of())
                     .build();
-            String projOnlyText = textOf(tools.knowledgeSearch("latency budget", null, null, null, null, 5, selectedProjCtx));
+            String projOnlyText =
+                    textOf(tools.knowledgeSearch("latency budget", null, null, null, null, 5, selectedProjCtx));
             assertTrue(projOnlyText.contains("42ms"), "Expected proj-alpha doc: " + projOnlyText);
             assertFalse(projOnlyText.contains("99ms"), "Must exclude unselected proj-beta: " + projOnlyText);
             assertFalse(projOnlyText.contains("15ms"), "Must exclude unselected external dataset: " + projOnlyText);
@@ -113,7 +116,8 @@ class WakerKnowledgeToolsScopeTest {
                     .put(WakerKnowledgeTools.CTX_KEY_KNOWLEDGE_SCOPE_MODE, "selected")
                     .put(WakerKnowledgeTools.CTX_KEY_KNOWLEDGE_PROJECT_IDS, List.of("proj-alpha", "proj-beta"))
                     .build();
-            String multiProjText = textOf(tools.knowledgeSearch("latency budget", null, null, null, null, 5, multiProjCtx));
+            String multiProjText =
+                    textOf(tools.knowledgeSearch("latency budget", null, null, null, null, 5, multiProjCtx));
             assertTrue(multiProjText.contains("42ms"));
             assertTrue(multiProjText.contains("99ms"));
             assertEquals(0, externalCalls.get());
@@ -125,7 +129,8 @@ class WakerKnowledgeToolsScopeTest {
                     .put(WakerKnowledgeTools.CTX_KEY_KNOWLEDGE_SCOPE_MODE, "selected")
                     .put(WakerKnowledgeTools.CTX_KEY_KNOWLEDGE_DATASET_IDS, List.of("ds-ext-1"))
                     .build();
-            String dsOnlyText = textOf(tools.knowledgeSearch("latency budget", null, "proj-alpha", null, null, 5, datasetOnlyCtx));
+            String dsOnlyText =
+                    textOf(tools.knowledgeSearch("latency budget", null, "proj-alpha", null, null, 5, datasetOnlyCtx));
             assertTrue(dsOnlyText.contains("15ms"), "Expected ds-ext-1 result: " + dsOnlyText);
             assertFalse(dsOnlyText.contains("42ms"), "Must exclude unselected project docs: " + dsOnlyText);
             assertEquals(1, externalCalls.get());
@@ -138,7 +143,8 @@ class WakerKnowledgeToolsScopeTest {
                     .put(WakerKnowledgeTools.CTX_KEY_KNOWLEDGE_PROJECT_IDS, List.of("proj-beta"))
                     .put(WakerKnowledgeTools.CTX_KEY_KNOWLEDGE_DATASET_IDS, List.of("ds-ext-1"))
                     .build();
-            String combinedText = textOf(tools.knowledgeSearch("latency budget", null, null, null, null, 5, combinedCtx));
+            String combinedText =
+                    textOf(tools.knowledgeSearch("latency budget", null, null, null, null, 5, combinedCtx));
             assertTrue(combinedText.contains("99ms"), "Expected proj-beta hit: " + combinedText);
             assertTrue(combinedText.contains("15ms"), "Expected ds-ext-1 hit: " + combinedText);
             assertFalse(combinedText.contains("42ms"), "Must exclude unselected proj-alpha: " + combinedText);
@@ -149,8 +155,8 @@ class WakerKnowledgeToolsScopeTest {
                     .sessionId("thr-1")
                     .put(WakerKnowledgeTools.CTX_KEY_KNOWLEDGE_SCOPE_MODE, "selected")
                     .build();
-            String emptySelectedText =
-                    textOf(tools.knowledgeSearch("latency budget", null, "proj-alpha", null, null, 5, emptySelectedCtx));
+            String emptySelectedText = textOf(
+                    tools.knowledgeSearch("latency budget", null, "proj-alpha", null, null, 5, emptySelectedCtx));
             assertTrue(emptySelectedText.contains("No knowledge sources are selected"));
         }
     }

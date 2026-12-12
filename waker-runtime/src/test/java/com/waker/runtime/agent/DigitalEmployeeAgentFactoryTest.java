@@ -101,12 +101,27 @@ class DigitalEmployeeAgentFactoryTest {
                 new DigitalEmployeeAgentFactory(registry, modelFactory, properties, stateStore, studioLifecycle)) {
             HarnessAgent analyst = factory.getOrCreateAgent("research-analyst");
             assertNotNull(analyst.getAgentId());
-            assertEquals("Research Analyst", analyst.getName());
-            assertEquals("Technology & Market Research Specialist", analyst.getDescription());
+            assertEquals("研究分析师", analyst.getName());
+            assertEquals("行业与技术研究专家", analyst.getDescription());
             assertEquals("test-default-model", analyst.getModel().getModelName());
             assertTrue(Files.isDirectory(tempDir.resolve("employees").resolve("research-analyst")));
             assertTrue(
-                    analyst.getToolkit().getToolNames().stream()
+                    analyst.getToolkit().getToolNames().contains("execute"),
+                    "Built-in research-analyst includes bash in default allowedTools");
+
+            // Employee without bash/shell in allowedTools must keep shell disabled
+            registry.save(DigitalEmployeeProfile.builder()
+                    .employeeId("minimal-bot")
+                    .name("Minimal Bot")
+                    .role("Restricted Helper")
+                    .enabled(true)
+                    .build());
+            HarnessAgent minimalBot = factory.getOrCreateAgent("minimal-bot");
+            assertFalse(
+                    minimalBot.getToolkit().getToolNames().contains("execute"),
+                    "Shell tool must stay disabled by default when not in allowedTools");
+            assertTrue(
+                    minimalBot.getToolkit().getToolNames().stream()
                             .noneMatch(t -> t.toLowerCase().contains("shell")),
                     "Shell tool must stay disabled by default when not in allowedTools");
 
@@ -134,7 +149,7 @@ class DigitalEmployeeAgentFactoryTest {
             // System prompt includes persona details
             assertTrue(seenHistories.get(0).stream()
                     .anyMatch(m ->
-                            m.getRole() == MsgRole.SYSTEM && m.getTextContent().contains("Research Analyst")));
+                            m.getRole() == MsgRole.SYSTEM && m.getTextContent().contains("研究分析师")));
 
             // Updating profile invalidates and rebuilds cached HarnessAgent
             DigitalEmployeeProfile updated = registry.findById("research-analyst").orElseThrow().toBuilder()
@@ -286,6 +301,12 @@ class DigitalEmployeeAgentFactoryTest {
 
             InMemoryDigitalEmployeeRegistry registry = new InMemoryDigitalEmployeeRegistry();
             registry.save(DigitalEmployeeProfile.builder()
+                    .employeeId("isolated-bot")
+                    .name("Isolated Bot")
+                    .role("Zero-Privilege Helper")
+                    .enabled(true)
+                    .build());
+            registry.save(DigitalEmployeeProfile.builder()
                     .employeeId("ops-mcp-bot")
                     .name("Ops MCP Bot")
                     .role("Database & Repo Auditor")
@@ -331,10 +352,17 @@ class DigitalEmployeeAgentFactoryTest {
                     mcpManager,
                     skillCatalog)) {
 
-                // Default research-analyst remains isolated (no shell, no MCP, no skills)
+                // Isolated employee without allowedTools/skills remains isolated (no shell, no MCP, no skills)
+                HarnessAgent isolatedBot = factory.getOrCreateAgent("isolated-bot");
+                Set<String> isolatedTools = isolatedBot.getToolkit().getToolNames();
+                assertFalse(isolatedTools.contains("execute"));
+                assertTrue(isolatedTools.stream().noneMatch(t -> t.toLowerCase().contains("shell")));
+                assertFalse(isolatedTools.contains("search_code"));
+                assertFalse(isolatedTools.contains("describe_skill"));
+
+                // Default research-analyst still has no unauthorized MCP tools or unrelated test skills
                 HarnessAgent defaultAnalyst = factory.getOrCreateAgent("research-analyst");
                 Set<String> analystTools = defaultAnalyst.getToolkit().getToolNames();
-                assertTrue(analystTools.stream().noneMatch(t -> t.toLowerCase().contains("shell")));
                 assertFalse(analystTools.contains("search_code"));
                 assertFalse(analystTools.contains("describe_skill"));
 

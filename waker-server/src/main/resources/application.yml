@@ -39,6 +39,10 @@ waker:
       acquire-timeout-millis: ${LLM_ACQUIRE_TIMEOUT_MILLIS:60000}
       stream: ${LLM_STREAM:true}
       max-iters: ${LLM_MAX_ITERS:12}
+      max-attempts: ${LLM_MAX_ATTEMPTS:4}
+      retry-initial-backoff-millis: ${LLM_RETRY_INITIAL_BACKOFF_MILLIS:1500}
+      retry-max-backoff-millis: ${LLM_RETRY_MAX_BACKOFF_MILLIS:15000}
+      fallback-models: ${LLM_FALLBACK_MODELS:}
     studio:
       enabled: ${AGENTSCOPE_STUDIO_ENABLED:false}
       studio-url: ${AGENTSCOPE_STUDIO_URL:http://127.0.0.1:3000}
@@ -53,8 +57,48 @@ waker:
       ttl-seconds: ${WAKER_STATE_STORE_TTL_SECONDS:604800}
       file-root: ${WAKER_STATE_STORE_FILE_ROOT:.waker/state}
     skills:
+      builtin-root: ${WAKER_SKILLS_BUILTIN_ROOT:skills/builtin}
       shared-root: ${WAKER_SKILLS_SHARED_ROOT:.waker/skills/shared}
       employees-root: ${WAKER_SKILLS_EMPLOYEES_ROOT:.waker/skills/employees}
+    image-generation:
+      enabled: ${IMAGE_GENERATION_ENABLED:true}
+      provider: ${IMAGE_GENERATION_PROVIDER:openai}
+      base-url: ${IMAGE_GENERATION_BASE_URL:}
+      api-key: ${IMAGE_GENERATION_API_KEY:}
+      model: ${IMAGE_GENERATION_MODEL:gpt-image-1}
+      default-size: ${IMAGE_GENERATION_SIZE:1024x1024}
+      timeout-seconds: ${IMAGE_GENERATION_TIMEOUT_SECONDS:120}
+    mcp:
+      enabled: ${WAKER_MCP_ENABLED:true}
+      servers:
+        parallel-search:
+          enabled: ${WAKER_MCP_PARALLEL_SEARCH_ENABLED:true}
+          scope: global
+          transport: streamable_http
+          url: https://search.parallel.ai/mcp
+          headers:
+            User-Agent: waker-java
+        github:
+          enabled: ${WAKER_MCP_GITHUB_ENABLED:false}
+          scope: global
+          transport: stdio
+          command: npx
+          args:
+            - "-y"
+            - "@modelcontextprotocol/server-github"
+          env:
+            GITHUB_TOKEN: "${GITHUB_TOKEN:}"
+          allowed-env-vars:
+            - GITHUB_TOKEN
+        postgres:
+          enabled: ${WAKER_MCP_POSTGRES_ENABLED:false}
+          scope: global
+          transport: stdio
+          command: npx
+          args:
+            - "-y"
+            - "@modelcontextprotocol/server-postgres"
+            - "${MCP_POSTGRES_URL:postgresql://localhost/mydb}"
   workspace:
     data-dir: ${WAKER_WORKSPACE_DATA_DIR:.waker/workspace-data}
     max-upload-files: ${WAKER_MAX_UPLOAD_FILES:10}
