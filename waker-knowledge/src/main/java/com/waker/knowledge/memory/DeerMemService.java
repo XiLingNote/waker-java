@@ -49,6 +49,10 @@ public final class DeerMemService implements AutoCloseable, DisposableBean {
     public static final int DEFAULT_PROMOTION_MIN_ACCESS_COUNT = 2;
     public static final double DEFAULT_PROMOTION_MIN_CONFIDENCE = 0.80;
     public static final double DEFAULT_CORRECTION_BOOST_DELTA = 0.35;
+    public static final int MAX_IMPORT_ITEMS = 500;
+    public static final int MAX_FACT_TEXT_LENGTH = 2000;
+    public static final int MAX_AGENT_NAME_LENGTH = 128;
+    public static final int MAX_METADATA_JSON_LENGTH = 4096;
 
     private final MemoryRepository memoryRepository;
 
@@ -64,6 +68,7 @@ public final class DeerMemService implements AutoCloseable, DisposableBean {
     private final Clock clock;
 
     private final ConcurrentHashMap<String, ReentrantLock> scopeLocks = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, ReentrantLock> userBulkLocks = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Integer> accessCounts = new ConcurrentHashMap<>();
     private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
@@ -256,6 +261,210 @@ public final class DeerMemService implements AutoCloseable, DisposableBean {
         requireOwnedMemory(userId.trim(), memoryId.trim());
         memoryRepository.deleteById(memoryId.trim(), userId.trim());
         accessCounts.remove(memoryId.trim());
+    }
+
+    /**
+     * Exports global memories for the specified user (across all agents by default, or filtered by {@code agentName}).
+     */
+    public List<MemoryRecord> exportGlobalMemories(String userId, @Nullable String agentName) {
+        requireNonBlank(userId, "userId");
+        String uid = userId.trim();
+        Instant now = clock.instant();
+        if (agentName == null || agentName.isBlank() || "all".equalsIgnoreCase(agentName.trim())) {
+            return sortByScoreDesc(memoryRepository.listByUserAndScope(uid, "global"), now);
+        }
+        return sortByScoreDesc(memoryRepository.listGlobal(uid, normalizeAgent(agentName)), now);
+    }
+
+    /**
+     * Clears global memories for the specified user (across all agents when {@code agentName} is blank or {@code all}).
+     */
+    public int clearGlobalMemories(String userId, @Nullable String agentName) {
+        requireNonBlank(userId, "userId");
+        String uid = userId.trim();
+        ReentrantLock userLock = userBulkLocks.computeIfAbsent(uid, ignored -> new ReentrantLock());
+        userLock.lock();
+        try {
+            return clearGlobalMemoriesLocked(uid, agentName);
+        } finally {
+            userLock.unlock();
+        }
+    }
+
+    /**
+     * Validates and imports global memories from a JSON backup in either {@code replace} or {@code merge} mode.
+     * All items are strictly validated before any destructive {@code replace} clear executes.
+     */
+    public ImportMemoryResult importGlobalMemories(
+            String userId,
+            @Nullable String mode,
+            @Nullable String defaultAgentName,
+            @Nullable List<ImportMemoryItem> items) {
+        requireNonBlank(userId, "userId");
+        String uid = userId.trim();
+
+        String normalizedMode =
+                (mode == null || mode.isBlank()) ? "merge" : mode.trim().toLowerCase(Locale.ROOT);
+        if (!"replace".equals(normalizedMode) && !"merge".equals(normalizedMode)) {
+            throw new WakerException(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "Unsupported import mode '" + mode + "' (allowed: replace, merge)");
+        }
+        if (items == null) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Import items list is required");
+        }
+        if (items.size() > MAX_IMPORT_ITEMS) {
+            throw new WakerException(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "Too many memory items to import: " + items.size() + " (max " + MAX_IMPORT_ITEMS + ")");
+        }
+
+        String fallbackAgent = validateImportAgentName(
+                (defaultAgentName == null || defaultAgentName.isBlank() || "all".equalsIgnoreCase(defaultAgentName.trim()))
+                        ? "default"
+                        : defaultAgentName);
+
+        List<ValidatedImportItem> validated = new ArrayList<>(items.size());
+        for (int i = 0; i < items.size(); i++) {
+            ImportMemoryItem raw = items.get(i);
+            if (raw == null) {
+                throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Memory item at index " + i + " must not be null");
+            }
+            if (raw.factText() == null || raw.factText().isBlank()) {
+                throw new WakerException(
+                        ErrorCode.INVALID_ARGUMENT, "Memory item at index " + i + " has blank fact_text");
+            }
+            String cleanFact = raw.factText().trim();
+            if (cleanFact.length() > MAX_FACT_TEXT_LENGTH) {
+                throw new WakerException(
+                        ErrorCode.INVALID_ARGUMENT,
+                        "Memory item at index "
+                                + i
+                                + " exceeds maximum fact_text length of "
+                                + MAX_FACT_TEXT_LENGTH
+                                + " characters");
+            }
+            if (MemoryMessageFilter.containsSensitiveSecret(cleanFact)) {
+                throw new WakerException(
+                        ErrorCode.INVALID_ARGUMENT,
+                        "Memory item at index " + i + " must not contain sensitive secrets or credentials");
+            }
+
+            String targetAgent = (raw.agentName() == null || raw.agentName().isBlank())
+                    ? fallbackAgent
+                    : validateImportAgentName(raw.agentName());
+
+            double confidence = 0.85;
+            if (raw.confidence() != null) {
+                double c = raw.confidence();
+                if (!Double.isFinite(c) || c < 0.0 || c > 1.0) {
+                    throw new WakerException(
+                            ErrorCode.INVALID_ARGUMENT,
+                            "Memory item at index " + i + " has invalid confidence (must be within [0.0, 1.0])");
+                }
+                confidence = Math.max(0.1, c);
+            }
+
+            double boost = 0.0;
+            if (raw.correctionBoost() != null) {
+                double b = raw.correctionBoost();
+                if (!Double.isFinite(b) || b < 0.0 || b > 5.0) {
+                    throw new WakerException(
+                            ErrorCode.INVALID_ARGUMENT,
+                            "Memory item at index " + i + " has invalid correction_boost (must be within [0.0, 5.0])");
+                }
+                boost = b;
+            }
+
+            double halfLife = defaultHalfLifeDays;
+            if (raw.halfLifeDays() != null) {
+                double h = raw.halfLifeDays();
+                if (!Double.isFinite(h) || h < 1.0 || h > 3650.0) {
+                    throw new WakerException(
+                            ErrorCode.INVALID_ARGUMENT,
+                            "Memory item at index "
+                                    + i
+                                    + " has invalid half_life_days (must be within [1.0, 3650.0])");
+                }
+                halfLife = h;
+            }
+
+            Map<String, Object> safeMeta = raw.metadata() == null ? Map.of() : new LinkedHashMap<>(raw.metadata());
+            if (!safeMeta.isEmpty()) {
+                String metaJson = JsonUtils.toJson(safeMeta);
+                if (metaJson.length() > MAX_METADATA_JSON_LENGTH) {
+                    throw new WakerException(
+                            ErrorCode.INVALID_ARGUMENT,
+                            "Memory item at index "
+                                    + i
+                                    + " metadata exceeds maximum length of "
+                                    + MAX_METADATA_JSON_LENGTH
+                                    + " characters");
+                }
+            }
+
+            validated.add(new ValidatedImportItem(targetAgent, cleanFact, confidence, boost, halfLife, safeMeta));
+        }
+
+        ReentrantLock userLock = userBulkLocks.computeIfAbsent(uid, ignored -> new ReentrantLock());
+        userLock.lock();
+        try {
+            int deletedCount = 0;
+            if ("replace".equals(normalizedMode)) {
+                deletedCount = clearGlobalMemoriesLocked(uid, null);
+            }
+            List<MemoryRecord> imported = new ArrayList<>(validated.size());
+            for (ValidatedImportItem item : validated) {
+                MemoryRecord saved = saveMemory(
+                        uid,
+                        item.agentName(),
+                        null,
+                        "global",
+                        item.factText(),
+                        item.confidence(),
+                        item.correctionBoost(),
+                        item.halfLifeDays(),
+                        item.metadata());
+                imported.add(saved);
+            }
+            int totalCount = memoryRepository.listByUserAndScope(uid, "global").size();
+            return new ImportMemoryResult(normalizedMode, deletedCount, imported.size(), totalCount, List.copyOf(imported));
+        } finally {
+            userLock.unlock();
+        }
+    }
+
+    private int clearGlobalMemoriesLocked(String uid, @Nullable String agentName) {
+        List<MemoryRecord> targets = (agentName == null || agentName.isBlank() || "all".equalsIgnoreCase(agentName.trim()))
+                ? memoryRepository.listByUserAndScope(uid, "global")
+                : memoryRepository.listGlobal(uid, normalizeAgent(agentName));
+        if (targets.isEmpty()) {
+            return 0;
+        }
+        List<String> ids = targets.stream().map(MemoryRecord::id).toList();
+        int deleted = memoryRepository.deleteByIds(ids);
+        for (String id : ids) {
+            accessCounts.remove(id);
+        }
+        return deleted;
+    }
+
+    private static String validateImportAgentName(String rawAgent) {
+        String trimmed = rawAgent == null ? "" : rawAgent.trim().toLowerCase(Locale.ROOT);
+        if (trimmed.isEmpty()) {
+            return "default";
+        }
+        if (trimmed.length() > MAX_AGENT_NAME_LENGTH) {
+            throw new WakerException(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "agent_name exceeds maximum length of " + MAX_AGENT_NAME_LENGTH + " characters");
+        }
+        if (!trimmed.matches("^[a-z0-9._-]+$")) {
+            throw new WakerException(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "Invalid agent_name '" + rawAgent + "' (allowed characters: a-z, 0-9, ., _, -)");
+        }
+        return trimmed;
     }
 
     public List<MemoryRecord> searchGlobalMemories(
@@ -711,4 +920,23 @@ public final class DeerMemService implements AutoCloseable, DisposableBean {
     }
 
     private record ScoredMemory(MemoryRecord record, double rankScore) {}
+
+    private record ValidatedImportItem(
+            String agentName,
+            String factText,
+            double confidence,
+            double correctionBoost,
+            double halfLifeDays,
+            Map<String, Object> metadata) {}
+
+    public record ImportMemoryItem(
+            @Nullable String agentName,
+            String factText,
+            @Nullable Double confidence,
+            @Nullable Double correctionBoost,
+            @Nullable Double halfLifeDays,
+            @Nullable Map<String, Object> metadata) {}
+
+    public record ImportMemoryResult(
+            String mode, int deletedCount, int importedCount, int totalCount, List<MemoryRecord> items) {}
 }

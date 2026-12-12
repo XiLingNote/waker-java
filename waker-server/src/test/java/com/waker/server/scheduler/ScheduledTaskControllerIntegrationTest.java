@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -198,6 +199,109 @@ class ScheduledTaskControllerIntegrationTest {
         mockMvc.perform(get("/api/scheduled-tasks").header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$", hasSize(0)));
+
+        // 9. Interval validation (<60s rejected) & creation with interval_value/interval_unit + max_runs + end_at
+        mockMvc.perform(post("/api/scheduled-tasks")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                """
+                                {
+                                  "name": "Invalid Interval",
+                                  "schedule_type": "interval",
+                                  "interval_seconds": 30,
+                                  "timezone": "UTC",
+                                  "prompt": "ping"
+                                }
+                                """))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_ARGUMENT"));
+
+        String endAtIso = java.time.Instant.now().plusSeconds(7200).toString();
+        String intervalCreatePayload =
+                """
+                {
+                  "name": "Interval Poll",
+                  "schedule_type": "interval",
+                  "interval_value": 5,
+                  "interval_unit": "minutes",
+                  "timezone": "Asia/Shanghai",
+                  "prompt": "Summarize status cleanly",
+                  "max_runs": 2,
+                  "end_at": "%s"
+                }
+                """
+                        .formatted(endAtIso);
+        MvcResult intervalRes = mockMvc.perform(post("/api/scheduled-tasks")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(intervalCreatePayload))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.schedule_type").value("interval"))
+                .andExpect(jsonPath("$.interval_seconds").value(300))
+                .andExpect(jsonPath("$.max_runs").value(2))
+                .andExpect(jsonPath("$.run_count").value(0))
+                .andExpect(jsonPath("$.status").value("active"))
+                .andReturn();
+        String intervalTaskId = objectMapper
+                .readTree(intervalRes.getResponse().getContentAsString())
+                .get("id")
+                .asText();
+
+        // 10. PATCH inline editing (name, prompt, interval_seconds, stop_condition)
+        mockMvc.perform(patch("/api/scheduled-tasks/" + intervalTaskId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                """
+                                {
+                                  "name": "Interval Poll Updated",
+                                  "interval_seconds": 600,
+                                  "prompt": "Summarize updated status cleanly",
+                                  "stop_condition": "No more alerts"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("Interval Poll Updated"))
+                .andExpect(jsonPath("$.interval_seconds").value(600))
+                .andExpect(jsonPath("$.stop_condition").value("No more alerts"));
+
+        // 11. Trigger twice -> reaches max_runs=2 -> auto-marks completed
+        mockMvc.perform(post("/api/scheduled-tasks/" + intervalTaskId + "/trigger")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("completed"));
+
+        mockMvc.perform(get("/api/scheduled-tasks/" + intervalTaskId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.run_count").value(1))
+                .andExpect(jsonPath("$.status").value("active"));
+
+        mockMvc.perform(post("/api/scheduled-tasks/" + intervalTaskId + "/trigger")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("completed"));
+
+        mockMvc.perform(get("/api/scheduled-tasks/" + intervalTaskId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.run_count").value(2))
+                .andExpect(jsonPath("$.status").value("completed"));
+
+        // Resuming without increasing max_runs returns 409 CONFLICT
+        mockMvc.perform(post("/api/scheduled-tasks/" + intervalTaskId + "/resume")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+                .andExpect(status().isConflict());
+
+        // Raising max_runs and setting status active via PATCH revives task
+        mockMvc.perform(patch("/api/scheduled-tasks/" + intervalTaskId)
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"max_runs\": 5, \"status\": \"active\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.max_runs").value(5))
+                .andExpect(jsonPath("$.status").value("active"));
     }
 
     @TestConfiguration

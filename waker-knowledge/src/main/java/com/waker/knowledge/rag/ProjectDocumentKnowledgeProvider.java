@@ -69,49 +69,56 @@ public final class ProjectDocumentKnowledgeProvider implements KnowledgeProvider
             return List.of();
         }
         String userId = scope.userId();
-        String projectId = scope.projectId();
         if (userId == null || userId.isBlank()) {
             throw new WakerException(ErrorCode.INVALID_ARGUMENT, "scope.userId must not be blank");
         }
-        if (projectId == null || projectId.isBlank()) {
+        List<String> targetProjectIds = resolveTargetProjectIds(query, scope);
+        if (targetProjectIds.isEmpty()) {
             return List.of();
         }
 
-        if (projectRepository != null) {
-            ProjectRecord project = projectRepository
-                    .findById(projectId)
-                    .orElseThrow(() -> new WakerException(ErrorCode.NOT_FOUND, "Project not found: " + projectId));
-            if (!Objects.equals(userId, project.userId())) {
-                throw new WakerException(
-                        ErrorCode.FORBIDDEN, "Cross-project document access denied for projectId=" + projectId);
-            }
-        }
-
-        List<ProjectDocumentRecord> docs =
-                projectDocumentRepository.listActiveByProject(projectId, userId, MAX_SCAN_LIMIT, 0);
-        if (docs == null || docs.isEmpty()) {
-            return List.of();
-        }
-
-        Set<String> allowedDocIds = resolveAllowedDocumentIds(scope, projectId);
         List<String> queryTerms = TextSearchTokenizer.tokenize(query.query());
         String normalizedQuery = query.query().trim().toLowerCase(Locale.ROOT);
-
         List<ScoredDocument> scored = new ArrayList<>();
-        for (ProjectDocumentRecord doc : docs) {
-            if (doc == null
-                    || doc.isTrashed()
-                    || !Objects.equals(userId, doc.userId())
-                    || !Objects.equals(projectId, doc.projectId())) {
+
+        for (String projectId : targetProjectIds) {
+            if (projectRepository != null) {
+                ProjectRecord project = projectRepository
+                        .findById(projectId)
+                        .orElseThrow(
+                                () -> new WakerException(ErrorCode.NOT_FOUND, "Project not found: " + projectId));
+                if (!Objects.equals(userId, project.userId())) {
+                    throw new WakerException(
+                            ErrorCode.FORBIDDEN, "Cross-project document access denied for projectId=" + projectId);
+                }
+            }
+
+            List<ProjectDocumentRecord> docs =
+                    projectDocumentRepository.listActiveByProject(projectId, userId, MAX_SCAN_LIMIT, 0);
+            if (docs == null || docs.isEmpty()) {
                 continue;
             }
-            if (!allowedDocIds.isEmpty() && !allowedDocIds.contains(doc.id())) {
-                continue;
+
+            Set<String> allowedDocIds = resolveAllowedDocumentIds(scope, projectId);
+            for (ProjectDocumentRecord doc : docs) {
+                if (doc == null
+                        || doc.isTrashed()
+                        || !Objects.equals(userId, doc.userId())
+                        || !Objects.equals(projectId, doc.projectId())) {
+                    continue;
+                }
+                if (!allowedDocIds.isEmpty() && !allowedDocIds.contains(doc.id())) {
+                    continue;
+                }
+                double score = computeRelevance(doc, normalizedQuery, queryTerms);
+                if (score > 0.0) {
+                    scored.add(new ScoredDocument(doc, score));
+                }
             }
-            double score = computeRelevance(doc, normalizedQuery, queryTerms);
-            if (score > 0.0) {
-                scored.add(new ScoredDocument(doc, score));
-            }
+        }
+
+        if (scored.isEmpty()) {
+            return List.of();
         }
 
         scored.sort(Comparator.comparingDouble(ScoredDocument::score)
@@ -125,15 +132,16 @@ public final class ProjectDocumentKnowledgeProvider implements KnowledgeProvider
         for (int i = 0; i < scored.size() && i < limit; i++) {
             ScoredDocument entry = scored.get(i);
             ProjectDocumentRecord doc = entry.doc();
+            String docProjectId = doc.projectId();
             String content = formatDocumentContent(doc);
             String title = doc.name() == null || doc.name().isBlank() ? "Untitled Document" : doc.name();
-            String sourceUri = "project://" + projectId + "/documents/" + doc.id();
+            String sourceUri = "project://" + docProjectId + "/documents/" + doc.id();
 
             hits.add(new KnowledgeContracts.RetrievalHit(
                     "project_doc:" + doc.id(),
                     KnowledgeContracts.ProviderType.PROJECT_DOCUMENT,
                     providerName(),
-                    projectId,
+                    docProjectId,
                     doc.id(),
                     title,
                     sourceUri,
@@ -141,10 +149,31 @@ public final class ProjectDocumentKnowledgeProvider implements KnowledgeProvider
                     Math.min(1.0, entry.score()),
                     Map.of(
                             "user_id", userId,
-                            "project_id", projectId,
+                            "project_id", docProjectId,
                             "mime_type", doc.mimeType() == null ? "application/octet-stream" : doc.mimeType())));
         }
         return List.copyOf(hits);
+    }
+
+    private static List<String> resolveTargetProjectIds(
+            KnowledgeContracts.KnowledgeQuery query, KnowledgeContracts.KnowledgeScope scope) {
+        if (scope.projectId() != null && !scope.projectId().isBlank()) {
+            return List.of(scope.projectId().trim());
+        }
+        Object rawSelected = query.metadata().get("selected_project_ids");
+        if (rawSelected instanceof List<?> list && !list.isEmpty()) {
+            Set<String> ids = new LinkedHashSet<>();
+            for (Object item : list) {
+                if (item != null) {
+                    String s = String.valueOf(item).trim();
+                    if (!s.isEmpty()) {
+                        ids.add(s);
+                    }
+                }
+            }
+            return List.copyOf(ids);
+        }
+        return List.of();
     }
 
     private static Set<String> resolveAllowedDocumentIds(KnowledgeContracts.KnowledgeScope scope, String projectId) {

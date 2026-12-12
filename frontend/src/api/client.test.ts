@@ -136,7 +136,7 @@ describe('wakerApi client request helper', () => {
     expect(dispatchEventMock).toHaveBeenCalledTimes(1);
   });
 
-  it('reads and patches user preferences and handles unauthenticated failures gracefully', async () => {
+  it('reads and patches decoupled user preferences and handles unauthenticated failures gracefully', async () => {
     setStoredAccessToken('wkp_pref_token');
     const mockFetch = vi
       .fn()
@@ -144,14 +144,17 @@ describe('wakerApi client request helper', () => {
         new Response(
           JSON.stringify({
             notification_enabled: true,
-            model_name: 'gpt-4.1',
-            mode: 'research',
-            reasoning_effort: null,
+            model_name: 'gemini-4-hydrogen',
+            mode: 'pro',
+            reasoning_effort: 'medium',
             locale: 'zh-CN',
+            workspace_mode: 'research',
+            theme: 'dark',
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         ),
       )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(
         new Response(JSON.stringify({ error: 'UNAUTHORIZED', message: 'Not logged in' }), {
@@ -161,20 +164,61 @@ describe('wakerApi client request helper', () => {
     vi.stubGlobal('fetch', mockFetch);
 
     const prefs = await wakerApi.getPreferences('user-1');
-    expect(prefs?.mode).toBe('research');
+    expect(prefs?.workspace_mode).toBe('research');
+    expect(prefs?.mode).toBe('pro');
+    expect(prefs?.reasoning_effort).toBe('medium');
+    expect(prefs?.theme).toBe('dark');
     const [getUrl, getInit] = mockFetch.mock.calls[0] as [string, RequestInit];
     expect(getUrl).toBe('/api/auth/preferences');
     expect((getInit.headers as Record<string, string>)['X-Expected-User-Id']).toBe('user-1');
 
-    const patched = await wakerApi.patchPreferences({ mode: 'console' }, 'user-1');
-    expect(patched).toBe(true);
+    const patchedWorkspace = await wakerApi.patchPreferences(
+      { workspace_mode: 'console' },
+      'user-1',
+    );
+    expect(patchedWorkspace).toBe(true);
     const [patchUrl, patchInit] = mockFetch.mock.calls[1] as [string, RequestInit];
     expect(patchUrl).toBe('/api/auth/preferences');
     expect(patchInit.method).toBe('PATCH');
-    expect(patchInit.body).toBe(JSON.stringify({ mode: 'console' }));
+    expect(patchInit.body).toBe(JSON.stringify({ workspace_mode: 'console' }));
+
+    const patchedTier = await wakerApi.patchPreferences(
+      { mode: 'ultra', reasoning_effort: 'high', model_name: 'gemini-4-hydrogen' },
+      'user-1',
+    );
+    expect(patchedTier).toBe(true);
+    const [, patchTierInit] = mockFetch.mock.calls[2] as [string, RequestInit];
+    expect(patchTierInit.body).toBe(
+      JSON.stringify({ mode: 'ultra', reasoning_effort: 'high', model_name: 'gemini-4-hydrogen' }),
+    );
 
     const fallbackPrefs = await wakerApi.getPreferences();
     expect(fallbackPrefs).toBeNull();
+  });
+
+  it('revokes session tool approval grants via POST /api/approvals/session/{sessionId}/revoke-grants', async () => {
+    setStoredAccessToken('wkp_approval_token');
+    const mockFetch = vi.fn().mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          session_id: 'thr-approve-1',
+          revoked_count: 2,
+          status: 'revoked',
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', mockFetch);
+
+    const result = await wakerApi.revokeSessionApprovalGrants('thr-approve-1');
+    expect(result).toEqual({
+      session_id: 'thr-approve-1',
+      revoked_count: 2,
+      status: 'revoked',
+    });
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe('/api/approvals/session/thr-approve-1/revoke-grants');
+    expect(init.method).toBe('POST');
   });
 
   it('fetches thread upload limits and uploads multiple files', async () => {
@@ -851,5 +895,570 @@ describe('wakerApi client request helper', () => {
     const [delUrl, delInit] = mockFetch.mock.calls[2] as [string, RequestInit];
     expect(delUrl).toBe('/api/threads/thr-sync-1');
     expect(delInit.method).toBe('DELETE');
+  });
+
+  it('calls thread pin, archive, include_archived list, goal CRUD, and compact endpoints', async () => {
+    setStoredAccessToken('wkp_life_token');
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ threads: [], count: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            thread_id: 'thr-1',
+            title: 'Demo',
+            employee_id: 'general-assistant',
+            pinned: true,
+            archived: false,
+            created_at: '2026-12-12T00:00:00Z',
+            updated_at: '2026-12-12T00:01:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            thread_id: 'thr-1',
+            title: 'Demo',
+            employee_id: 'general-assistant',
+            pinned: true,
+            archived: true,
+            created_at: '2026-12-12T00:00:00Z',
+            updated_at: '2026-12-12T00:02:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            thread_id: 'thr-1',
+            active: true,
+            objective: '产出技术评审报告',
+            goal: { active: true, objective: '产出技术评审报告' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            thread_id: 'thr-1',
+            active: true,
+            objective: '产出技术评审报告',
+            goal: { active: true, objective: '产出技术评审报告' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            thread_id: 'thr-1',
+            cleared: true,
+            active: false,
+            objective: null,
+            goal: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            thread_id: 'thr-1',
+            compacted: true,
+            status: 'compacted',
+            state_trimmed: true,
+            original_messages: 12,
+            retained_messages: 6,
+            removed_messages: 6,
+            summary: '摘要内容',
+            compacted_at: '2026-12-12T00:05:00Z',
+            compact_count: 1,
+            message: '上下文已压缩',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', mockFetch);
+
+    await wakerApi.listThreads({ include_archived: true, archived_only: false, limit: 200 });
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(
+      '/api/threads?include_archived=true&archived_only=false&limit=200',
+    );
+
+    const pinned = await wakerApi.pinThread('thr-1', true);
+    expect(pinned.pinned).toBe(true);
+    expect(mockFetch.mock.calls[1]?.[0]).toBe('/api/threads/thr-1/pin');
+
+    const archived = await wakerApi.archiveThread('thr-1', true);
+    expect(archived.archived).toBe(true);
+    expect(mockFetch.mock.calls[2]?.[0]).toBe('/api/threads/thr-1/archive');
+
+    const setGoal = await wakerApi.setThreadGoal('thr-1', '产出技术评审报告');
+    expect(setGoal.objective).toBe('产出技术评审报告');
+    const [goalPutUrl, goalPutInit] = mockFetch.mock.calls[3] as [string, RequestInit];
+    expect(goalPutUrl).toBe('/api/threads/thr-1/goal');
+    expect(goalPutInit.method).toBe('PUT');
+    expect(goalPutInit.body).toBe(JSON.stringify({ objective: '产出技术评审报告' }));
+
+    const gotGoal = await wakerApi.getThreadGoal('thr-1');
+    expect(gotGoal.active).toBe(true);
+    expect(mockFetch.mock.calls[4]?.[0]).toBe('/api/threads/thr-1/goal');
+
+    const clearedGoal = await wakerApi.clearThreadGoal('thr-1');
+    expect(clearedGoal.cleared).toBe(true);
+    const [goalDelUrl, goalDelInit] = mockFetch.mock.calls[5] as [string, RequestInit];
+    expect(goalDelUrl).toBe('/api/threads/thr-1/goal');
+    expect(goalDelInit.method).toBe('DELETE');
+
+    const compacted = await wakerApi.compactThread('thr-1', { keep_recent: 6, focus: '保留决策' });
+    expect(compacted.compacted).toBe(true);
+    expect(compacted.retained_messages).toBe(6);
+    const [compactUrl, compactInit] = mockFetch.mock.calls[6] as [string, RequestInit];
+    expect(compactUrl).toBe('/api/threads/thr-1/compact');
+    expect(compactInit.method).toBe('POST');
+    expect(compactInit.body).toBe(JSON.stringify({ keep_recent: 6, focus: '保留决策' }));
+  });
+
+  it('fetches usage summary, console runs, thread usage, and workspace diff changes', async () => {
+    setStoredAccessToken('wkp_usage_token');
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            period_days: 30,
+            totals: {
+              runs: 5,
+              input_tokens: 4200,
+              output_tokens: 1300,
+              cached_tokens: 600,
+              total_tokens: 5500,
+            },
+            daily: [
+              {
+                date: '2026-12-12',
+                runs: 5,
+                input_tokens: 4200,
+                output_tokens: 1300,
+                cached_tokens: 600,
+                total_tokens: 5500,
+              },
+            ],
+            models: [
+              {
+                model_name: 'gemini-3.5-flash-lite',
+                runs: 5,
+                input_tokens: 4200,
+                output_tokens: 1300,
+                cached_tokens: 600,
+                total_tokens: 5500,
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            items: [
+              {
+                run_id: 'run-1',
+                thread_id: 'thr-9',
+                thread_title: 'Q4 调研',
+                status: 'failed',
+                model_name: 'gemini-4-hydrogen',
+                input_tokens: 500,
+                output_tokens: 100,
+                cached_tokens: 0,
+                total_tokens: 600,
+                estimated: true,
+              },
+            ],
+            total: 1,
+            page: 2,
+            size: 20,
+            has_more: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            thread_id: 'thr-9',
+            model_name: 'gemini-3.5-flash-lite',
+            context_window: 1048576,
+            context_tokens: 2400,
+            context_percentage: 0.23,
+            context_estimated: false,
+            runs_count: 2,
+            totals: {
+              input_tokens: 3000,
+              output_tokens: 900,
+              cached_tokens: 200,
+              total_tokens: 3900,
+              estimated: false,
+            },
+            latest_run: null,
+            runs: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            thread_id: 'thr-9',
+            summary: {
+              total_files: 1,
+              added: 0,
+              modified: 1,
+              additions: 3,
+              deletions: 1,
+              ignored_sensitive: 0,
+              ignored_large: 0,
+            },
+            changes: [
+              {
+                path: 'outputs/report.md',
+                filename: 'report.md',
+                category: 'output',
+                status: 'modified',
+                size: 120,
+                binary: false,
+                truncated: false,
+                additions: 3,
+                deletions: 1,
+                summary: '新增 3 行，删除 1 行',
+                diff: '--- a/outputs/report.md\n+++ b/outputs/report.md\n@@ -1,1 +1,3 @@\n-old\n+new\n',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', mockFetch);
+
+    const summary = await wakerApi.getUsageSummary(30, 480);
+    expect(summary.period_days).toBe(30);
+    expect(summary.totals.total_tokens).toBe(5500);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/console/usage?days=30&tz_offset_minutes=480');
+
+    const runs = await wakerApi.listConsoleRuns({ page: 2, size: 20, status: 'failed' });
+    expect(runs.total).toBe(1);
+    expect(runs.items[0]?.run_id).toBe('run-1');
+    expect(mockFetch.mock.calls[1]?.[0]).toBe('/api/console/runs?page=2&size=20&status=failed');
+
+    const threadUsage = await wakerApi.getThreadUsage('thr-9', 'gemini-3.5-flash-lite');
+    expect(threadUsage.context_window).toBe(1048576);
+    expect(threadUsage.totals.total_tokens).toBe(3900);
+    expect(mockFetch.mock.calls[2]?.[0]).toBe(
+      '/api/threads/thr-9/usage?model_name=gemini-3.5-flash-lite',
+    );
+
+    const changes = await wakerApi.getThreadWorkspaceChanges('thr-9');
+    expect(changes.summary.modified).toBe(1);
+    expect(changes.changes[0]?.diff).toContain('+new');
+    expect(mockFetch.mock.calls[3]?.[0]).toBe('/api/threads/thr-9/changes');
+  });
+
+  it('calls admin user management, memory export/import/clear, and scheduled task PATCH APIs', async () => {
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            users: [
+              {
+                id: 'u-1',
+                username: 'admin',
+                email: 'admin@local',
+                role: 'admin',
+                is_active: true,
+                created_at: '2026-12-12T00:00:00Z',
+              },
+              {
+                id: 'u-2',
+                username: 'alice',
+                email: 'alice@local',
+                role: 'user',
+                is_active: true,
+                created_at: '2026-12-12T01:00:00Z',
+              },
+            ],
+            total: 2,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 'u-2',
+            username: 'alice',
+            email: 'alice@local',
+            role: 'user',
+            is_active: false,
+            disabled: true,
+            created_at: '2026-12-12T01:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 'u-2',
+            username: 'alice',
+            email: 'alice@local',
+            role: 'user',
+            is_active: true,
+            disabled: false,
+            created_at: '2026-12-12T01:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            version: 1,
+            exported_at: '2026-12-12T02:00:00Z',
+            agent_name: 'all',
+            count: 1,
+            items: [{ id: 'm-1', agent_name: 'default', fact_text: 'Use Chinese', confidence: 0.9 }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'ok',
+            mode: 'replace',
+            deleted_count: 1,
+            imported_count: 2,
+            total_count: 2,
+            items: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            status: 'cleared',
+            deleted_count: 2,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 'task-1',
+            user_id: 'u-1',
+            name: 'Updated Interval Task',
+            schedule_type: 'interval',
+            cron_expression: '',
+            interval_seconds: 600,
+            max_runs: 10,
+            run_count: 0,
+            timezone: 'Asia/Shanghai',
+            prompt: 'Check status',
+            status: 'active',
+            created_at: '2026-12-12T02:00:00Z',
+            updated_at: '2026-12-12T02:05:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', mockFetch);
+
+    const users = await wakerApi.listAdminUsers();
+    expect(users).toHaveLength(2);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/admin/users');
+
+    const disabled = await wakerApi.disableAdminUser('u-2');
+    expect(disabled.is_active).toBe(false);
+    expect(mockFetch.mock.calls[1]?.[0]).toBe('/api/admin/users/u-2/disable');
+    expect(mockFetch.mock.calls[1]?.[1]?.method).toBe('POST');
+
+    const enabled = await wakerApi.enableAdminUser('u-2');
+    expect(enabled.is_active).toBe(true);
+    expect(mockFetch.mock.calls[2]?.[0]).toBe('/api/admin/users/u-2/enable');
+
+    const exported = await wakerApi.exportGlobalMemories();
+    expect(exported.count).toBe(1);
+    expect(mockFetch.mock.calls[3]?.[0]).toBe('/api/memory/export');
+
+    const imported = await wakerApi.importGlobalMemories({
+      mode: 'replace',
+      items: [{ agent_name: 'default', fact_text: 'Restored fact', confidence: 0.9 }],
+    });
+    expect(imported.deleted_count).toBe(1);
+    expect(imported.imported_count).toBe(2);
+    expect(mockFetch.mock.calls[4]?.[0]).toBe('/api/memory/import');
+    expect(mockFetch.mock.calls[4]?.[1]?.method).toBe('POST');
+
+    const cleared = await wakerApi.clearGlobalMemories();
+    expect(cleared.deleted_count).toBe(2);
+    expect(mockFetch.mock.calls[5]?.[0]).toBe('/api/memory');
+    expect(mockFetch.mock.calls[5]?.[1]?.method).toBe('DELETE');
+
+    const patchedTask = await wakerApi.updateScheduledTask('task-1', {
+      name: 'Updated Interval Task',
+      schedule_type: 'interval',
+      interval_seconds: 600,
+      max_runs: 10,
+    });
+    expect(patchedTask.interval_seconds).toBe(600);
+    expect(patchedTask.max_runs).toBe(10);
+    expect(mockFetch.mock.calls[6]?.[0]).toBe('/api/scheduled-tasks/task-1');
+    expect(mockFetch.mock.calls[6]?.[1]?.method).toBe('PATCH');
+  });
+
+  it('calls Wave B5 knowledge catalog and subagent batch endpoints with auth headers', async () => {
+    setStoredAccessToken('wkp_wave5_token');
+    const mockBatch = {
+      id: 'batch-1',
+      thread_id: 'thr-1',
+      run_id: 'run-1',
+      title: 'Multi-angle Research',
+      status: 'running',
+      summary_text: '1/2 completed',
+      max_concurrency: 2,
+      total_items: 2,
+      completed_items: 1,
+      failed_items: 0,
+      running_items: 1,
+      pending_items: 0,
+      cancelled_items: 0,
+      created_at: '2026-12-12T04:00:00Z',
+      updated_at: '2026-12-12T04:01:00Z',
+      items: [
+        {
+          id: 'item-1',
+          batch_id: 'batch-1',
+          item_key: 'market',
+          role_name: 'research-analyst',
+          prompt: 'Study market',
+          depends_on: [],
+          status: 'completed',
+          result_summary: 'Market done',
+          created_at: '2026-12-12T04:00:00Z',
+          updated_at: '2026-12-12T04:01:00Z',
+        },
+      ],
+    };
+
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            projects: [],
+            providers: [{ name: 'project_document', type: 'project_document', enabled: true, available: true, capabilities: ['retrieve'], datasets: [] }],
+            datasets: [],
+            total_projects: 0,
+            total_documents: 0,
+            total_datasets: 0,
+            enabled_external_providers: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ batches: [mockBatch], total: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(mockBatch), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...mockBatch, status: 'paused' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...mockBatch, status: 'running' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...mockBatch, status: 'cancelled' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...mockBatch, status: 'running' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response('{"batch_id":"batch-1","item_key":"market"}\n', {
+          status: 200,
+          headers: { 'Content-Type': 'application/x-ndjson; charset=utf-8' },
+        }),
+      );
+    vi.stubGlobal('fetch', mockFetch);
+
+    const catalog = await wakerApi.getKnowledgeCatalog('latency');
+    expect(catalog.providers).toHaveLength(1);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/knowledge/catalog?q=latency');
+
+    const listed = await wakerApi.listSubagentBatches('thr-1');
+    expect(listed).toHaveLength(1);
+    expect(mockFetch.mock.calls[1]?.[0]).toBe('/api/threads/thr-1/subagent-batches?limit=50&offset=0');
+
+    const created = await wakerApi.createSubagentBatch('thr-1', {
+      title: 'Multi-angle Research',
+      max_concurrency: 2,
+      items: [{ item_key: 'market', prompt: 'Study market' }],
+    });
+    expect(created.id).toBe('batch-1');
+    expect(mockFetch.mock.calls[2]?.[0]).toBe('/api/threads/thr-1/subagent-batches');
+    expect(mockFetch.mock.calls[2]?.[1]?.method).toBe('POST');
+
+    const paused = await wakerApi.pauseSubagentBatch('thr-1', 'batch-1');
+    expect(paused.status).toBe('paused');
+    expect(mockFetch.mock.calls[3]?.[0]).toBe('/api/threads/thr-1/subagent-batches/batch-1/pause');
+
+    const resumed = await wakerApi.resumeSubagentBatch('thr-1', 'batch-1');
+    expect(resumed.status).toBe('running');
+    expect(mockFetch.mock.calls[4]?.[0]).toBe('/api/threads/thr-1/subagent-batches/batch-1/resume');
+
+    const cancelled = await wakerApi.cancelSubagentBatch('thr-1', 'batch-1');
+    expect(cancelled.status).toBe('cancelled');
+    expect(mockFetch.mock.calls[5]?.[0]).toBe('/api/threads/thr-1/subagent-batches/batch-1/cancel');
+
+    const retried = await wakerApi.retrySubagentBatchItem('thr-1', 'batch-1', 'item-1');
+    expect(retried.status).toBe('running');
+    expect(mockFetch.mock.calls[6]?.[0]).toBe(
+      '/api/threads/thr-1/subagent-batches/batch-1/items/item-1/retry',
+    );
+
+    const jsonl = await wakerApi.exportSubagentBatchJsonl('thr-1', 'batch-1');
+    expect(jsonl).toContain('"item_key":"market"');
+    expect(mockFetch.mock.calls[7]?.[0]).toBe('/api/threads/thr-1/subagent-batches/batch-1/export');
   });
 });

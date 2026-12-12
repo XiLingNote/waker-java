@@ -80,6 +80,37 @@ class InMemorySchedulerAndSignalRepositoriesTest {
                 "random-id", "u1", "t1", "web", "{\"ok\":true}", "pending", 0, null, now, now)));
         assertEquals(1, outboxRepo.markSent(outId));
         assertTrue(outboxRepo.listPending(10).isEmpty());
+
+        assertEquals(
+                1,
+                taskRepo.updateTask(new ScheduledTaskRecord(
+                        "t1",
+                        "u1",
+                        "th1",
+                        "Task 1 Updated",
+                        "interval",
+                        "",
+                        null,
+                        "UTC",
+                        "Updated prompt",
+                        null,
+                        "active",
+                        null,
+                        now.plusSeconds(120),
+                        "{\"interval_seconds\":120,\"max_runs\":3,\"run_count\":0}",
+                        now,
+                        now)));
+        assertEquals("Task 1 Updated", taskRepo.findById("t1").orElseThrow().name());
+        assertEquals(
+                1,
+                taskRepo.updateScheduleAndConfigAfterRun(
+                        "t1",
+                        "completed",
+                        now.plusSeconds(120),
+                        null,
+                        "{\"interval_seconds\":120,\"max_runs\":3,\"run_count\":3}"));
+        assertEquals("completed", taskRepo.findById("t1").orElseThrow().status());
+        assertTrue(taskRepo.findById("t1").orElseThrow().notificationConfigJson().contains("\"run_count\":3"));
     }
 
     @Test

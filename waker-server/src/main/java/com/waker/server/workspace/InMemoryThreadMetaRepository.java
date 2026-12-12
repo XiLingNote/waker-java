@@ -2,6 +2,7 @@ package com.waker.server.workspace;
 
 import com.waker.common.error.ErrorCode;
 import com.waker.common.error.WakerException;
+import com.waker.storage.thread.ThreadMetaJsonHelper;
 import com.waker.storage.thread.ThreadMetaRecord;
 import com.waker.storage.thread.ThreadMetaRepository;
 import java.time.Instant;
@@ -110,6 +111,18 @@ public class InMemoryThreadMetaRepository implements ThreadMetaRepository {
     @Override
     public List<ThreadMetaRecord> listByUserFiltered(
             String userId, String projectId, String query, int limit, int offset) {
+        return listByUserFiltered(userId, projectId, query, false, false, limit, offset);
+    }
+
+    @Override
+    public List<ThreadMetaRecord> listByUserFiltered(
+            String userId,
+            String projectId,
+            String query,
+            boolean includeArchived,
+            boolean archivedOnly,
+            int limit,
+            int offset) {
         int safeLimit = Math.max(1, Math.min(limit, 200));
         int safeOffset = Math.max(0, offset);
         String trimmedProject = (projectId == null || projectId.isBlank()) ? null : projectId.trim();
@@ -118,6 +131,7 @@ public class InMemoryThreadMetaRepository implements ThreadMetaRepository {
         return store.values().stream()
                 .filter(t -> t.deletedAt() == null && Objects.equals(userId, t.userId()))
                 .filter(t -> trimmedProject == null || Objects.equals(trimmedProject, t.projectId()))
+                .filter(t -> ThreadMetaJsonHelper.matchesArchiveFilter(t, includeArchived, archivedOnly))
                 .filter(t -> lowerQuery == null
                         || (t.title() != null
                                 && t.title().toLowerCase(Locale.ROOT).contains(lowerQuery))
@@ -125,9 +139,7 @@ public class InMemoryThreadMetaRepository implements ThreadMetaRepository {
                                 && t.threadId().toLowerCase(Locale.ROOT).contains(lowerQuery))
                         || (t.metadataJson() != null
                                 && t.metadataJson().toLowerCase(Locale.ROOT).contains(lowerQuery)))
-                .sorted(Comparator.comparing(
-                                ThreadMetaRecord::updatedAt, Comparator.nullsLast(Comparator.naturalOrder()))
-                        .reversed())
+                .sorted(ThreadMetaJsonHelper.PINNED_THEN_UPDATED_DESC)
                 .skip(safeOffset)
                 .limit(safeLimit)
                 .toList();
@@ -183,6 +195,35 @@ public class InMemoryThreadMetaRepository implements ThreadMetaRepository {
                             existing.messageSeq(),
                             existing.goalStateJson(),
                             metadataJson == null || metadataJson.isBlank() ? "{}" : metadataJson,
+                            existing.deletedAt(),
+                            existing.createdAt(),
+                            Instant.now()));
+            return 1;
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    @Override
+    public int updateGoalState(String threadId, String userId, String goalStateJson) {
+        writeLock.lock();
+        try {
+            ThreadMetaRecord existing = store.get(threadId);
+            if (existing == null || existing.deletedAt() != null || !Objects.equals(userId, existing.userId())) {
+                return 0;
+            }
+            store.put(
+                    threadId,
+                    new ThreadMetaRecord(
+                            existing.threadId(),
+                            existing.userId(),
+                            existing.projectId(),
+                            existing.title(),
+                            existing.agentName(),
+                            existing.status(),
+                            existing.messageSeq(),
+                            goalStateJson == null || goalStateJson.isBlank() ? "{}" : goalStateJson,
+                            existing.metadataJson(),
                             existing.deletedAt(),
                             existing.createdAt(),
                             Instant.now()));

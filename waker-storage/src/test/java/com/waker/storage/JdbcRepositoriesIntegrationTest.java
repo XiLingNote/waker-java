@@ -97,6 +97,24 @@ class JdbcRepositoriesIntegrationTest {
         assertEquals(1, userRepository.bumpTokenVersion("u-1"));
         assertEquals(3, userRepository.findById("u-1").orElseThrow().tokenVersion());
         assertEquals(1, userRepository.listAll().size());
+        assertEquals(1, userRepository.setActive("u-1", false));
+        assertFalse(userRepository.findById("u-1").orElseThrow().active());
+        assertEquals(0, userRepository.countActiveAdmins());
+        assertEquals(1, userRepository.setActive("u-1", true));
+        assertTrue(userRepository.findById("u-1").orElseThrow().active());
+        assertEquals(1, userRepository.countActiveAdmins());
+        assertEquals(0, userRepository.setActive("missing", false));
+
+        assertEquals("{}", userRepository.findPreferencesJson("u-1").orElseThrow());
+        assertEquals(
+                1,
+                userRepository.updatePreferencesJson(
+                        "u-1", "{\"mode\":\"ultra\",\"workspace_mode\":\"research\",\"reasoning_effort\":\"high\"}"));
+        assertEquals(
+                "{\"mode\":\"ultra\",\"workspace_mode\":\"research\",\"reasoning_effort\":\"high\"}",
+                userRepository.findPreferencesJson("u-1").orElseThrow());
+        assertEquals(0, userRepository.updatePreferencesJson("missing", "{}"));
+        assertTrue(userRepository.findPreferencesJson("missing").isEmpty());
 
         PatRecord pat = new PatRecord(
                 "p-1", "u-1", "ci-bot", "wkp_1234", "digest-abc", "[\"runs:write\"]", null, null, null, t1, t1);
@@ -288,7 +306,64 @@ class JdbcRepositoriesIntegrationTest {
                 threadMetaRepository
                         .listByUserFiltered("u-1", "proj-1", "nonexistent", 20, 0)
                         .size());
+
+        // Goal persistence + pinned/archived filtering in JDBC
+        assertEquals(
+                1,
+                threadMetaRepository.updateGoalState(
+                        "th-1", "u-1", "{\"active\":true,\"objective\":\"Finish JDBC verification\"}"));
+        assertEquals(
+                "Finish JDBC verification",
+                com.waker.storage.thread.ThreadMetaJsonHelper.extractActiveGoalObjective(
+                                threadMetaRepository
+                                        .findByIdAndUser("th-1", "u-1")
+                                        .orElseThrow()
+                                        .goalStateJson())
+                        .orElse(""));
+        threadMetaRepository.create(new ThreadMetaRecord(
+                "th-2",
+                "u-1",
+                "proj-1",
+                "Pinned Thread",
+                "general-assistant",
+                "idle",
+                0L,
+                "{}",
+                "{\"pinned\":true}",
+                null,
+                now.minusSeconds(100),
+                now.minusSeconds(100)));
+        threadMetaRepository.create(new ThreadMetaRecord(
+                "th-3",
+                "u-1",
+                "proj-1",
+                "Archived Thread",
+                "general-assistant",
+                "idle",
+                0L,
+                "{}",
+                "{\"archived\":true}",
+                null,
+                now.plusSeconds(10),
+                now.plusSeconds(10)));
+        List<ThreadMetaRecord> activeList =
+                threadMetaRepository.listByUserFiltered("u-1", "proj-1", null, false, false, 20, 0);
+        assertEquals(2, activeList.size());
+        assertEquals("th-2", activeList.get(0).threadId());
+        assertEquals("th-1", activeList.get(1).threadId());
+        assertEquals(
+                3,
+                threadMetaRepository
+                        .listByUserFiltered("u-1", "proj-1", null, true, false, 20, 0)
+                        .size());
+        List<ThreadMetaRecord> archivedOnlyList =
+                threadMetaRepository.listByUserFiltered("u-1", "proj-1", null, false, true, 20, 0);
+        assertEquals(1, archivedOnlyList.size());
+        assertEquals("th-3", archivedOnlyList.get(0).threadId());
+
         assertEquals(1, threadMetaRepository.softDelete("th-1", "u-1"));
+        assertEquals(1, threadMetaRepository.softDelete("th-2", "u-1"));
+        assertEquals(1, threadMetaRepository.softDelete("th-3", "u-1"));
         assertTrue(threadMetaRepository.findById("th-1").isEmpty());
         assertTrue(threadMetaRepository
                 .listByUserFiltered("u-1", null, null, 20, 0)

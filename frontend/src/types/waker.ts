@@ -1,11 +1,20 @@
 export type WorkspaceMode = 'console' | 'research';
 
+export type AgentSessionMode = 'flash' | 'thinking' | 'pro' | 'ultra';
+
+export type ReasoningEffort = 'minimal' | 'low' | 'medium' | 'high';
+
+export type ToolApprovalMode = 'ask' | 'auto' | 'full';
+
+export type ThemePreference = 'system' | 'light' | 'dark';
+
 export type ResearchSubViewKey =
   | 'chat'
   | 'projects'
   | 'schedules'
   | 'memory'
-  | 'capabilities';
+  | 'capabilities'
+  | 'usage';
 
 export type NavViewKey =
   | 'dashboard'
@@ -15,14 +24,25 @@ export type NavViewKey =
   | 'signals'
   | 'approvals'
   | 'teams'
-  | 'capabilities';
+  | 'capabilities'
+  | 'usage';
+
+export type TokenUsagePreset = 'off' | 'summary' | 'per_turn' | 'debug';
 
 export interface UserPreferences {
   notification_enabled?: boolean | null;
   model_name?: string | null;
-  mode?: string | null;
-  reasoning_effort?: string | null;
+  mode?: AgentSessionMode | null;
+  reasoning_effort?: ReasoningEffort | null;
   locale?: string | null;
+  workspace_mode?: WorkspaceMode | null;
+  theme?: ThemePreference | null;
+}
+
+export interface RevokeSessionGrantsResult {
+  session_id: string;
+  revoked_count: number;
+  status: string;
 }
 
 export interface SetupStatus {
@@ -42,6 +62,17 @@ export interface AuthUser {
   disabled: boolean;
   oauth_provider?: string | null;
   is_active: boolean;
+  created_at: string;
+}
+
+export interface AdminUserItem {
+  id: string;
+  username: string;
+  email: string;
+  role: string;
+  system_role?: string;
+  is_active: boolean;
+  disabled?: boolean;
   created_at: string;
 }
 
@@ -193,6 +224,56 @@ export interface MemoryItem {
   content?: string;
 }
 
+export interface MemoryExportItem {
+  id?: string;
+  agent_name?: string;
+  fact_text: string;
+  confidence?: number;
+  correction_boost?: number;
+  half_life_days?: number;
+  metadata?: Record<string, unknown>;
+  last_accessed_at?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface MemoryExportBackup {
+  version: number;
+  exported_at: string;
+  user_id?: string;
+  agent_name: string;
+  count: number;
+  items: MemoryExportItem[];
+  facts?: MemoryExportItem[];
+}
+
+export interface MemoryImportPayload {
+  mode: 'replace' | 'merge';
+  agent_name?: string;
+  items: Array<{
+    agent_name?: string;
+    fact_text: string;
+    confidence?: number;
+    correction_boost?: number;
+    half_life_days?: number;
+    metadata?: Record<string, unknown>;
+  }>;
+}
+
+export interface MemoryImportResult {
+  status: string;
+  mode: 'replace' | 'merge' | string;
+  deleted_count: number;
+  imported_count: number;
+  total_count: number;
+  items: MemoryItem[];
+}
+
+export interface MemoryClearResult {
+  status: string;
+  deleted_count: number;
+}
+
 export interface UploadLimits {
   max_files: number;
   max_file_size: number;
@@ -341,22 +422,64 @@ export interface ProactiveDigest {
   updated_at: string;
 }
 
+export type ScheduledTaskScheduleType = 'cron' | 'interval' | 'once';
+
 export interface ScheduledTask {
   id: string;
   user_id: string;
   thread_id?: string | null;
   name: string;
-  schedule_type: 'cron' | 'once' | string;
+  schedule_type: ScheduledTaskScheduleType | string;
   cron_expression: string;
   run_at?: string | null;
+  interval_seconds?: number | null;
   timezone: string;
   prompt: string;
   stop_condition?: string | null;
+  max_runs?: number | null;
+  end_at?: string | null;
+  run_count?: number;
+  notification_config?: Record<string, unknown>;
   status: string;
   last_run_at?: string | null;
   next_run_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface CreateScheduledTaskPayload {
+  name: string;
+  thread_id?: string;
+  schedule_type: ScheduledTaskScheduleType;
+  cron_expression?: string;
+  run_at?: string;
+  interval_seconds?: number;
+  interval_value?: number;
+  interval_unit?: 'seconds' | 'minutes' | 'hours';
+  timezone?: string;
+  prompt: string;
+  stop_condition?: string;
+  max_runs?: number;
+  end_at?: string;
+  notification_config?: Record<string, unknown>;
+}
+
+export interface UpdateScheduledTaskPayload {
+  name?: string;
+  thread_id?: string | null;
+  schedule_type?: ScheduledTaskScheduleType;
+  cron_expression?: string;
+  run_at?: string | null;
+  interval_seconds?: number | null;
+  interval_value?: number;
+  interval_unit?: 'seconds' | 'minutes' | 'hours';
+  timezone?: string;
+  prompt?: string;
+  stop_condition?: string | null;
+  max_runs?: number | null;
+  end_at?: string | null;
+  notification_config?: Record<string, unknown>;
+  status?: 'active' | 'paused';
 }
 
 export interface ScheduledTaskRun {
@@ -569,12 +692,49 @@ export interface McpHealthReport {
   checked_at?: string;
 }
 
+export interface ThreadGoalState {
+  active: boolean;
+  objective: string;
+  set_at?: string;
+  updated_at?: string;
+}
+
+export interface ThreadGoalResponse {
+  thread_id: string;
+  active: boolean;
+  objective: string | null;
+  set_at?: string;
+  updated_at?: string;
+  goal: ThreadGoalState | null;
+}
+
+export interface ThreadCompactResult {
+  thread_id: string;
+  compacted: boolean;
+  status: string;
+  state_trimmed: boolean;
+  original_messages: number;
+  retained_messages: number;
+  removed_messages: number;
+  summary: string;
+  compacted_at: string;
+  compact_count: number;
+  message: string;
+}
+
 export interface RemoteThreadItem {
   thread_id: string;
   title: string;
   employee_id: string;
   project_id?: string | null;
   last_message_preview?: string;
+  pinned?: boolean;
+  pinned_at?: string | null;
+  archived?: boolean;
+  archived_at?: string | null;
+  goal?: ThreadGoalState | null;
+  compacted_at?: string | null;
+  compact_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -584,6 +744,8 @@ export interface UpsertThreadPayload {
   employee_id?: string;
   project_id?: string | null;
   last_message_preview?: string;
+  pinned?: boolean;
+  archived?: boolean;
 }
 
 export interface LocalThreadItem {
@@ -592,6 +754,13 @@ export interface LocalThreadItem {
   employeeId: string;
   projectId?: string;
   lastMessagePreview?: string;
+  pinned?: boolean;
+  pinnedAt?: string;
+  archived?: boolean;
+  archivedAt?: string;
+  goal?: ThreadGoalState | null;
+  compactedAt?: string;
+  compactCount?: number;
   updatedAt: string;
   messages: ChatTimelineMessage[];
 }
@@ -604,6 +773,14 @@ export interface ChatToolCall {
   finished?: boolean;
 }
 
+export interface MessageTokenUsage {
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens?: number;
+  total_tokens: number;
+  estimated?: boolean;
+}
+
 export interface ChatTimelineMessage {
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -612,7 +789,280 @@ export interface ChatTimelineMessage {
   toolCalls?: ChatToolCall[];
   runId?: string;
   ts: string;
+  durationMs?: number;
+  modelName?: string;
+  tokenUsage?: MessageTokenUsage;
   pendingApprovals?: ToolApproval[];
   feedbackRating?: number;
   feedbackComment?: string;
+}
+
+export interface UsageTotals {
+  runs: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+  estimated_runs?: number;
+}
+
+export interface DailyUsageItem {
+  date: string;
+  runs: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+}
+
+export interface ModelUsageItem {
+  model_name: string;
+  runs: number;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+}
+
+export interface UsageSummaryResponse {
+  period_days: number;
+  totals: UsageTotals;
+  daily: DailyUsageItem[];
+  models: ModelUsageItem[];
+}
+
+export interface ConsoleRunItem {
+  run_id: string;
+  thread_id: string;
+  thread_title?: string;
+  employee_id?: string;
+  status: 'completed' | 'failed' | 'running' | 'interrupted' | string;
+  raw_status?: string;
+  model_name: string;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+  estimated?: boolean;
+  duration_ms?: number | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  created_at?: string | null;
+  error_message?: string | null;
+}
+
+export interface ConsoleRunsResponse {
+  items: ConsoleRunItem[];
+  total: number;
+  page: number;
+  size: number;
+  has_more?: boolean;
+}
+
+export interface ThreadRunUsageItem {
+  run_id: string;
+  status: string;
+  model_name: string;
+  input_tokens: number;
+  output_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+  last_context_tokens?: number;
+  estimated?: boolean;
+  duration_ms?: number | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  error_message?: string | null;
+}
+
+export interface ThreadUsageResponse {
+  thread_id: string;
+  model_name: string;
+  context_window: number;
+  context_tokens: number;
+  context_percentage: number;
+  context_estimated: boolean;
+  runs_count: number;
+  totals: {
+    input_tokens: number;
+    output_tokens: number;
+    cached_tokens: number;
+    total_tokens: number;
+    estimated?: boolean;
+  };
+  latest_run: ThreadRunUsageItem | null;
+  runs: ThreadRunUsageItem[];
+}
+
+export interface WorkspaceChangeSummary {
+  total_files: number;
+  added: number;
+  modified: number;
+  uploaded?: number;
+  additions: number;
+  deletions: number;
+  ignored_sensitive: number;
+  ignored_large: number;
+}
+
+export interface WorkspaceChangeItem {
+  path: string;
+  filename: string;
+  category: 'output' | 'upload' | string;
+  status: 'added' | 'modified' | 'uploaded' | 'unchanged' | string;
+  size: number;
+  mime_type?: string;
+  sha256?: string;
+  updated_at?: string;
+  binary: boolean;
+  truncated: boolean;
+  skipped_reason?: string;
+  additions: number;
+  deletions: number;
+  summary: string;
+  diff: string;
+}
+
+export interface ThreadWorkspaceChangesResponse {
+  thread_id: string;
+  summary: WorkspaceChangeSummary;
+  changes: WorkspaceChangeItem[];
+}
+
+// ---------- Wave B5: 对话级知识库 Scope、Sidecar 与 Subagent 批处理 ----------
+
+export type KnowledgeScopeMode = 'all' | 'disabled' | 'selected';
+
+export interface KnowledgeScopeSelection {
+  mode: KnowledgeScopeMode;
+  datasetIds: string[];
+  projectIds: string[];
+}
+
+export interface KnowledgeCatalogDocument {
+  id: string;
+  project_id?: string | null;
+  name: string;
+  size_bytes: number;
+  mime_type?: string;
+  summary?: string | null;
+  updated_at?: string | null;
+}
+
+export interface KnowledgeCatalogProject {
+  id: string;
+  name: string;
+  description: string;
+  document_count: number;
+  documents: KnowledgeCatalogDocument[];
+  updated_at?: string | null;
+}
+
+export interface KnowledgeCatalogDataset {
+  id: string;
+  name: string;
+  description?: string;
+  provider: string;
+  provider_type?: string;
+  document_count?: number | null;
+  updated_at?: string | null;
+}
+
+export interface KnowledgeCatalogProvider {
+  name: string;
+  type: string;
+  enabled: boolean;
+  available: boolean;
+  capabilities: string[];
+  error?: string | null;
+  datasets: KnowledgeCatalogDataset[];
+}
+
+export interface KnowledgeCatalogResponse {
+  projects: KnowledgeCatalogProject[];
+  providers: KnowledgeCatalogProvider[];
+  datasets: KnowledgeCatalogDataset[];
+  total_projects: number;
+  total_documents: number;
+  total_datasets: number;
+  enabled_external_providers: string[];
+}
+
+export type SubagentBatchStatus =
+  | 'pending'
+  | 'running'
+  | 'paused'
+  | 'completed'
+  | 'partial_failed'
+  | 'failed'
+  | 'cancelled'
+  | string;
+
+export interface SubagentBatchItem {
+  id: string;
+  batch_id: string;
+  item_key: string;
+  role_name: string;
+  model_name?: string | null;
+  prompt: string;
+  depends_on: string[];
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | string;
+  result_summary: string;
+  error_message?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SubagentBatchSummary {
+  id: string;
+  thread_id: string;
+  run_id: string;
+  title: string;
+  status: SubagentBatchStatus;
+  summary_text: string;
+  max_concurrency: number;
+  total_items: number;
+  completed_items: number;
+  failed_items: number;
+  running_items: number;
+  pending_items: number;
+  cancelled_items: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SubagentBatchDetail extends SubagentBatchSummary {
+  items: SubagentBatchItem[];
+}
+
+export interface CreateSubagentBatchItemPayload {
+  item_key?: string;
+  role_name?: string;
+  model_name?: string;
+  prompt: string;
+  depends_on?: string[];
+}
+
+export interface CreateSubagentBatchPayload {
+  title?: string;
+  max_concurrency?: number;
+  items: CreateSubagentBatchItemPayload[];
+}
+
+export interface SidecarQuoteContext {
+  id: string;
+  text: string;
+  sourceMessageId?: string;
+}
+
+export type QueuedMessageMode = 'queue' | 'steer';
+
+export interface QueuedResearchMessage {
+  id: string;
+  promptToSend: string;
+  displayText: string;
+  mode: QueuedMessageMode;
+  createdAt: string;
 }

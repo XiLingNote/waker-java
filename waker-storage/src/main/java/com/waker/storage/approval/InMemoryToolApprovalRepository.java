@@ -150,6 +150,52 @@ public class InMemoryToolApprovalRepository implements ToolApprovalRepository {
     }
 
     @Override
+    public int revokeApprovedBySession(
+            String sessionId, String userId, String revokedBy, String reason, Instant revokedAt) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return 0;
+        }
+        Instant ts = revokedAt == null ? Instant.now() : revokedAt;
+        String safeReason = reason == null ? "" : reason;
+        boolean filterByUser = userId != null && !userId.isBlank();
+        writeLock.lock();
+        try {
+            List<ToolApprovalRecord> toRevoke = new ArrayList<>();
+            for (ToolApprovalRecord r : store.values()) {
+                if (Objects.equals(sessionId, r.sessionId())
+                        && "approved".equalsIgnoreCase(r.status())
+                        && (!filterByUser || Objects.equals(userId, r.userId()))) {
+                    toRevoke.add(r);
+                }
+            }
+            for (ToolApprovalRecord r : toRevoke) {
+                store.put(
+                        r.id(),
+                        new ToolApprovalRecord(
+                                r.id(),
+                                r.sessionId(),
+                                r.runId(),
+                                r.employeeId(),
+                                r.userId(),
+                                r.toolCallId(),
+                                r.toolName(),
+                                r.toolArgsJson(),
+                                r.riskLevel(),
+                                "revoked",
+                                revokedBy,
+                                safeReason,
+                                r.expiresAt(),
+                                r.decidedAt(),
+                                r.createdAt(),
+                                ts));
+            }
+            return toRevoke.size();
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    @Override
     public int markExpired(Instant now) {
         Instant cutoff = now == null ? Instant.now() : now;
         writeLock.lock();

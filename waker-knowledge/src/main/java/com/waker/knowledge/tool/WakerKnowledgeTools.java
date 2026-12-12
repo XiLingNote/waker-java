@@ -14,9 +14,12 @@ import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -29,6 +32,13 @@ import org.springframework.lang.Nullable;
  * {@code memory_save}, {@code memory_promote}) for registration into {@link io.agentscope.core.tool.Toolkit}.
  */
 public class WakerKnowledgeTools {
+
+    public static final String CTX_KEY_KNOWLEDGE_SCOPE_MODE = "knowledgeScopeMode";
+    public static final String CTX_KEY_KNOWLEDGE_DATASET_IDS = "knowledgeDatasetIds";
+    public static final String CTX_KEY_KNOWLEDGE_PROJECT_IDS = "knowledgeProjectIds";
+    public static final String CTX_KEY_KNOWLEDGE_SCOPE = "knowledgeScope";
+
+    private static final Set<String> EXTERNAL_KNOWLEDGE_LAYERS = Set.of("ragflow", "lightrag", "custom");
 
     private final CompositeKnowledgeGateway knowledgeGateway;
     private final DeerMemService deerMemService;
@@ -103,12 +113,30 @@ public class WakerKnowledgeTools {
             @Nullable RuntimeContext runtimeContext) {
         String effectiveUserId = resolveUserId(userId, runtimeContext);
         String callerUserId = resolveAuthoritativeUserId(runtimeContext, effectiveUserId);
+        int k = (topK == null) ? 5 : topK;
+
+        RuntimeKnowledgeScope runtimeScope = resolveRuntimeKnowledgeScope(runtimeContext);
+        if (runtimeScope.mode() == KnowledgeContracts.ScopeMode.DISABLED) {
+            return ToolResultBlock.text("Knowledge retrieval is disabled for this conversation.");
+        }
+
+        if (runtimeScope.mode() == KnowledgeContracts.ScopeMode.SELECTED) {
+            return executeSelectedScopeSearch(
+                    query,
+                    effectiveUserId,
+                    callerUserId,
+                    projectId,
+                    corpusIds,
+                    layers,
+                    k,
+                    runtimeScope);
+        }
+
         String effectiveProjectId = resolveProjectId(projectId, runtimeContext);
         List<String> effectiveCorpora = (corpusIds != null && !corpusIds.isEmpty())
                 ? corpusIds
                 : (boundAllowedCorpusIds != null ? boundAllowedCorpusIds : List.of());
         Set<String> effectiveLayers = resolveLayers(layers);
-        int k = (topK == null) ? 5 : topK;
 
         KnowledgeContracts.ScopeMode mode =
                 effectiveCorpora.isEmpty() ? KnowledgeContracts.ScopeMode.ALL : KnowledgeContracts.ScopeMode.SELECTED;
@@ -129,6 +157,119 @@ public class WakerKnowledgeTools {
             sourceArtifactSink.accept(result.sources());
         }
         return ToolResultBlock.text(result.formattedContext());
+    }
+
+    private ToolResultBlock executeSelectedScopeSearch(
+            String query,
+            String effectiveUserId,
+            String callerUserId,
+            @Nullable String requestedProjectId,
+            @Nullable List<String> requestedCorpusIds,
+            @Nullable List<String> requestedLayers,
+            int topK,
+            RuntimeKnowledgeScope runtimeScope) {
+        List<String> selectedProjects = runtimeScope.projectIds();
+        List<String> selectedDatasets = runtimeScope.datasetIds();
+        if (selectedProjects.isEmpty() && selectedDatasets.isEmpty()) {
+            return ToolResultBlock.text("No knowledge sources are selected for this conversation.");
+        }
+
+        Set<String> baseLayers = resolveLayers(requestedLayers);
+        String cleanRequestedProject = normalizeNullable(requestedProjectId);
+        List<KnowledgeContracts.RetrievalResult> partialResults = new ArrayList<>();
+
+        if (!selectedProjects.isEmpty() && layerAllows(baseLayers, "project_document")) {
+            List<String> targetProjects;
+            if (cleanRequestedProject != null) {
+                targetProjects = selectedProjects.contains(cleanRequestedProject)
+                        ? List.of(cleanRequestedProject)
+                        : List.of();
+            } else {
+                targetProjects = selectedProjects;
+            }
+            if (!targetProjects.isEmpty()) {
+                String singleProject = targetProjects.size() == 1 ? targetProjects.get(0) : null;
+                Map<String, Object> meta =
+                        targetProjects.size() > 1 ? Map.of("selected_project_ids", targetProjects) : Map.of();
+                KnowledgeContracts.KnowledgeScope projScope = new KnowledgeContracts.KnowledgeScope(
+                        effectiveUserId,
+                        callerUserId,
+                        singleProject,
+                        null,
+                        List.of(),
+                        Map.of(),
+                        Set.of("project_document"),
+                        KnowledgeContracts.ScopeMode.ALL);
+                KnowledgeContracts.KnowledgeQuery projQuery =
+                        new KnowledgeContracts.KnowledgeQuery(query, topK, projScope, "hybrid", meta);
+                partialResults.add(knowledgeGateway.retrieve(projQuery, boundAllowedCorpusIds));
+            }
+        }
+
+        if (!selectedDatasets.isEmpty()) {
+            List<String> effectiveDatasets = intersectAllowlists(selectedDatasets, requestedCorpusIds);
+            if (boundAllowedCorpusIds != null && !boundAllowedCorpusIds.isEmpty()) {
+                effectiveDatasets = intersectAllowlists(effectiveDatasets, boundAllowedCorpusIds);
+            }
+            Set<String> externalLayers = resolveExternalLayers(baseLayers);
+            if (!effectiveDatasets.isEmpty() && !externalLayers.isEmpty()) {
+                KnowledgeContracts.KnowledgeScope extScope = new KnowledgeContracts.KnowledgeScope(
+                        effectiveUserId,
+                        callerUserId,
+                        null,
+                        null,
+                        effectiveDatasets,
+                        Map.of(),
+                        externalLayers,
+                        KnowledgeContracts.ScopeMode.SELECTED);
+                partialResults.add(knowledgeGateway.retrieve(
+                        KnowledgeContracts.KnowledgeQuery.of(query, topK, extScope), boundAllowedCorpusIds));
+            }
+        }
+
+        if (partialResults.isEmpty()) {
+            return ToolResultBlock.text("No relevant knowledge found within the selected scope.");
+        }
+        if (partialResults.size() == 1) {
+            KnowledgeContracts.RetrievalResult single = partialResults.get(0);
+            if (sourceArtifactSink != null && !single.sources().isEmpty()) {
+                sourceArtifactSink.accept(single.sources());
+            }
+            return ToolResultBlock.text(single.formattedContext());
+        }
+
+        List<KnowledgeContracts.KnowledgeSource> mergedSources = new ArrayList<>();
+        Set<String> seenSourceKeys = new LinkedHashSet<>();
+        StringBuilder mergedText = new StringBuilder();
+        for (KnowledgeContracts.RetrievalResult part : partialResults) {
+            for (KnowledgeContracts.KnowledgeSource src : part.sources()) {
+                String key = (src.providerName() == null ? "" : src.providerName())
+                        + "::"
+                        + (src.corpusId() == null ? "" : src.corpusId())
+                        + "::"
+                        + (src.documentId() == null ? "" : src.documentId())
+                        + "::"
+                        + (src.title() == null ? "" : src.title());
+                if (seenSourceKeys.add(key)) {
+                    mergedSources.add(src);
+                }
+            }
+            if (!part.hits().isEmpty()
+                    && part.formattedContext() != null
+                    && !part.formattedContext().isBlank()) {
+                if (!mergedText.isEmpty()) {
+                    mergedText.append("\n\n");
+                }
+                mergedText.append(part.formattedContext().trim());
+            }
+        }
+        if (sourceArtifactSink != null && !mergedSources.isEmpty()) {
+            sourceArtifactSink.accept(List.copyOf(mergedSources));
+        }
+        if (mergedText.isEmpty()) {
+            return ToolResultBlock.text("No relevant knowledge found within the selected scope.");
+        }
+        return ToolResultBlock.text(mergedText.toString());
     }
 
     @Tool(
@@ -333,5 +474,118 @@ public class WakerKnowledgeTools {
         }
         String trimmed = raw.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static RuntimeKnowledgeScope resolveRuntimeKnowledgeScope(@Nullable RuntimeContext runtimeContext) {
+        if (runtimeContext == null) {
+            return RuntimeKnowledgeScope.ALL;
+        }
+        String modeRaw = normalizeNullable(asString(runtimeContext.get(CTX_KEY_KNOWLEDGE_SCOPE_MODE)));
+        List<String> datasetIds = extractStringList(runtimeContext.get(CTX_KEY_KNOWLEDGE_DATASET_IDS));
+        List<String> projectIds = extractStringList(runtimeContext.get(CTX_KEY_KNOWLEDGE_PROJECT_IDS));
+
+        Object rawMap = runtimeContext.get(CTX_KEY_KNOWLEDGE_SCOPE);
+        if (rawMap instanceof Map<?, ?> scopeMap) {
+            if (modeRaw == null) {
+                modeRaw = normalizeNullable(asString(scopeMap.get("mode")));
+            }
+            if (datasetIds.isEmpty()) {
+                Object ds = scopeMap.containsKey("datasetIds")
+                        ? scopeMap.get("datasetIds")
+                        : scopeMap.get("dataset_ids");
+                datasetIds = extractStringList(ds);
+            }
+            if (projectIds.isEmpty()) {
+                Object ps = scopeMap.containsKey("projectIds")
+                        ? scopeMap.get("projectIds")
+                        : scopeMap.get("project_ids");
+                projectIds = extractStringList(ps);
+            }
+        }
+
+        if (modeRaw == null) {
+            return RuntimeKnowledgeScope.ALL;
+        }
+        try {
+            KnowledgeContracts.ScopeMode parsedMode = KnowledgeContracts.ScopeMode.parse(modeRaw);
+            return new RuntimeKnowledgeScope(parsedMode, datasetIds, projectIds);
+        } catch (IllegalArgumentException ex) {
+            return RuntimeKnowledgeScope.ALL;
+        }
+    }
+
+    private static boolean layerAllows(Set<String> baseLayers, String layer) {
+        return baseLayers.isEmpty() || baseLayers.contains(layer.toLowerCase(Locale.ROOT));
+    }
+
+    private static Set<String> resolveExternalLayers(Set<String> baseLayers) {
+        if (baseLayers.isEmpty()) {
+            return EXTERNAL_KNOWLEDGE_LAYERS;
+        }
+        Set<String> filtered = new LinkedHashSet<>();
+        for (String layer : baseLayers) {
+            if (!"project_document".equals(layer)) {
+                filtered.add(layer);
+            }
+        }
+        return Set.copyOf(filtered);
+    }
+
+    private static List<String> intersectAllowlists(List<String> allowed, @Nullable List<String> requested) {
+        if (allowed == null || allowed.isEmpty()) {
+            return List.of();
+        }
+        if (requested == null || requested.isEmpty()) {
+            return allowed;
+        }
+        Set<String> requestedSet = new LinkedHashSet<>();
+        for (String item : requested) {
+            String clean = normalizeNullable(item);
+            if (clean != null) {
+                requestedSet.add(clean);
+            }
+        }
+        if (requestedSet.isEmpty()) {
+            return allowed;
+        }
+        List<String> result = new ArrayList<>();
+        for (String item : allowed) {
+            if (requestedSet.contains(item)) {
+                result.add(item);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private static List<String> extractStringList(@Nullable Object raw) {
+        if (raw == null) {
+            return List.of();
+        }
+        Set<String> out = new LinkedHashSet<>();
+        if (raw instanceof Collection<?> col) {
+            for (Object item : col) {
+                String clean = normalizeNullable(asString(item));
+                if (clean != null) {
+                    out.add(clean);
+                }
+            }
+        } else if (raw instanceof String s) {
+            String clean = normalizeNullable(s);
+            if (clean != null) {
+                out.add(clean);
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    @Nullable
+    private static String asString(@Nullable Object raw) {
+        return raw == null ? null : String.valueOf(raw);
+    }
+
+    private record RuntimeKnowledgeScope(
+            KnowledgeContracts.ScopeMode mode, List<String> datasetIds, List<String> projectIds) {
+        static final RuntimeKnowledgeScope ALL =
+                new RuntimeKnowledgeScope(KnowledgeContracts.ScopeMode.ALL, List.of(), List.of());
     }
 }

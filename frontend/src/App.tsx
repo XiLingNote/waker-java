@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeftRight,
+  BarChart3,
   BellRing,
   Command,
   Cpu,
@@ -38,8 +39,19 @@ import { EmployeesPage } from './pages/EmployeesPage';
 import { ProactiveSignalsPage } from './pages/ProactiveSignalsPage';
 import { PublicSharePage, extractPublicShareToken } from './pages/PublicSharePage';
 import { TeamsPage } from './pages/TeamsPage';
+import { TokenUsagePage } from './pages/TokenUsagePage';
 import { WorkspacePage } from './pages/WorkspacePage';
-import type { NavViewKey, WorkspaceMode } from './types/waker';
+import type { NavViewKey, ThemePreference, WorkspaceMode } from './types/waker';
+import {
+  LOCALE_STORAGE_KEY,
+  THEME_STORAGE_KEY,
+  parseLocalePreference,
+  parseThemePreference,
+  readStoredLocalePreference,
+  readStoredThemePreference,
+  resolveEffectiveDark,
+  type LocalePreference,
+} from './utils/settingsHelpers';
 
 interface NavItem {
   key: NavViewKey;
@@ -52,6 +64,7 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: '开始与概览', section: '工作台', icon: Home },
   { key: 'chat', label: 'AG-UI 对话台', section: '工作台', icon: MessageSquare },
   { key: 'workspace', label: '项目工作区', section: '工作台', icon: FolderKanban },
+  { key: 'usage', label: 'Token 用量', section: '治理与协同', icon: BarChart3 },
   { key: 'approvals', label: 'HITL 审批中心', section: '治理与协同', icon: ShieldAlert },
   { key: 'signals', label: '主动感知与简报', section: '治理与协同', icon: BellRing },
   { key: 'teams', label: '多员工协同', section: '治理与协同', icon: GitMerge },
@@ -67,6 +80,9 @@ export function App() {
 
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(() => {
     try {
+      if (typeof window !== 'undefined' && window.location.pathname === '/workspace/usage') {
+        return 'research';
+      }
       return parseWorkspaceMode(localStorage.getItem(WORKSPACE_MODE_STORAGE_KEY)) ?? 'console';
     } catch {
       return 'console';
@@ -75,7 +91,16 @@ export function App() {
   const modeHydratedRef = useRef(false);
   const [view, setView] = useState<NavViewKey>('dashboard');
   const [chatDraft, setChatDraft] = useState<ChatLaunchDraft | null>(null);
-  const [dark, setDark] = useState(() => localStorage.getItem('waker-theme') === 'dark');
+  const [themePreference, setThemePreference] = useState<ThemePreference>(() =>
+    readStoredThemePreference(),
+  );
+  const [systemDark, setSystemDark] = useState<boolean>(() => resolveEffectiveDark('system'));
+  const dark = themePreference === 'system' ? systemDark : themePreference === 'dark';
+  const themeHydratedRef = useRef(false);
+  const [localePreference, setLocalePreference] = useState<LocalePreference>(() =>
+    readStoredLocalePreference(),
+  );
+  const localeHydratedRef = useRef(false);
   const [collapsed, setCollapsed] = useState(
     () => localStorage.getItem('waker-sidebar-collapsed') === '1',
   );
@@ -135,9 +160,31 @@ export function App() {
   });
 
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    setSystemDark(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
-    localStorage.setItem('waker-theme', dark ? 'dark' : 'light');
-  }, [dark]);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, themePreference);
+    } catch {
+      // Ignore storage unavailability
+    }
+  }, [dark, themePreference]);
+
+  useEffect(() => {
+    document.documentElement.lang = localePreference;
+    try {
+      localStorage.setItem(LOCALE_STORAGE_KEY, localePreference);
+    } catch {
+      // Ignore storage unavailability
+    }
+  }, [localePreference]);
 
   useEffect(() => {
     localStorage.setItem('waker-sidebar-collapsed', collapsed ? '1' : '0');
@@ -145,7 +192,7 @@ export function App() {
 
   useEffect(() => {
     if (modeHydratedRef.current) return;
-    const remoteMode = parseWorkspaceMode(userPreferences?.mode);
+    const remoteMode = parseWorkspaceMode(userPreferences?.workspace_mode);
     if (remoteMode) {
       modeHydratedRef.current = true;
       setWorkspaceMode(remoteMode);
@@ -157,6 +204,56 @@ export function App() {
     }
   }, [userPreferences]);
 
+  useEffect(() => {
+    if (themeHydratedRef.current) return;
+    const remoteTheme = parseThemePreference(userPreferences?.theme);
+    if (remoteTheme) {
+      themeHydratedRef.current = true;
+      setThemePreference(remoteTheme);
+    }
+  }, [userPreferences]);
+
+  useEffect(() => {
+    if (localeHydratedRef.current) return;
+    const remoteLocale = parseLocalePreference(userPreferences?.locale);
+    if (remoteLocale) {
+      localeHydratedRef.current = true;
+      setLocalePreference(remoteLocale);
+    }
+  }, [userPreferences]);
+
+  const handleThemePreferenceChange = (nextTheme: ThemePreference) => {
+    themeHydratedRef.current = true;
+    setThemePreference(nextTheme);
+  };
+
+  const handleLocalePreferenceChange = (nextLocale: LocalePreference) => {
+    localeHydratedRef.current = true;
+    setLocalePreference(nextLocale);
+  };
+
+  const handleToggleDark = () => {
+    themeHydratedRef.current = true;
+    const nextTheme: ThemePreference = dark ? 'light' : 'dark';
+    setThemePreference(nextTheme);
+    if (isAuthenticated) {
+      void wakerApi
+        .patchPreferences({ theme: nextTheme }, currentUser?.id)
+        .then((ok) => {
+          if (ok) {
+            void queryClient.invalidateQueries({ queryKey: ['auth-preferences'] });
+          }
+        });
+    }
+  };
+
+  const handleNavigateToEmployees = () => {
+    if (workspaceMode !== 'console') {
+      handleWorkspaceModeChange('console');
+    }
+    setView('employees');
+  };
+
   const handleWorkspaceModeChange = (nextMode: WorkspaceMode) => {
     modeHydratedRef.current = true;
     setWorkspaceMode(nextMode);
@@ -164,6 +261,15 @@ export function App() {
       localStorage.setItem(WORKSPACE_MODE_STORAGE_KEY, nextMode);
     } catch {
       // Ignore storage unavailability
+    }
+    if (isAuthenticated) {
+      void wakerApi
+        .patchPreferences({ workspace_mode: nextMode }, currentUser?.id)
+        .then((ok) => {
+          if (ok) {
+            void queryClient.invalidateQueries({ queryKey: ['auth-preferences'] });
+          }
+        });
     }
   };
 
@@ -175,6 +281,17 @@ export function App() {
 
   useEffect(() => {
     const onAuthReq = () => setAuthRequired(true);
+    window.addEventListener('waker:auth-required', onAuthReq);
+    return () => {
+      window.removeEventListener('waker:auth-required', onAuthReq);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (workspaceMode !== 'console') {
+      setCmdOpen(false);
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -184,13 +301,11 @@ export function App() {
         setCmdOpen(false);
       }
     };
-    window.addEventListener('waker:auth-required', onAuthReq);
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('waker:auth-required', onAuthReq);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, []);
+  }, [workspaceMode]);
 
   const launchChat = (draft?: {
     employeeId?: string;
@@ -220,6 +335,8 @@ export function App() {
   const handleLogout = async () => {
     await wakerApi.logout();
     modeHydratedRef.current = false;
+    themeHydratedRef.current = false;
+    localeHydratedRef.current = false;
     setAuthRequired(true);
     notify('已退出控制台登录', 'info');
     void queryClient.clear();
@@ -253,7 +370,7 @@ export function App() {
       <PublicSharePage
         shareToken={publicShareToken}
         dark={dark}
-        onToggleDark={() => setDark((d) => !d)}
+        onToggleDark={() => setThemePreference(dark ? 'light' : 'dark')}
         onBackHome={handleExitPublicShare}
       />
     );
@@ -264,7 +381,7 @@ export function App() {
       <>
         <ResearchWorkbenchShell
           dark={dark}
-          onToggleDark={() => setDark((d) => !d)}
+          onToggleDark={handleToggleDark}
           authEnabled={authEnabled}
           isAuthenticated={isAuthenticated}
           health={health}
@@ -279,6 +396,11 @@ export function App() {
           initialTab={settingsTab}
           workspaceMode={workspaceMode}
           onWorkspaceModeChange={handleWorkspaceModeChange}
+          themePreference={themePreference}
+          onThemePreferenceChange={handleThemePreferenceChange}
+          localePreference={localePreference}
+          onLocalePreferenceChange={handleLocalePreferenceChange}
+          onNavigateToEmployees={handleNavigateToEmployees}
           onClose={() => setSettingsOpen(false)}
         />
         <AuthModal
@@ -437,7 +559,7 @@ export function App() {
             )}
             <button
               type="button"
-              onClick={() => setDark((d) => !d)}
+              onClick={handleToggleDark}
               className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 hover:bg-[var(--bg-subtle)]"
             >
               {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
@@ -539,6 +661,13 @@ export function App() {
           )}
           {view === 'teams' && <TeamsPage />}
           {view === 'capabilities' && <CapabilitiesMemoryPage />}
+          {view === 'usage' && (
+            <TokenUsagePage
+              onOpenThread={({ threadId, employeeId }) =>
+                launchChat({ sessionId: threadId, employeeId })
+              }
+            />
+          )}
         </main>
       </div>
 
@@ -547,6 +676,11 @@ export function App() {
         initialTab={settingsTab}
         workspaceMode={workspaceMode}
         onWorkspaceModeChange={handleWorkspaceModeChange}
+        themePreference={themePreference}
+        onThemePreferenceChange={handleThemePreferenceChange}
+        localePreference={localePreference}
+        onLocalePreferenceChange={handleLocalePreferenceChange}
+        onNavigateToEmployees={handleNavigateToEmployees}
         onClose={() => setSettingsOpen(false)}
       />
 

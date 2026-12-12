@@ -15,7 +15,7 @@ export function loadLocalThreads(): LocalThreadItem[] {
     const raw = localStorage.getItem(THREADS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? (parsed as LocalThreadItem[]) : [];
+    return Array.isArray(parsed) ? sortThreadsForDisplay(parsed as LocalThreadItem[]) : [];
   } catch {
     return [];
   }
@@ -51,10 +51,44 @@ function parseTimestamp(iso?: string): number {
 }
 
 /**
+ * 统一线程展示排序：置顶会话优先排在前面，同组内按 updatedAt 倒序排列。
+ */
+export function sortThreadsForDisplay(threads: readonly LocalThreadItem[]): LocalThreadItem[] {
+  return [...threads].sort((a, b) => {
+    const aPinned = Boolean(a.pinned);
+    const bPinned = Boolean(b.pinned);
+    if (aPinned !== bPinned) {
+      return aPinned ? -1 : 1;
+    }
+    const timeDiff = parseTimestamp(b.updatedAt) - parseTimestamp(a.updatedAt);
+    if (timeDiff !== 0) {
+      return timeDiff;
+    }
+    return a.threadId.localeCompare(b.threadId);
+  });
+}
+
+/**
+ * 按近期/已归档分区筛选线程，并保持置顶优先与时间倒序。
+ */
+export function filterThreadsByArchiveState(
+  threads: readonly LocalThreadItem[],
+  mode: 'active' | 'archived' | 'all',
+): LocalThreadItem[] {
+  const filtered = threads.filter((t) => {
+    const isArchived = Boolean(t.archived);
+    if (mode === 'active') return !isArchived;
+    if (mode === 'archived') return isArchived;
+    return true;
+  });
+  return sortThreadsForDisplay(filtered);
+}
+
+/**
  * 将后端持久化的线程列表与本地缓存合并去重：
  * - 保留本地已缓存的 messages 时间线；
- * - 两端均有记录时以 updatedAt 较新的一方为准，若远端已有自定义标题且本地仍为默认标题则优先采纳远端标题；
- * - 最终按 updatedAt 倒序排列。
+ * - 同步置顶、归档、目标、压缩元信息；
+ * - 最终按「置顶优先 + updatedAt 倒序」排列。
  */
 export function mergeRemoteThreads(
   localThreads: LocalThreadItem[],
@@ -74,6 +108,14 @@ export function mergeRemoteThreads(
     const remoteEmployeeId = (remote.employee_id || '').trim() || 'general-assistant';
     const remoteProjectId = remote.project_id ? remote.project_id.trim() : undefined;
     const remotePreview = (remote.last_message_preview || '').trim() || undefined;
+    const remotePinned = typeof remote.pinned === 'boolean' ? remote.pinned : undefined;
+    const remotePinnedAt = remote.pinned_at || undefined;
+    const remoteArchived = typeof remote.archived === 'boolean' ? remote.archived : undefined;
+    const remoteArchivedAt = remote.archived_at || undefined;
+    const remoteGoal = remote.goal !== undefined ? remote.goal : undefined;
+    const remoteCompactedAt = remote.compacted_at || undefined;
+    const remoteCompactCount =
+      typeof remote.compact_count === 'number' ? remote.compact_count : undefined;
 
     const existing = byId.get(remote.thread_id);
     if (!existing) {
@@ -83,6 +125,13 @@ export function mergeRemoteThreads(
         employeeId: remoteEmployeeId,
         projectId: remoteProjectId,
         lastMessagePreview: remotePreview,
+        pinned: Boolean(remotePinned),
+        pinnedAt: remotePinned ? remotePinnedAt : undefined,
+        archived: Boolean(remoteArchived),
+        archivedAt: remoteArchived ? remoteArchivedAt : undefined,
+        goal: remoteGoal ?? null,
+        compactedAt: remoteCompactedAt,
+        compactCount: remoteCompactCount,
         updatedAt: remoteUpdatedAt,
         messages: [],
       });
@@ -100,6 +149,23 @@ export function mergeRemoteThreads(
         employeeId: remoteEmployeeId || existing.employeeId,
         projectId: remoteProjectId,
         lastMessagePreview: remotePreview || existing.lastMessagePreview,
+        pinned: remotePinned !== undefined ? remotePinned : existing.pinned,
+        pinnedAt:
+          remotePinned !== undefined
+            ? remotePinned
+              ? remotePinnedAt
+              : undefined
+            : existing.pinnedAt,
+        archived: remoteArchived !== undefined ? remoteArchived : existing.archived,
+        archivedAt:
+          remoteArchived !== undefined
+            ? remoteArchived
+              ? remoteArchivedAt
+              : undefined
+            : existing.archivedAt,
+        goal: remoteGoal !== undefined ? remoteGoal : existing.goal,
+        compactedAt: remoteCompactedAt ?? existing.compactedAt,
+        compactCount: remoteCompactCount ?? existing.compactCount,
         updatedAt: remoteUpdatedAt,
       });
     } else {
@@ -109,13 +175,18 @@ export function mergeRemoteThreads(
         employeeId: existing.employeeId || remoteEmployeeId,
         projectId: existing.projectId ?? remoteProjectId,
         lastMessagePreview: existing.lastMessagePreview || remotePreview,
+        pinned: existing.pinned !== undefined ? existing.pinned : Boolean(remotePinned),
+        pinnedAt: existing.pinnedAt ?? (remotePinned ? remotePinnedAt : undefined),
+        archived: existing.archived !== undefined ? existing.archived : Boolean(remoteArchived),
+        archivedAt: existing.archivedAt ?? (remoteArchived ? remoteArchivedAt : undefined),
+        goal: existing.goal !== undefined ? existing.goal : (remoteGoal ?? null),
+        compactedAt: existing.compactedAt ?? remoteCompactedAt,
+        compactCount: existing.compactCount ?? remoteCompactCount,
       });
     }
   }
 
-  return Array.from(byId.values()).sort(
-    (a, b) => parseTimestamp(b.updatedAt) - parseTimestamp(a.updatedAt),
-  );
+  return sortThreadsForDisplay(Array.from(byId.values()));
 }
 
 /**
@@ -124,7 +195,14 @@ export function mergeRemoteThreads(
 export async function syncThreadToServer(
   thread: Pick<
     LocalThreadItem,
-    'threadId' | 'title' | 'employeeId' | 'projectId' | 'messages' | 'lastMessagePreview'
+    | 'threadId'
+    | 'title'
+    | 'employeeId'
+    | 'projectId'
+    | 'messages'
+    | 'lastMessagePreview'
+    | 'pinned'
+    | 'archived'
   > & { updatedAt?: string },
   options?: { includeProjectId?: boolean },
 ): Promise<void> {
@@ -137,10 +215,51 @@ export async function syncThreadToServer(
   if (options?.includeProjectId !== false) {
     payload.project_id = thread.projectId ? thread.projectId : null;
   }
+  if (typeof thread.pinned === 'boolean') {
+    payload.pinned = thread.pinned;
+  }
+  if (typeof thread.archived === 'boolean') {
+    payload.archived = thread.archived;
+  }
   try {
     await wakerApi.upsertThread(thread.threadId, payload);
   } catch {
     // 离线或未登录时优雅降级，保留本地状态
+  }
+}
+
+/**
+ * 静默同步置顶状态至后端，失败时优雅降级不阻断本地交互。
+ */
+export async function syncThreadPinToServer(threadId: string, pinned: boolean): Promise<void> {
+  if (!threadId) return;
+  try {
+    await wakerApi.pinThread(threadId, pinned);
+  } catch {
+    try {
+      await wakerApi.upsertThread(threadId, { pinned });
+    } catch {
+      // 忽略离线降级错误
+    }
+  }
+}
+
+/**
+ * 静默同步归档状态至后端，失败时优雅降级不阻断本地交互。
+ */
+export async function syncThreadArchiveToServer(
+  threadId: string,
+  archived: boolean,
+): Promise<void> {
+  if (!threadId) return;
+  try {
+    await wakerApi.archiveThread(threadId, archived);
+  } catch {
+    try {
+      await wakerApi.upsertThread(threadId, { archived });
+    } catch {
+      // 忽略离线降级错误
+    }
   }
 }
 

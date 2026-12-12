@@ -3,14 +3,25 @@ import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 type ToastTone = 'ok' | 'error' | 'info';
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
+export interface ToastOptions {
+  action?: ToastAction;
+  durationMs?: number;
+}
+
 interface ToastItem {
   id: number;
   message: string;
   tone: ToastTone;
+  action?: ToastAction;
 }
 
 interface ToastContextValue {
-  notify: (message: string, tone?: ToastTone) => void;
+  notify: (message: string, tone?: ToastTone, options?: ToastOptions) => void;
 }
 
 const ToastContext = createContext<ToastContextValue>({ notify: () => {} });
@@ -22,15 +33,21 @@ export function useToast() {
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
 
-  const notify = useCallback((message: string, tone: ToastTone = 'ok') => {
-    const id = Date.now() + Math.random();
-    setItems((prev) => [...prev, { id, message, tone }]);
-    setTimeout(() => {
-      setItems((prev) => prev.filter((it) => it.id !== id));
-    }, 3800);
+  const dismiss = useCallback((id: number) => {
+    setItems((prev) => prev.filter((it) => it.id !== id));
   }, []);
 
-  const dismiss = (id: number) => setItems((prev) => prev.filter((it) => it.id !== id));
+  const notify = useCallback(
+    (message: string, tone: ToastTone = 'ok', options?: ToastOptions) => {
+      const id = Date.now() + Math.random();
+      const duration = options?.durationMs ?? (options?.action ? 5600 : 3800);
+      setItems((prev) => [...prev, { id, message, tone, action: options?.action }]);
+      window.setTimeout(() => {
+        setItems((prev) => prev.filter((it) => it.id !== id));
+      }, duration);
+    },
+    [],
+  );
 
   return (
     <ToastContext.Provider value={{ notify }}>
@@ -55,6 +72,18 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
             )}
             <span className="flex-1 leading-snug">{item.message}</span>
+            {item.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  item.action?.onClick();
+                  dismiss(item.id);
+                }}
+                className="shrink-0 rounded-md border border-current/25 px-2 py-0.5 text-xs font-semibold transition hover:bg-black/5 dark:hover:bg-white/10"
+              >
+                {item.action.label}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => dismiss(item.id)}

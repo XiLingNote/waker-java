@@ -6,6 +6,9 @@ import com.waker.common.error.WakerException;
 import com.waker.common.json.JsonUtils;
 import com.waker.common.limiter.PriorityLlmLimiter;
 import com.waker.runtime.agent.DigitalEmployeeAgentFactory;
+import com.waker.runtime.agent.RunRecorder;
+import com.waker.runtime.agent.RunUsageAccumulator;
+import com.waker.runtime.agent.WakerSessionContextHook;
 import com.waker.runtime.llm.LlmPriorityContext;
 import com.waker.storage.approval.ToolApprovalRecord;
 import com.waker.storage.approval.ToolApprovalRepository;
@@ -41,11 +44,20 @@ public class HitlExecutionService {
 
     private final DigitalEmployeeAgentFactory agentFactory;
     private final ToolApprovalRepository approvalRepository;
+    private final RunRecorder runRecorder;
     private final ConcurrentHashMap<String, StagedRunState> stagedRuns = new ConcurrentHashMap<>();
 
     public HitlExecutionService(DigitalEmployeeAgentFactory agentFactory, ToolApprovalRepository approvalRepository) {
+        this(agentFactory, approvalRepository, null);
+    }
+
+    public HitlExecutionService(
+            DigitalEmployeeAgentFactory agentFactory,
+            ToolApprovalRepository approvalRepository,
+            RunRecorder runRecorder) {
         this.agentFactory = Objects.requireNonNull(agentFactory, "agentFactory must not be null");
         this.approvalRepository = Objects.requireNonNull(approvalRepository, "approvalRepository must not be null");
+        this.runRecorder = runRecorder;
     }
 
     public HitlExecutionResult executeWithHitl(String employeeId, String sessionId, String userId, String prompt) {
@@ -81,21 +93,52 @@ public class HitlExecutionService {
                 .build();
 
         HarnessAgent agent = agentFactory.getOrCreateAgent(resolvedEmployeeId);
+        Instant startedAt = Instant.now();
+        RunUsageAccumulator usageAcc = new RunUsageAccumulator();
         RuntimeContext runtimeContext = RuntimeContext.builder()
                 .sessionId(resolvedSessionId)
                 .userId(resolvedUserId)
+                .put(WakerSessionContextHook.CTX_KEY_RUN_ID, runId)
+                .put(WakerSessionContextHook.CTX_KEY_RUN_USAGE_ACCUMULATOR, usageAcc)
                 .build();
 
-        Msg reply = LlmPriorityContext.withPriority(
-                effectivePriority,
-                () -> HitlApprovalContext.withContext(hitlCtx, () -> agent.call(prompt, runtimeContext)
-                        .contextWrite(HitlApprovalContext.reactorContext(hitlCtx))
-                        .contextWrite(LlmPriorityContext.reactorContext(effectivePriority))
-                        .block()));
+        Msg reply;
+        try {
+            reply = LlmPriorityContext.withPriority(
+                    effectivePriority,
+                    () -> HitlApprovalContext.withContext(hitlCtx, () -> agent.call(prompt, runtimeContext)
+                            .contextWrite(HitlApprovalContext.reactorContext(hitlCtx))
+                            .contextWrite(LlmPriorityContext.reactorContext(effectivePriority))
+                            .block()));
+        } catch (RuntimeException ex) {
+            recordFallbackRunIfNeeded(
+                    usageAcc,
+                    runId,
+                    resolvedSessionId,
+                    resolvedUserId,
+                    resolvedEmployeeId,
+                    "failed",
+                    prompt,
+                    null,
+                    startedAt,
+                    ex);
+            throw ex;
+        }
 
         List<ToolApprovalRecord> pending = hitlCtx.pendingApprovals();
         if (!pending.isEmpty()
                 || (reply != null && reply.getGenerateReason() == GenerateReason.REASONING_STOP_REQUESTED)) {
+            recordFallbackRunIfNeeded(
+                    usageAcc,
+                    runId,
+                    resolvedSessionId,
+                    resolvedUserId,
+                    resolvedEmployeeId,
+                    "interrupted",
+                    prompt,
+                    reply,
+                    startedAt,
+                    null);
             if (pending.isEmpty()) {
                 pending = approvalRepository.listBySession(resolvedSessionId).stream()
                         .filter(r -> Objects.equals(runId, r.runId()) && r.isPending())
@@ -123,6 +166,17 @@ public class HitlExecutionService {
                     false);
         }
 
+        recordFallbackRunIfNeeded(
+                usageAcc,
+                runId,
+                resolvedSessionId,
+                resolvedUserId,
+                resolvedEmployeeId,
+                "completed",
+                prompt,
+                reply,
+                startedAt,
+                null);
         return new HitlExecutionResult(
                 HitlExecutionResult.Status.COMPLETED,
                 resolvedSessionId,
@@ -145,6 +199,31 @@ public class HitlExecutionService {
 
     public int expirePending(Instant now) {
         return approvalRepository.markExpired(now == null ? Instant.now() : now);
+    }
+
+    public int revokeSessionGrants(String sessionId, String scopedUserId, String actorUserId) {
+        if (!hasText(sessionId)) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "sessionId must not be blank");
+        }
+        String trimmedSessionId = sessionId.trim();
+        String actor = hasText(actorUserId) ? actorUserId.trim() : "user";
+        int revoked = approvalRepository.revokeApprovedBySession(
+                trimmedSessionId, scopedUserId, actor, "Session approval grants revoked", Instant.now());
+        String prefix = trimmedSessionId + "::";
+        for (String runKey : List.copyOf(stagedRuns.keySet())) {
+            if (runKey.startsWith(prefix)) {
+                StagedRunState staged = stagedRuns.get(runKey);
+                if (staged != null) {
+                    staged.lock.lock();
+                    try {
+                        staged.approvedToolCallIds.clear();
+                    } finally {
+                        staged.lock.unlock();
+                    }
+                }
+            }
+        }
+        return revoked;
     }
 
     private HitlExecutionResult decideAndResume(
@@ -260,6 +339,14 @@ public class HitlExecutionService {
 
         String resumeRunId =
                 "run-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        Instant resumeStartedAt = Instant.now();
+        RunUsageAccumulator resumeAcc = new RunUsageAccumulator();
+        RuntimeContext resumeRuntimeContext = RuntimeContext.builder()
+                .sessionId(decidedRecord.sessionId())
+                .userId(decidedRecord.userId())
+                .put(WakerSessionContextHook.CTX_KEY_RUN_ID, resumeRunId)
+                .put(WakerSessionContextHook.CTX_KEY_RUN_USAGE_ACCUMULATOR, resumeAcc)
+                .build();
         HitlApprovalContext resumeCtx = HitlApprovalContext.builder()
                 .sessionId(decidedRecord.sessionId())
                 .runId(resumeRunId)
@@ -273,16 +360,44 @@ public class HitlExecutionService {
         PriorityLlmLimiter.Priority effectivePriority =
                 priority == null ? PriorityLlmLimiter.Priority.FOREGROUND : priority;
 
-        Msg reply = LlmPriorityContext.withPriority(
-                effectivePriority,
-                () -> HitlApprovalContext.withContext(resumeCtx, () -> agent.call(messagesToResume, runtimeContext)
-                        .contextWrite(HitlApprovalContext.reactorContext(resumeCtx))
-                        .contextWrite(LlmPriorityContext.reactorContext(effectivePriority))
-                        .block()));
+        Msg reply;
+        try {
+            reply = LlmPriorityContext.withPriority(
+                    effectivePriority,
+                    () -> HitlApprovalContext.withContext(
+                            resumeCtx, () -> agent.call(messagesToResume, resumeRuntimeContext)
+                                    .contextWrite(HitlApprovalContext.reactorContext(resumeCtx))
+                                    .contextWrite(LlmPriorityContext.reactorContext(effectivePriority))
+                                    .block()));
+        } catch (RuntimeException ex) {
+            recordFallbackRunIfNeeded(
+                    resumeAcc,
+                    resumeRunId,
+                    decidedRecord.sessionId(),
+                    decidedRecord.userId(),
+                    decidedRecord.employeeId(),
+                    "failed",
+                    null,
+                    null,
+                    resumeStartedAt,
+                    ex);
+            throw ex;
+        }
 
         List<ToolApprovalRecord> newPending = resumeCtx.pendingApprovals();
         if (!newPending.isEmpty()
                 || (reply != null && reply.getGenerateReason() == GenerateReason.REASONING_STOP_REQUESTED)) {
+            recordFallbackRunIfNeeded(
+                    resumeAcc,
+                    resumeRunId,
+                    decidedRecord.sessionId(),
+                    decidedRecord.userId(),
+                    decidedRecord.employeeId(),
+                    "interrupted",
+                    null,
+                    reply,
+                    resumeStartedAt,
+                    null);
             if (!carriedInterruptOn.isEmpty()) {
                 String nextRunKey = decidedRecord.sessionId() + "::" + resumeRunId;
                 StagedRunState nextStaged = stagedRuns.computeIfAbsent(nextRunKey, ignored -> new StagedRunState());
@@ -305,6 +420,17 @@ public class HitlExecutionService {
                     approve);
         }
 
+        recordFallbackRunIfNeeded(
+                resumeAcc,
+                resumeRunId,
+                decidedRecord.sessionId(),
+                decidedRecord.userId(),
+                decidedRecord.employeeId(),
+                approve ? "completed" : "interrupted",
+                null,
+                reply,
+                resumeStartedAt,
+                null);
         HitlExecutionResult.Status finalStatus =
                 approve ? HitlExecutionResult.Status.COMPLETED : HitlExecutionResult.Status.REJECTED;
         return new HitlExecutionResult(
@@ -367,6 +493,53 @@ public class HitlExecutionService {
             return parsed == null ? Map.of() : parsed;
         } catch (Exception ex) {
             return Map.of();
+        }
+    }
+
+    private void recordFallbackRunIfNeeded(
+            RunUsageAccumulator acc,
+            String runId,
+            String sessionId,
+            String userId,
+            String employeeId,
+            String status,
+            String prompt,
+            Msg reply,
+            Instant startedAt,
+            Throwable error) {
+        if (runRecorder == null || acc == null || !acc.markPersisted()) {
+            return;
+        }
+        if (acc.llmCalls() == 0) {
+            long estIn = RunUsageAccumulator.estimateTokensForText(prompt);
+            long estOut = reply == null ? 0L : RunUsageAccumulator.estimateTokensForBlocks(reply.getContent());
+            if (estIn > 0L || estOut > 0L) {
+                acc.recordLlmCall(acc.lastModelName(), estIn, estOut, 0L, estIn + estOut, true);
+            }
+        }
+        String errCode = error == null ? null : error.getClass().getSimpleName();
+        String errMsg = error == null ? null : error.getMessage();
+        try {
+            runRecorder.recordRun(new RunRecorder.RecordedRun(
+                    runId,
+                    sessionId,
+                    userId,
+                    employeeId,
+                    status,
+                    acc.lastModelName(),
+                    acc.inputTokens(),
+                    acc.outputTokens(),
+                    acc.cachedTokens(),
+                    acc.totalTokens(),
+                    acc.lastContextTokens(),
+                    acc.llmCalls(),
+                    acc.isEstimated(),
+                    startedAt,
+                    Instant.now(),
+                    errCode,
+                    errMsg));
+        } catch (Exception ex) {
+            log.warn("Failed to record HITL run {} for session {}: {}", runId, sessionId, ex.getMessage());
         }
     }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   Archive,
@@ -13,8 +13,10 @@ import {
   ExternalLink,
   Eye,
   FileCode2,
+  FileDiff,
   FileImage,
   FileJson,
+  FileSpreadsheet,
   FileText,
   Folder,
   FolderOpen,
@@ -26,6 +28,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldAlert,
   X,
 } from 'lucide-react';
 import {
@@ -36,7 +39,14 @@ import {
   openAuthorizedInNewTab,
   wakerApi,
 } from '../api/client';
-import type { ArtifactItem, ProjectRecord, PromoteFromThreadPayload } from '../types/waker';
+import type {
+  ArtifactItem,
+  ProjectRecord,
+  PromoteFromThreadPayload,
+  WorkspaceChangeItem,
+} from '../types/waker';
+import { detectDelimiterFromPath } from '../utils/delimitedTable';
+import { CsvTablePreview } from './CsvTablePreview';
 import { MarkdownView } from './MarkdownView';
 import { formatBytes } from './StatusBadge';
 import { useToast } from './ToastProvider';
@@ -46,6 +56,7 @@ export type ArtifactRenderKind =
   | 'html'
   | 'image'
   | 'json'
+  | 'table'
   | 'code'
   | 'text'
   | 'binary';
@@ -104,7 +115,6 @@ const CODE_EXTENSIONS = new Set([
   'css',
   'scss',
   'less',
-  'csv',
   'dockerfile',
   'properties',
   'gradle',
@@ -149,6 +159,14 @@ export function detectArtifactKind(path: string, mimeType?: string): ArtifactRen
   if (ext === 'json' || mime.includes('application/json')) {
     return 'json';
   }
+  if (
+    ext === 'csv' ||
+    ext === 'tsv' ||
+    mime.includes('text/csv') ||
+    mime.includes('tab-separated-values')
+  ) {
+    return 'table';
+  }
   if (CODE_EXTENSIONS.has(ext)) {
     return 'code';
   }
@@ -168,6 +186,7 @@ export function isEditableArtifactKind(kind: ArtifactRenderKind): boolean {
     kind === 'markdown' ||
     kind === 'html' ||
     kind === 'json' ||
+    kind === 'table' ||
     kind === 'code' ||
     kind === 'text'
   );
@@ -274,6 +293,8 @@ function renderArtifactIcon(kind: ArtifactRenderKind, className = 'h-3.5 w-3.5 s
       return <FileImage className={`${className} text-emerald-500`} />;
     case 'json':
       return <FileJson className={`${className} text-sky-500`} />;
+    case 'table':
+      return <FileSpreadsheet className={`${className} text-teal-500`} />;
     case 'code':
       return <FileCode2 className={`${className} text-violet-500`} />;
     default:
@@ -344,11 +365,44 @@ export function ArtifactInspectorPane({
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
+  const [activeTab, setActiveTab] = useState<'files' | 'changes'>('files');
+  const [selectedDiffPath, setSelectedDiffPath] = useState<string | null>(null);
   const [listMode, setListMode] = useState<'tree' | 'list'>('tree');
   const [collapsedDirs, setCollapsedDirs] = useState<Record<string, boolean>>({});
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'preview' | 'edit'>('preview');
   const [prettyJson, setPrettyJson] = useState(true);
+
+  const {
+    data: changesData,
+    isLoading: loadingChanges,
+    isFetching: fetchingChanges,
+    isError: changesError,
+    error: changesErrorObj,
+    refetch: refetchChanges,
+  } = useQuery({
+    queryKey: ['thread-changes', threadId],
+    queryFn: () => wakerApi.getThreadWorkspaceChanges(threadId),
+    enabled: Boolean(threadId),
+    staleTime: 10_000,
+  });
+
+  const changeItems = useMemo(() => changesData?.changes ?? [], [changesData?.changes]);
+
+  useEffect(() => {
+    if (changeItems.length === 0) {
+      setSelectedDiffPath(null);
+      return;
+    }
+    setSelectedDiffPath((prev) =>
+      prev && changeItems.some((c) => c.path === prev) ? prev : changeItems[0].path,
+    );
+  }, [changeItems, threadId]);
+
+  const selectedDiffItem = useMemo<WorkspaceChangeItem | null>(
+    () => changeItems.find((c) => c.path === selectedDiffPath) ?? null,
+    [changeItems, selectedDiffPath],
+  );
 
   // 当前加载的内容状态
   const [loadingContent, setLoadingContent] = useState(false);
@@ -572,6 +626,7 @@ export function ArtifactInspectorPane({
       setLoadedSha256(res.sha256);
       notify(`已保存：${getArtifactDisplayName(selectedArtifact)}`);
       onRefresh();
+      void refetchChanges();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setConflictMessage(
@@ -705,11 +760,16 @@ export function ArtifactInspectorPane({
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={onRefresh}
+            onClick={() => {
+              onRefresh();
+              void refetchChanges();
+            }}
             className="rounded-lg p-1.5 text-[var(--text-muted)] transition hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-            title="刷新产物列表"
+            title="刷新产物与工作区变更"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${isFetching || fetchingChanges ? 'animate-spin' : ''}`}
+            />
           </button>
           <button
             type="button"
@@ -744,7 +804,63 @@ export function ArtifactInspectorPane({
         </div>
       </div>
 
-      {artifacts.length === 0 ? (
+      {/* 顶层标签栏：产物文件 / 工作区变更 (Diff) */}
+      <div className="grid shrink-0 grid-cols-2 gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1.5 text-xs">
+        <button
+          type="button"
+          onClick={() => setActiveTab('files')}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition ${
+            activeTab === 'files'
+              ? 'bg-[var(--bg-surface)] text-[var(--brand)] shadow-2xs'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <FileCode2 className="h-3.5 w-3.5" />
+          <span>产物文件</span>
+          <span className="font-mono-num rounded bg-[var(--bg-subtle)] px-1 text-[10px]">
+            {artifacts.length}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('changes');
+            void refetchChanges();
+          }}
+          className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium transition ${
+            activeTab === 'changes'
+              ? 'bg-[var(--bg-surface)] text-[var(--brand)] shadow-2xs'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <FileDiff className="h-3.5 w-3.5" />
+          <span>工作区变更 (Diff)</span>
+          {changeItems.length > 0 && (
+            <span className="font-mono-num rounded bg-[var(--brand-soft)] px-1 text-[10px] text-[var(--brand)]">
+              {changeItems.length}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {activeTab === 'changes' ? (
+        <WorkspaceChangesDiffPanel
+          loading={loadingChanges}
+          error={changesError ? (changesErrorObj instanceof Error ? changesErrorObj.message : '加载失败') : null}
+          summary={changesData?.summary}
+          changes={changeItems}
+          selectedItem={selectedDiffItem}
+          onSelectPath={setSelectedDiffPath}
+          onRetry={() => void refetchChanges()}
+          onOpenInFiles={(path) => {
+            if (artifacts.some((a) => a.path === path)) {
+              setSelectedPath(path);
+              setActiveTab('files');
+            }
+          }}
+          hasArtifact={(path) => artifacts.some((a) => a.path === path)}
+        />
+      ) : artifacts.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
           <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--bg-subtle)] text-[var(--brand)]">
             <FileCode2 className="h-6 w-6" />
@@ -1122,6 +1238,13 @@ export function ArtifactInspectorPane({
                   />
                 </div>
               </div>
+            ) : selectedKind === 'table' ? (
+              <CsvTablePreview
+                key={`${threadId}:${selectedArtifact.path}`}
+                content={loadedText}
+                delimiter={detectDelimiterFromPath(selectedArtifact.path, selectedArtifact.mime_type)}
+                filename={getArtifactDisplayName(selectedArtifact)}
+              />
             ) : selectedKind === 'code' || selectedKind === 'text' ? (
               <CodeViewer
                 content={loadedText}
@@ -1164,5 +1287,217 @@ export function ArtifactInspectorPane({
         </div>
       )}
     </aside>
+  );
+}
+
+function WorkspaceChangesDiffPanel({
+  loading,
+  error,
+  summary,
+  changes,
+  selectedItem,
+  onSelectPath,
+  onRetry,
+  onOpenInFiles,
+  hasArtifact,
+}: {
+  loading: boolean;
+  error: string | null;
+  summary?: {
+    total_files: number;
+    added: number;
+    modified: number;
+    uploaded?: number;
+    additions: number;
+    deletions: number;
+    ignored_sensitive: number;
+    ignored_large: number;
+  };
+  changes: WorkspaceChangeItem[];
+  selectedItem: WorkspaceChangeItem | null;
+  onSelectPath: (path: string) => void;
+  onRetry: () => void;
+  onOpenInFiles: (path: string) => void;
+  hasArtifact: (path: string) => boolean;
+}) {
+  if (loading) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-6 text-xs text-[var(--text-muted)]">
+        <RefreshCw className="mr-2 h-4 w-4 animate-spin text-[var(--brand)]" />
+        正在扫描工作区文件变更...
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs">
+        <AlertTriangle className="h-6 w-6 text-rose-500" />
+        <div className="font-medium text-rose-600 dark:text-rose-400">{error}</div>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="rounded-lg border border-[var(--border-subtle)] px-3 py-1 hover:bg-[var(--bg-subtle)]"
+        >
+          重试扫描
+        </button>
+      </div>
+    );
+  }
+
+  if (changes.length === 0) {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center p-6 text-center">
+        <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--bg-subtle)] text-[var(--brand)]">
+          <FileDiff className="h-6 w-6" />
+        </div>
+        <div className="text-xs font-semibold text-[var(--text-primary)]">
+          当前工作区暂无文件变更
+        </div>
+        <p className="mt-1.5 max-w-xs text-[11px] leading-relaxed text-[var(--text-muted)]">
+          当研究助手生成产物、修改上传文件或你在面板中编辑保存文件后，将在此自动展示新增/修改列表与行级 Diff。
+        </p>
+      </div>
+    );
+  }
+
+  const diffLines = selectedItem?.diff ? selectedItem.diff.split('\n') : [];
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* 变更汇总条 */}
+      {summary && (
+        <div className="shrink-0 space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-3 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-medium text-[var(--text-primary)]">
+              共 {summary.total_files} 个文件（新增 {summary.added} · 修改 {summary.modified}
+              {summary.uploaded ? ` · 上传 ${summary.uploaded}` : ''}）
+            </span>
+            <span className="font-mono-num flex items-center gap-1.5 text-[11px] font-semibold">
+              <span className="text-emerald-600 dark:text-emerald-400">+{summary.additions}</span>
+              <span className="text-rose-600 dark:text-rose-400">-{summary.deletions}</span>
+            </span>
+          </div>
+          {(summary.ignored_sensitive > 0 || summary.ignored_large > 0) && (
+            <div className="flex items-center gap-1.5 text-[10px] text-amber-700 dark:text-amber-300">
+              <ShieldAlert className="h-3 w-3 shrink-0" />
+              <span>
+                安全策略已自动过滤：
+                {summary.ignored_sensitive > 0 ? `${summary.ignored_sensitive} 个敏感文件 ` : ''}
+                {summary.ignored_large > 0 ? `${summary.ignored_large} 个超大文件(>256KB)` : ''}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 变更文件列表 */}
+      <div className="max-h-44 shrink-0 space-y-0.5 overflow-y-auto border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 p-2">
+        {changes.map((item) => {
+          const isSelected = selectedItem?.path === item.path;
+          const statusMeta =
+            item.status === 'modified'
+              ? { label: '修改', cls: 'bg-amber-500/15 text-amber-700 dark:text-amber-300' }
+              : item.status === 'uploaded'
+                ? { label: '上传', cls: 'bg-sky-500/15 text-sky-700 dark:text-sky-300' }
+                : { label: '新增', cls: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300' };
+
+          return (
+            <button
+              key={item.path}
+              type="button"
+              onClick={() => onSelectPath(item.path)}
+              className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[11px] transition ${
+                isSelected
+                  ? 'bg-[var(--brand-soft)] font-medium text-[var(--brand)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
+              }`}
+              title={item.path}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold ${statusMeta.cls}`}>
+                  {statusMeta.label}
+                </span>
+                <span className="truncate">{item.path}</span>
+              </span>
+              <span className="font-mono-num shrink-0 text-[10px]">
+                {item.additions > 0 && (
+                  <span className="mr-1 text-emerald-600 dark:text-emerald-400">
+                    +{item.additions}
+                  </span>
+                )}
+                {item.deletions > 0 && (
+                  <span className="text-rose-600 dark:text-rose-400">-{item.deletions}</span>
+                )}
+                {item.additions === 0 && item.deletions === 0 && (
+                  <span className="text-[var(--text-muted)]">{formatBytes(item.size)}</span>
+                )}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 选中文件的行级 Diff 视图 */}
+      {selectedItem && (
+        <div className="flex min-h-0 flex-1 flex-col p-3">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                {selectedItem.path}
+              </div>
+              <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                {selectedItem.summary} · {formatBytes(selectedItem.size)}
+              </div>
+            </div>
+            {hasArtifact(selectedItem.path) && (
+              <button
+                type="button"
+                onClick={() => onOpenInFiles(selectedItem.path)}
+                className="shrink-0 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--brand)] hover:bg-[var(--brand-soft)]"
+              >
+                预览/编辑文件
+              </button>
+            )}
+          </div>
+
+          {selectedItem.binary ? (
+            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-6 text-center text-xs text-[var(--text-muted)]">
+              二进制文件（{selectedItem.mime_type || 'application/octet-stream'}），不展示文本 Diff。
+            </div>
+          ) : selectedItem.skipped_reason === 'file_too_large' ? (
+            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-amber-500/35 bg-amber-500/8 p-6 text-center text-xs text-amber-800 dark:text-amber-200">
+              文件体积超过 256 KB，已跳过正文 Diff 生成以保证流畅体验。
+            </div>
+          ) : !selectedItem.diff ? (
+            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-6 text-center text-xs text-[var(--text-muted)]">
+              无文本行级差异
+            </div>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[#0f1715] font-mono-num text-[11px] leading-relaxed text-slate-200">
+              {diffLines.map((line, idx) => {
+                let rowCls = 'px-3 py-0.5 whitespace-pre';
+                if (line.startsWith('+++') || line.startsWith('---')) {
+                  rowCls += ' bg-slate-800/80 font-semibold text-slate-300';
+                } else if (line.startsWith('@@')) {
+                  rowCls += ' bg-sky-500/15 text-sky-300';
+                } else if (line.startsWith('+')) {
+                  rowCls += ' bg-emerald-500/18 text-emerald-200';
+                } else if (line.startsWith('-')) {
+                  rowCls += ' bg-rose-500/18 text-rose-200';
+                } else {
+                  rowCls += ' text-slate-300/85';
+                }
+                return (
+                  <div key={idx} className={rowCls}>
+                    {line || ' '}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

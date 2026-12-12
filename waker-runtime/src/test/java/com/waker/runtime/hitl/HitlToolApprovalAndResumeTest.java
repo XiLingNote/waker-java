@@ -618,4 +618,225 @@ class HitlToolApprovalAndResumeTest {
             assertEquals("STEP1_OK", Files.readString(empWs.resolve("step2.txt"), StandardCharsets.UTF_8));
         }
     }
+
+    @Test
+    void respectsRuntimeApprovalModeAskAutoFullRedlineAndSessionGrantRevocation() throws Exception {
+        // 1. Policy unit verification for ask / auto / full
+        ToolApprovalPolicy policy = new ToolApprovalPolicy();
+        assertEquals(
+                ToolApprovalPolicy.DecisionAction.ASK,
+                policy.evaluate(
+                                "emp",
+                                "write_file",
+                                Map.of("path", "x.txt", "content", "1"),
+                                List.of(),
+                                false,
+                                ToolApprovalPolicy.ApprovalMode.ASK)
+                        .action());
+        assertEquals(
+                ToolApprovalPolicy.DecisionAction.ALLOW,
+                policy.evaluate(
+                                "emp",
+                                "read_file",
+                                Map.of("path", "x.txt"),
+                                List.of(),
+                                false,
+                                ToolApprovalPolicy.ApprovalMode.ASK)
+                        .action());
+        assertEquals(
+                ToolApprovalPolicy.DecisionAction.ALLOW,
+                policy.evaluate(
+                                "emp",
+                                "write_file",
+                                Map.of("path", "x.txt", "content", "1"),
+                                List.of(),
+                                false,
+                                ToolApprovalPolicy.ApprovalMode.AUTO)
+                        .action());
+        assertEquals(
+                ToolApprovalPolicy.DecisionAction.ASK,
+                policy.evaluate(
+                                "emp",
+                                "bash",
+                                Map.of("command", "rm -rf /tmp/foo"),
+                                List.of(),
+                                false,
+                                ToolApprovalPolicy.ApprovalMode.AUTO)
+                        .action());
+        assertEquals(
+                ToolApprovalPolicy.DecisionAction.ALLOW,
+                policy.evaluate(
+                                "emp",
+                                "bash",
+                                Map.of("command", "echo safe"),
+                                List.of("bash"),
+                                true,
+                                ToolApprovalPolicy.ApprovalMode.FULL)
+                        .action());
+        assertEquals(
+                ToolApprovalPolicy.DecisionAction.DENY,
+                policy.evaluate(
+                                "emp",
+                                "bash",
+                                Map.of("command", "rm -rf /"),
+                                List.of(),
+                                false,
+                                ToolApprovalPolicy.ApprovalMode.FULL)
+                        .action());
+
+        // 2. Hook integration with RuntimeContext.approvalMode
+        InMemoryDigitalEmployeeRegistry registry = new InMemoryDigitalEmployeeRegistry();
+        registry.save(DigitalEmployeeProfile.builder()
+                .employeeId("mode-emp")
+                .name("Mode Emp")
+                .allowedTools(List.of("filesystem", "shell"))
+                .interruptOn(List.of("write_file"))
+                .enabled(true)
+                .build());
+
+        Path workspaceRoot = tempDir.resolve("ws-approval-mode");
+        SandboxManager sandboxManager = new SandboxManager(SandboxProperties.builder()
+                .mode("local")
+                .workspaceRoot(workspaceRoot.resolve("employees").toString())
+                .build());
+        WakerSandboxToolkitFactory sandboxToolkitFactory = new WakerSandboxToolkitFactory(sandboxManager);
+
+        InMemoryToolApprovalRepository approvalRepo = new InMemoryToolApprovalRepository();
+        HitlToolApprovalHook hook = new HitlToolApprovalHook(approvalRepo, policy, null, registry, Duration.ofHours(1));
+        PriorityLlmLimiter limiter = new PriorityLlmLimiter(4);
+        AtomicInteger seq = new AtomicInteger();
+
+        WakerLlmModelFactory modelFactory = modelName -> new PriorityGuardedModel(
+                new Model() {
+                    @Override
+                    public Flux<ChatResponse> stream(
+                            List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+                        String lastUser = messages.stream()
+                                .filter(m -> m.getRole() == io.agentscope.core.message.MsgRole.USER)
+                                .reduce((a, b) -> b)
+                                .map(Msg::getTextContent)
+                                .orElse("");
+                        List<ToolResultBlock> results = messages.stream()
+                                .flatMap(m -> m.getContentBlocks(ToolResultBlock.class).stream())
+                                .toList();
+                        if (results.isEmpty()) {
+                            int id = seq.incrementAndGet();
+                            if (lastUser.contains("[REDLINE]")) {
+                                return Flux.just(ChatResponse.builder()
+                                        .content(List.of(ToolUseBlock.builder()
+                                                .id("tc-redline-" + id)
+                                                .name("bash")
+                                                .input(Map.of("command", "rm -rf /"))
+                                                .build()))
+                                        .finishReason("tool_calls")
+                                        .build());
+                            }
+                            return Flux.just(ChatResponse.builder()
+                                    .content(List.of(ToolUseBlock.builder()
+                                            .id("tc-mode-" + id)
+                                            .name("write_file")
+                                            .input(Map.of("path", "mode-" + id + ".txt", "content", "ok"))
+                                            .build()))
+                                    .finishReason("tool_calls")
+                                    .build());
+                        }
+                        String out = results.get(results.size() - 1).getOutput().toString();
+                        return Flux.just(ChatResponse.builder()
+                                .content(List.of(TextBlock.builder().text("RESULT:" + out).build()))
+                                .finishReason("stop")
+                                .build());
+                    }
+
+                    @Override
+                    public String getModelName() {
+                        return "approval-mode-model";
+                    }
+                },
+                limiter,
+                5000L,
+                true,
+                LlmMetricsRecorder.noop(limiter));
+
+        WakerRuntimeProperties properties =
+                new WakerRuntimeProperties(workspaceRoot.toString(), "approval-mode-model", 4);
+        try (sandboxManager;
+                DigitalEmployeeAgentFactory factory = new DigitalEmployeeAgentFactory(
+                        registry,
+                        modelFactory,
+                        properties,
+                        new InMemoryAgentStateStore(),
+                        new AgentScopeStudioLifecycle(properties.studio()),
+                        null,
+                        null,
+                        sandboxToolkitFactory,
+                        null,
+                        hook)) {
+
+            HarnessAgent agent = factory.getOrCreateAgent("mode-emp");
+
+            // ask mode suspends write_file and persists a pending approval
+            agent.call(
+                            "write under ask",
+                            RuntimeContext.builder()
+                                    .sessionId("ses-mode-ask")
+                                    .userId("u-1")
+                                    .put("approvalMode", "ask")
+                                    .build())
+                    .block();
+            List<ToolApprovalRecord> askRecords = approvalRepo.listBySession("ses-mode-ask");
+            assertEquals(1, askRecords.size());
+            assertEquals("pending", askRecords.get(0).status());
+
+            // full mode skips per-run interception and writes directly
+            Msg fullReply = agent.call(
+                            "write under full",
+                            RuntimeContext.builder()
+                                    .sessionId("ses-mode-full")
+                                    .userId("u-1")
+                                    .put("approvalMode", "full")
+                                    .build())
+                    .block();
+            assertNotNull(fullReply);
+            assertTrue(fullReply.getTextContent().startsWith("RESULT:"));
+            assertTrue(approvalRepo.listBySession("ses-mode-full").isEmpty());
+
+            // full mode still enforces critical security redlines (DENY)
+            Msg redlineReply = agent.call(
+                            "[REDLINE] nuke root",
+                            RuntimeContext.builder()
+                                    .sessionId("ses-mode-redline")
+                                    .userId("u-1")
+                                    .put("approvalMode", "full")
+                                    .build())
+                    .block();
+            assertNotNull(redlineReply);
+            assertTrue(
+                    redlineReply.getTextContent().contains("blocked by security policy"),
+                    "Expected redline block under full mode: " + redlineReply.getTextContent());
+
+            // HitlExecutionService revokeSessionGrants revokes approved grants safely
+            HitlExecutionService execSvc = new HitlExecutionService(factory, approvalRepo);
+            assertEquals(0, execSvc.revokeSessionGrants("ses-no-grants", "u-1", "u-1"));
+            Instant now = Instant.now();
+            approvalRepo.create(new ToolApprovalRecord(
+                    "apr-sess-grant",
+                    "ses-mode-ask",
+                    "run-g",
+                    "mode-emp",
+                    "u-1",
+                    "tc-g",
+                    "write_file",
+                    "{}",
+                    "medium",
+                    "approved",
+                    "u-1",
+                    "ok",
+                    now.plusSeconds(600),
+                    now,
+                    now,
+                    now));
+            assertEquals(1, execSvc.revokeSessionGrants("ses-mode-ask", "u-1", "u-1"));
+            assertEquals("revoked", approvalRepo.findById("apr-sess-grant").orElseThrow().status());
+        }
+    }
 }

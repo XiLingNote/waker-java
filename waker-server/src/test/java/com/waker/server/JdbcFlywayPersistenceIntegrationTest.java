@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -264,6 +265,57 @@ class JdbcFlywayPersistenceIntegrationTest {
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.count").value(0));
+
+        // 7. Verify /api/auth/preferences JDBC persistence into users.preferences_json & strict key decoupling
+        mockMvc.perform(patch("/api/auth/preferences")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                """
+                                {
+                                  "notification_enabled": true,
+                                  "model_name": "gemini-4-hydrogen",
+                                  "mode": "ultra",
+                                  "reasoning_effort": "high",
+                                  "locale": "zh-CN",
+                                  "workspace_mode": "research",
+                                  "theme": "dark"
+                                }
+                                """))
+                .andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/api/auth/preferences").header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.notification_enabled").value(true))
+                .andExpect(jsonPath("$.model_name").value("gemini-4-hydrogen"))
+                .andExpect(jsonPath("$.mode").value("ultra"))
+                .andExpect(jsonPath("$.reasoning_effort").value("high"))
+                .andExpect(jsonPath("$.locale").value("zh-CN"))
+                .andExpect(jsonPath("$.workspace_mode").value("research"))
+                .andExpect(jsonPath("$.theme").value("dark"));
+
+        String rawPrefsJson = jdbcTemplate.queryForObject(
+                "SELECT preferences_json FROM users WHERE username = ?", String.class, "jdbcadmin");
+        assertNotNull(rawPrefsJson);
+        assertTrue(rawPrefsJson.contains("\"workspace_mode\":\"research\""));
+        assertTrue(rawPrefsJson.contains("\"mode\":\"ultra\""));
+        assertTrue(rawPrefsJson.contains("\"theme\":\"dark\""));
+
+        // Reject legacy workspace value in agent tier mode
+        mockMvc.perform(patch("/api/auth/preferences")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"mode\":\"research\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error").value("INVALID_ARGUMENT"));
+
+        // Gracefully migrate legacy persisted mode="research" to workspace_mode on read
+        jdbcTemplate.update(
+                "UPDATE users SET preferences_json = ? WHERE username = ?", "{\"mode\":\"research\"}", "jdbcadmin");
+        mockMvc.perform(get("/api/auth/preferences").header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.workspace_mode").value("research"))
+                .andExpect(jsonPath("$.mode").doesNotExist());
     }
 
     @TestConfiguration

@@ -27,5 +27,8 @@ public interface ToolApprovalRepository {
             String decisionNote,
             Instant decidedAt);
 
+    int revokeApprovedBySession(
+            String sessionId, String userId, String revokedBy, String reason, Instant revokedAt);
+
     int markExpired(Instant now);
 }

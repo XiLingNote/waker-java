@@ -200,6 +200,7 @@ public final class WorkspaceFileStore {
             case "json" -> "application/json";
             case "yaml", "yml" -> "application/x-yaml";
             case "csv" -> "text/csv";
+            case "tsv" -> "text/tab-separated-values";
             case "html", "htm" -> "text/html";
             case "css" -> "text/css";
             case "js" -> "application/javascript";

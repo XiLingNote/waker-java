@@ -27,8 +27,14 @@
   - **S13（联调加固 + DeerFlow 研究工作台双模式 1:1 功能对齐）**：
     - 后端补齐工作区/AG-UI 上下文桥接（`ThreadSandboxWorkspaceBridge`、`WakerAguiRuntimeContextResolver`、`ProjectContextProviderAdapter`、`V003__widen_thread_id_columns.sql`）、前端 5 项 P0/P1 修复（微信 iLink 扫码与钉钉脱敏回显、`once` 单次调度、多员工防误关交叉复核、员工模型回退默认与审批 0 工具告警、PAT 鉴权预览/下载与 AG-UI `RAW` 错误帧）；
     - 新增「数字员工控制台 ⇄ 研究工作台（DeerFlow 风格）」双模式切换与 `GET/PATCH /api/auth/preferences` 偏好持久化，完整交付三栏沉浸式研究对话台、右侧 Artifact 富媒体分栏预览/SHA-256 乐观锁编辑/一键归档项目书架、公开只读分享页与分享撤销管理、项目指令 UTF-8 字节配额、DeerMem 记忆在线编辑/Markdown 全景/双晋升、Skills 自定义诊断与详情、MCP 健康探测、独立定时任务面板，以及后端 `/api/threads` 线程列表跨端持久化（JDBC + InMemory 双模式）。
-- **下一步目标**：**全部阶段（S01 ~ S13）已收官交付，可随时发布或按业务需求迭代扩展。**
-- **最近一次构建**：`mvn -o test`（7/7 模块 BUILD SUCCESS，145/145 后端单测与集成测试全绿）+ `frontend`（`tsc --noEmit`、Vitest 6/6 文件 34/34 用例、`vite build`）+ 源码脱敏与虚拟线程合规扫描 0 违规
+  - **S14（Wave B1 ~ Wave B5：1:1 对齐原版 DeerFlow 2.0 全部核心与高阶研究能力）**：
+    - `Wave B1`：修正 `preferences.mode` 语义并真落库 `users.preferences_json`，解耦 `workspace_mode` 与 4 档会话分级（`flash`/`thinking`/`pro`/`ultra`）；AG-UI 运行时全链路透传分级指令、本轮模型覆盖与审批模式（`ask`/`auto`/`full`）及撤销会话授权接口；前端落地 4 档模式、推理深度偏好、对话级模型搜索/收藏选择器与工具权限下拉；
+    - `Wave B2`：复用 `threads_meta` 落地置顶、归档/恢复、`goal_state_json` 会话目标 CRUD 与跨轮注入、`POST /api/threads/{id}/compact` 手动上下文压缩；前端落地 `⌘K` 全局搜索与命令面板、Markdown/JSON 导出、章节大纲、`@` 引用、`/` 命令与 Goal Bar、6 类欢迎模板、语音输入与草稿自动保存；
+    - `Wave B3`：复用 `runs` 表新增双模式 `RunRepository`、`RunRecorder` 与 `ConsoleUsageController`（`/api/console/usage`、`/api/console/runs`、`/api/threads/{id}/usage`、`/api/threads/{id}/changes`）；前端新增 `TokenUsagePage` 仪表盘、顶栏 4 档 Token 预设与上下文窗口条、消息耗时/重新生成/编辑重跑/引用卡片、`CsvTablePreview` 分页表格预览与工作区 Diff 标签页；
+    - `Wave B4`：新增 `AdminUsersController`（管理员用户启停与即时失效 JWT）、记忆 JSON 导出/校验导入（`replace`/`merge`）/一键清空、定时任务 `PATCH` 在线编辑、`interval` 间隔调度与 `max_runs`/`end_at` 保险上限；前端升级 `SettingsModal` 为完整 9 大分区，增强 `ScheduledTasksPanel`（状态 Tab、搜索、Cron 预设、编辑/复制与 4 套快速模板）；
+    - `Wave B5`：新增 `KnowledgeController`（`/api/knowledge/catalog`）与全链路 `knowledgeScope` 约束，复用 `subagent_batches` / `subagent_batch_items` 表新增虚拟线程并行 `SubagentBatchService` 与 `/api/threads/{id}/subagent-batches`（含暂停/恢复/取消/重试/导出 JSONL）；前端新增 `SidecarChatDrawer` 侧边追问、知识库 Scope 选择器、`SubagentBatchDrawer` 批处理面板及流式运行中 `Queue`/`Steer` 补充消息队列。
+- **下一步目标**：**全部阶段（S01 ~ S14）已收官交付，可随时发布或按业务需求迭代扩展。**
+- **最近一次构建**：`mvn -o test`（7/7 模块 BUILD SUCCESS，166/166 后端单测与集成测试全绿）+ `frontend`（`tsc --noEmit`、Vitest 13/13 文件 75/75 用例、`vite build`）+ 源码脱敏与虚拟线程合规扫描 0 违规
 
 ## Step 进度表
 

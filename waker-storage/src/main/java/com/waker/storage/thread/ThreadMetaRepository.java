@@ -20,10 +20,23 @@ public interface ThreadMetaRepository {
 
     List<ThreadMetaRecord> listByUserFiltered(String userId, String projectId, String query, int limit, int offset);
 
+    default List<ThreadMetaRecord> listByUserFiltered(
+            String userId,
+            String projectId,
+            String query,
+            boolean includeArchived,
+            boolean archivedOnly,
+            int limit,
+            int offset) {
+        return listByUserFiltered(userId, projectId, query, limit, offset);
+    }
+
     int updateProjectId(String threadId, String userId, String projectId);
 
     int updateMetadata(
             String threadId, String userId, String title, String agentName, String projectId, String metadataJson);
+
+    int updateGoalState(String threadId, String userId, String goalStateJson);
 
     int updateStatus(String threadId, String status);
 

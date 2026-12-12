@@ -18,6 +18,9 @@ import com.waker.storage.project.JdbcProjectDocumentRepository;
 import com.waker.storage.project.JdbcProjectRepository;
 import com.waker.storage.project.ProjectDocumentRepository;
 import com.waker.storage.project.ProjectRepository;
+import com.waker.storage.run.InMemoryRunRepository;
+import com.waker.storage.run.JdbcRunRepository;
+import com.waker.storage.run.RunRepository;
 import com.waker.storage.scheduler.JdbcNotificationOutboxRepository;
 import com.waker.storage.scheduler.JdbcScheduledTaskRepository;
 import com.waker.storage.scheduler.JdbcScheduledTaskRunRepository;
@@ -32,6 +35,9 @@ import com.waker.storage.signal.JdbcSignalSourceRepository;
 import com.waker.storage.signal.ProactiveDigestRepository;
 import com.waker.storage.signal.SignalEventRepository;
 import com.waker.storage.signal.SignalSourceRepository;
+import com.waker.storage.subagent.InMemorySubagentBatchRepository;
+import com.waker.storage.subagent.JdbcSubagentBatchRepository;
+import com.waker.storage.subagent.SubagentBatchRepository;
 import com.waker.storage.thread.JdbcThreadMetaRepository;
 import com.waker.storage.thread.ThreadMetaRepository;
 import com.waker.storage.user.InMemoryPatRepository;
@@ -122,6 +128,12 @@ public class WakerStorageAutoConfiguration {
         }
 
         @Bean
+        @ConditionalOnMissingBean(RunRepository.class)
+        RunRepository jdbcRunRepository(JdbcTemplate jdbcTemplate) {
+            return new JdbcRunRepository(jdbcTemplate);
+        }
+
+        @Bean
         @ConditionalOnMissingBean(ToolApprovalRepository.class)
         ToolApprovalRepository jdbcToolApprovalRepository(JdbcTemplate jdbcTemplate) {
             return new JdbcToolApprovalRepository(jdbcTemplate);
@@ -174,6 +186,12 @@ public class WakerStorageAutoConfiguration {
         ChannelConnectCodeRepository jdbcChannelConnectCodeRepository(JdbcTemplate jdbcTemplate) {
             return new JdbcChannelConnectCodeRepository(jdbcTemplate);
         }
+
+        @Bean
+        @ConditionalOnMissingBean(SubagentBatchRepository.class)
+        SubagentBatchRepository jdbcSubagentBatchRepository(JdbcTemplate jdbcTemplate) {
+            return new JdbcSubagentBatchRepository(jdbcTemplate);
+        }
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -190,6 +208,18 @@ public class WakerStorageAutoConfiguration {
         @ConditionalOnMissingBean(PatRepository.class)
         PatRepository inMemoryPatRepository() {
             return new InMemoryPatRepository();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(RunRepository.class)
+        RunRepository inMemoryRunRepository() {
+            return new InMemoryRunRepository();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean(SubagentBatchRepository.class)
+        SubagentBatchRepository inMemorySubagentBatchRepository() {
+            return new InMemorySubagentBatchRepository();
         }
     }
 }

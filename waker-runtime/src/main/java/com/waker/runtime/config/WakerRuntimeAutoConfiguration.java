@@ -5,6 +5,8 @@ import com.waker.knowledge.config.WakerKnowledgeAutoConfiguration;
 import com.waker.knowledge.tool.KnowledgeToolFactory;
 import com.waker.runtime.agent.DigitalEmployeeAgentFactory;
 import com.waker.runtime.agent.ProjectContextProvider;
+import com.waker.runtime.agent.RunRecorder;
+import com.waker.runtime.agent.ThreadGoalProvider;
 import com.waker.runtime.agent.ThreadWorkspaceBridge;
 import com.waker.runtime.agui.DigitalEmployeeAguiRegistrar;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
@@ -300,7 +302,9 @@ public class WakerRuntimeAutoConfiguration {
             ObjectProvider<KnowledgeToolFactory> knowledgeToolFactoryProvider,
             ObjectProvider<HitlToolApprovalHook> hitlToolApprovalHookProvider,
             ObjectProvider<ProjectContextProvider> projectContextProvider,
-            ObjectProvider<ThreadWorkspaceBridge> threadWorkspaceBridgeProvider) {
+            ObjectProvider<ThreadWorkspaceBridge> threadWorkspaceBridgeProvider,
+            ObjectProvider<ThreadGoalProvider> threadGoalProvider,
+            ObjectProvider<RunRecorder> runRecorderProvider) {
         return new DigitalEmployeeAgentFactory(
                 employeeRegistry,
                 modelFactory,
@@ -313,14 +317,18 @@ public class WakerRuntimeAutoConfiguration {
                 knowledgeToolFactoryProvider.getIfAvailable(),
                 hitlToolApprovalHookProvider.getIfAvailable(),
                 projectContextProvider.getIfAvailable(),
-                threadWorkspaceBridgeProvider.getIfAvailable());
+                threadWorkspaceBridgeProvider.getIfAvailable(),
+                threadGoalProvider.getIfAvailable(),
+                runRecorderProvider.getIfAvailable());
     }
 
     @Bean
     @ConditionalOnMissingBean
     public HitlExecutionService hitlExecutionService(
-            DigitalEmployeeAgentFactory agentFactory, ToolApprovalRepository toolApprovalRepository) {
-        return new HitlExecutionService(agentFactory, toolApprovalRepository);
+            DigitalEmployeeAgentFactory agentFactory,
+            ToolApprovalRepository toolApprovalRepository,
+            ObjectProvider<RunRecorder> runRecorderProvider) {
+        return new HitlExecutionService(agentFactory, toolApprovalRepository, runRecorderProvider.getIfAvailable());
     }
 
     @Bean

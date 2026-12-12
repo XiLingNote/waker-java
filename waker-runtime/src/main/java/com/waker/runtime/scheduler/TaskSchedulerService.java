@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -52,6 +53,13 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
 
     private static final Logger log = LoggerFactory.getLogger(TaskSchedulerService.class);
     public static final String STOP_SIGNAL_TOKEN = "[STOP_SCHEDULE]";
+    public static final long MIN_INTERVAL_SECONDS = 60L;
+    public static final long MAX_INTERVAL_SECONDS = 30L * 24L * 3600L;
+
+    public static final String CONFIG_KEY_INTERVAL_SECONDS = "interval_seconds";
+    public static final String CONFIG_KEY_MAX_RUNS = "max_runs";
+    public static final String CONFIG_KEY_END_AT = "end_at";
+    public static final String CONFIG_KEY_RUN_COUNT = "run_count";
 
     @FunctionalInterface
     public interface TaskExecutor {
@@ -76,7 +84,58 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
             String timezone,
             String prompt,
             String stopCondition,
-            Map<String, Object> notificationConfig) {}
+            Map<String, Object> notificationConfig,
+            Long intervalSeconds,
+            Integer maxRuns,
+            Instant endAt) {
+
+        public CreateTaskCommand(
+                String name,
+                String threadId,
+                String scheduleType,
+                String cronExpression,
+                Instant runAt,
+                String timezone,
+                String prompt,
+                String stopCondition,
+                Map<String, Object> notificationConfig) {
+            this(
+                    name,
+                    threadId,
+                    scheduleType,
+                    cronExpression,
+                    runAt,
+                    timezone,
+                    prompt,
+                    stopCondition,
+                    notificationConfig,
+                    null,
+                    null,
+                    null);
+        }
+    }
+
+    public record UpdateTaskCommand(
+            String name,
+            boolean hasThreadId,
+            String threadId,
+            String scheduleType,
+            String cronExpression,
+            boolean hasRunAt,
+            Instant runAt,
+            boolean hasIntervalSeconds,
+            Long intervalSeconds,
+            String timezone,
+            String prompt,
+            boolean hasStopCondition,
+            String stopCondition,
+            boolean hasMaxRuns,
+            Integer maxRuns,
+            boolean hasEndAt,
+            Instant endAt,
+            boolean hasNotificationConfig,
+            Map<String, Object> notificationConfig,
+            String status) {}
 
     private final ScheduledTaskRepository taskRepository;
     private final ScheduledTaskRunRepository runRepository;
@@ -86,6 +145,7 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
     private final IntFunction<OutboxDispatchResult> batchOutboxDispatcher;
     private final ReentrantLock pollLock = new ReentrantLock();
     private final ReentrantLock outboxLock = new ReentrantLock();
+    private final ConcurrentHashMap<String, ReentrantLock> taskLocks = new ConcurrentHashMap<>();
     private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     public TaskSchedulerService(
@@ -177,6 +237,19 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
         CronScheduleHelper.parseZone(timezone);
 
         Instant now = Instant.now();
+        Map<String, Object> configMap =
+                command.notificationConfig() == null ? new LinkedHashMap<>() : new LinkedHashMap<>(command.notificationConfig());
+
+        Long resolvedInterval = command.intervalSeconds() != null
+                ? command.intervalSeconds()
+                : extractLong(configMap.get(CONFIG_KEY_INTERVAL_SECONDS), configMap.get("every_seconds"));
+        Integer resolvedMaxRuns =
+                command.maxRuns() != null ? command.maxRuns() : extractInteger(configMap.get(CONFIG_KEY_MAX_RUNS));
+        Instant resolvedEndAt =
+                command.endAt() != null ? command.endAt() : extractInstant(configMap.get(CONFIG_KEY_END_AT));
+
+        validateSafetyLimits(resolvedMaxRuns, resolvedEndAt, now, true);
+
         String normalizedCron = "";
         Instant runAt = null;
         Instant nextRunAt;
@@ -187,23 +260,35 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
             }
             runAt = command.runAt();
             nextRunAt = command.runAt();
+            configMap.remove(CONFIG_KEY_INTERVAL_SECONDS);
+            configMap.remove("every_seconds");
         } else if ("cron".equals(scheduleType)) {
             CronScheduleHelper.parseCron(command.cronExpression());
             normalizedCron = CronScheduleHelper.normalizeExpression(command.cronExpression());
             nextRunAt = CronScheduleHelper.nextTrigger(normalizedCron, timezone, now);
+            configMap.remove(CONFIG_KEY_INTERVAL_SECONDS);
+            configMap.remove("every_seconds");
+        } else if ("interval".equals(scheduleType)) {
+            validateIntervalSeconds(resolvedInterval);
+            nextRunAt = now.plusSeconds(resolvedInterval);
+            configMap.put(CONFIG_KEY_INTERVAL_SECONDS, resolvedInterval);
+            configMap.remove("every_seconds");
         } else {
             throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Unsupported schedule_type: " + scheduleType);
         }
 
-        String notifJson = command.notificationConfig() == null
-                        || command.notificationConfig().isEmpty()
-                ? "{}"
-                : JsonUtils.toJson(command.notificationConfig());
+        if (resolvedEndAt != null && nextRunAt != null && nextRunAt.isAfter(resolvedEndAt)) {
+            throw new WakerException(
+                    ErrorCode.INVALID_ARGUMENT, "end_at must be later than the first scheduled run");
+        }
+
+        applySafetyMetadata(configMap, resolvedMaxRuns, resolvedEndAt, 0);
+        String notifJson = configMap.isEmpty() ? "{}" : JsonUtils.toJson(configMap);
 
         ScheduledTaskRecord record = new ScheduledTaskRecord(
                 UUID.randomUUID().toString(),
                 userId,
-                command.threadId(),
+                normalizeOptional(command.threadId()),
                 command.name().trim(),
                 scheduleType,
                 normalizedCron,
@@ -221,6 +306,174 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
         return record;
     }
 
+    public ScheduledTaskRecord updateTask(String userId, String taskId, UpdateTaskCommand command) {
+        if (userId == null || userId.isBlank()) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "userId must not be blank");
+        }
+        Objects.requireNonNull(command, "command must not be null");
+        ReentrantLock lock = taskLocks.computeIfAbsent(taskId, ignored -> new ReentrantLock());
+        lock.lock();
+        try {
+            ScheduledTaskRecord existing = requireOwnedTask(userId, taskId);
+            Instant now = Instant.now();
+
+            String nextName = existing.name();
+            if (command.name() != null) {
+                if (command.name().isBlank()) {
+                    throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Task name must not be blank");
+                }
+                nextName = command.name().trim();
+            }
+
+            String nextPrompt = existing.prompt();
+            if (command.prompt() != null) {
+                if (command.prompt().isBlank()) {
+                    throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Task prompt must not be blank");
+                }
+                nextPrompt = command.prompt().trim();
+            }
+
+            String nextThreadId =
+                    command.hasThreadId() ? normalizeOptional(command.threadId()) : existing.threadId();
+            String nextStopCondition = command.hasStopCondition()
+                    ? normalizeOptional(command.stopCondition())
+                    : existing.stopCondition();
+
+            String nextTimezone = existing.timezone();
+            if (command.timezone() != null) {
+                if (command.timezone().isBlank()) {
+                    throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Timezone must not be blank");
+                }
+                nextTimezone = command.timezone().trim();
+            }
+            CronScheduleHelper.parseZone(nextTimezone);
+
+            String nextScheduleType = (command.scheduleType() == null || command.scheduleType().isBlank())
+                    ? existing.scheduleType()
+                    : command.scheduleType().trim().toLowerCase(Locale.ROOT);
+
+            Map<String, Object> existingConfig = parseNotificationConfig(existing.notificationConfigJson());
+            Map<String, Object> configMap = command.hasNotificationConfig()
+                    ? (command.notificationConfig() == null
+                            ? new LinkedHashMap<>()
+                            : new LinkedHashMap<>(command.notificationConfig()))
+                    : new LinkedHashMap<>(existingConfig);
+
+            int preservedRunCount = extractRunCount(existingConfig);
+
+            Long nextIntervalSeconds;
+            if (command.hasIntervalSeconds()) {
+                nextIntervalSeconds = command.intervalSeconds();
+            } else {
+                nextIntervalSeconds = extractIntervalSeconds(existingConfig);
+            }
+
+            Integer nextMaxRuns;
+            if (command.hasMaxRuns()) {
+                nextMaxRuns = command.maxRuns();
+            } else {
+                nextMaxRuns = extractMaxRuns(existingConfig);
+            }
+
+            Instant nextEndAt;
+            if (command.hasEndAt()) {
+                nextEndAt = command.endAt();
+            } else {
+                nextEndAt = extractEndAt(existingConfig);
+            }
+
+            String nextStatus = existing.status();
+            if (command.status() != null && !command.status().isBlank()) {
+                String requestedStatus = command.status().trim().toLowerCase(Locale.ROOT);
+                if (!"active".equals(requestedStatus) && !"paused".equals(requestedStatus)) {
+                    throw new WakerException(
+                            ErrorCode.INVALID_ARGUMENT,
+                            "Unsupported status in update: " + command.status() + " (allowed: active, paused)");
+                }
+                nextStatus = requestedStatus;
+            }
+
+            validateSafetyLimits(nextMaxRuns, nextEndAt, now, false);
+
+            String nextCron = "";
+            Instant nextRunAtSpec = null;
+            Instant computedNextRun = null;
+
+            if ("once".equals(nextScheduleType)) {
+                nextRunAtSpec = command.hasRunAt() ? command.runAt() : existing.runAt();
+                if (nextRunAtSpec == null) {
+                    throw new WakerException(ErrorCode.INVALID_ARGUMENT, "run_at is required for one-shot tasks");
+                }
+                configMap.remove(CONFIG_KEY_INTERVAL_SECONDS);
+                configMap.remove("every_seconds");
+                computedNextRun = nextRunAtSpec;
+            } else if ("cron".equals(nextScheduleType)) {
+                String rawCron = command.cronExpression() != null ? command.cronExpression() : existing.cronExpression();
+                CronScheduleHelper.parseCron(rawCron);
+                nextCron = CronScheduleHelper.normalizeExpression(rawCron);
+                configMap.remove(CONFIG_KEY_INTERVAL_SECONDS);
+                configMap.remove("every_seconds");
+                computedNextRun = CronScheduleHelper.nextTrigger(nextCron, nextTimezone, now);
+            } else if ("interval".equals(nextScheduleType)) {
+                validateIntervalSeconds(nextIntervalSeconds);
+                configMap.put(CONFIG_KEY_INTERVAL_SECONDS, nextIntervalSeconds);
+                configMap.remove("every_seconds");
+                computedNextRun = now.plusSeconds(nextIntervalSeconds);
+            } else {
+                throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Unsupported schedule_type: " + nextScheduleType);
+            }
+
+            Instant persistedNextRunAt;
+            if ("active".equals(nextStatus)) {
+                if (nextMaxRuns != null && preservedRunCount >= nextMaxRuns) {
+                    if (command.status() != null && "active".equalsIgnoreCase(command.status().trim())) {
+                        throw new WakerException(
+                                ErrorCode.CONFLICT, "Task has already reached max_runs; increase max_runs first");
+                    }
+                    nextStatus = "completed";
+                    persistedNextRunAt = null;
+                } else if (nextEndAt != null
+                        && (!nextEndAt.isAfter(now) || (computedNextRun != null && computedNextRun.isAfter(nextEndAt)))) {
+                    if (command.status() != null && "active".equalsIgnoreCase(command.status().trim())) {
+                        throw new WakerException(
+                                ErrorCode.CONFLICT, "end_at must be later than the next scheduled run");
+                    }
+                    nextStatus = "completed";
+                    persistedNextRunAt = null;
+                } else {
+                    persistedNextRunAt = computedNextRun;
+                }
+            } else {
+                persistedNextRunAt = null;
+            }
+
+            applySafetyMetadata(configMap, nextMaxRuns, nextEndAt, preservedRunCount);
+            String notifJson = configMap.isEmpty() ? "{}" : JsonUtils.toJson(configMap);
+
+            ScheduledTaskRecord updated = new ScheduledTaskRecord(
+                    existing.id(),
+                    existing.userId(),
+                    nextThreadId,
+                    nextName,
+                    nextScheduleType,
+                    nextCron,
+                    nextRunAtSpec,
+                    nextTimezone,
+                    nextPrompt,
+                    nextStopCondition,
+                    nextStatus,
+                    existing.lastRunAt(),
+                    persistedNextRunAt,
+                    notifJson,
+                    existing.createdAt(),
+                    now);
+            taskRepository.updateTask(updated);
+            return requireOwnedTask(userId, taskId);
+        } finally {
+            lock.unlock();
+        }
+    }
+
     public List<ScheduledTaskRecord> listTasks(String userId) {
         return taskRepository.listByUser(userId);
     }
@@ -236,13 +489,46 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
     }
 
     public ScheduledTaskRecord resumeTask(String userId, String taskId) {
-        ScheduledTaskRecord task = requireOwnedTask(userId, taskId);
-        Instant now = Instant.now();
-        Instant nextRunAt = "once".equals(task.scheduleType())
-                ? (task.runAt() != null && task.runAt().isAfter(now) ? task.runAt() : now)
-                : CronScheduleHelper.nextTrigger(task.cronExpression(), task.timezone(), now);
-        taskRepository.updateStatus(task.id(), userId, "active", nextRunAt);
-        return requireOwnedTask(userId, taskId);
+        ReentrantLock lock = taskLocks.computeIfAbsent(taskId, ignored -> new ReentrantLock());
+        lock.lock();
+        try {
+            ScheduledTaskRecord task = requireOwnedTask(userId, taskId);
+            Instant now = Instant.now();
+            Map<String, Object> config = parseNotificationConfig(task.notificationConfigJson());
+            Integer maxRuns = extractMaxRuns(config);
+            Instant endAt = extractEndAt(config);
+            int runCount = extractRunCount(config);
+
+            if (maxRuns != null && runCount >= maxRuns) {
+                throw new WakerException(
+                        ErrorCode.CONFLICT, "Task has reached max_runs limit; edit max_runs before resuming");
+            }
+            if (endAt != null && !endAt.isAfter(now)) {
+                throw new WakerException(
+                        ErrorCode.CONFLICT, "Task has passed end_at deadline; edit end_at before resuming");
+            }
+
+            Instant nextRunAt;
+            if ("once".equals(task.scheduleType())) {
+                nextRunAt = task.runAt() != null && task.runAt().isAfter(now) ? task.runAt() : now;
+            } else if ("interval".equals(task.scheduleType())) {
+                Long intervalSeconds = extractIntervalSeconds(config);
+                validateIntervalSeconds(intervalSeconds);
+                nextRunAt = now.plusSeconds(intervalSeconds);
+            } else {
+                nextRunAt = CronScheduleHelper.nextTrigger(task.cronExpression(), task.timezone(), now);
+            }
+
+            if (endAt != null && nextRunAt != null && nextRunAt.isAfter(endAt)) {
+                throw new WakerException(
+                        ErrorCode.CONFLICT, "Next run would exceed end_at deadline; edit end_at before resuming");
+            }
+
+            taskRepository.updateStatus(task.id(), userId, "active", nextRunAt);
+            return requireOwnedTask(userId, taskId);
+        } finally {
+            lock.unlock();
+        }
     }
 
     public void deleteTask(String userId, String taskId) {
@@ -278,11 +564,23 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
             TraceContext baseTrace = TraceContext.current();
             List<Future<ScheduledTaskRunRecord>> futures = new ArrayList<>(dueTasks.size());
             for (ScheduledTaskRecord task : dueTasks) {
+                Map<String, Object> config = parseNotificationConfig(task.notificationConfigJson());
+                Integer maxRuns = extractMaxRuns(config);
+                Instant endAt = extractEndAt(config);
+                int runCount = extractRunCount(config);
+                if ((maxRuns != null && runCount >= maxRuns)
+                        || (endAt != null && refTime.isAfter(endAt))) {
+                    taskRepository.updateScheduleAndConfigAfterRun(
+                            task.id(), "completed", task.lastRunAt(), null, task.notificationConfigJson());
+                    continue;
+                }
                 TraceContext taskTrace = baseTrace.withUserId(task.userId()).withThreadId(task.threadId());
                 if (taskTrace.traceId() == null || taskTrace.traceId().isBlank()) {
                     taskTrace = taskTrace.withTraceId(TraceContext.generateTraceId());
                 }
-                String triggerType = "once".equals(task.scheduleType()) ? "once" : "cron";
+                String triggerType = "once".equals(task.scheduleType())
+                        ? "once"
+                        : ("interval".equals(task.scheduleType()) ? "interval" : "cron");
                 futures.add(
                         virtualExecutor.submit(taskTrace.wrap(() -> executeTaskIsolated(task, triggerType, refTime))));
             }
@@ -423,21 +721,196 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
 
     private void advanceSchedule(
             ScheduledTaskRecord task, Instant lastRunAt, boolean stopTriggered, String triggerType) {
-        if (stopTriggered) {
-            taskRepository.updateScheduleAfterRun(task.id(), "stopped", lastRunAt, null);
-            return;
+        ReentrantLock lock = taskLocks.computeIfAbsent(task.id(), ignored -> new ReentrantLock());
+        lock.lock();
+        try {
+            ScheduledTaskRecord latest = taskRepository.findById(task.id()).orElse(task);
+            Map<String, Object> config = parseNotificationConfig(latest.notificationConfigJson());
+            Integer maxRuns = extractMaxRuns(config);
+            Instant endAt = extractEndAt(config);
+            int nextRunCount = extractRunCount(config) + 1;
+            config.put(CONFIG_KEY_RUN_COUNT, nextRunCount);
+            String updatedConfigJson = JsonUtils.toJson(config);
+
+            if (stopTriggered) {
+                taskRepository.updateScheduleAndConfigAfterRun(
+                        latest.id(), "stopped", lastRunAt, null, updatedConfigJson);
+                return;
+            }
+            if ("once".equals(latest.scheduleType())) {
+                taskRepository.updateScheduleAndConfigAfterRun(
+                        latest.id(), "completed", lastRunAt, null, updatedConfigJson);
+                return;
+            }
+            if (maxRuns != null && nextRunCount >= maxRuns) {
+                taskRepository.updateScheduleAndConfigAfterRun(
+                        latest.id(), "completed", lastRunAt, null, updatedConfigJson);
+                return;
+            }
+            if (endAt != null && !lastRunAt.isBefore(endAt)) {
+                taskRepository.updateScheduleAndConfigAfterRun(
+                        latest.id(), "completed", lastRunAt, null, updatedConfigJson);
+                return;
+            }
+            if ("manual".equals(triggerType)) {
+                taskRepository.updateScheduleAndConfigAfterRun(
+                        latest.id(), latest.status(), lastRunAt, latest.nextRunAt(), updatedConfigJson);
+                return;
+            }
+
+            Instant nextRunAt;
+            if ("interval".equals(latest.scheduleType())) {
+                Long intervalSeconds = extractIntervalSeconds(config);
+                nextRunAt = (intervalSeconds != null && intervalSeconds >= MIN_INTERVAL_SECONDS)
+                        ? lastRunAt.plusSeconds(intervalSeconds)
+                        : null;
+            } else {
+                nextRunAt = CronScheduleHelper.nextTrigger(latest.cronExpression(), latest.timezone(), lastRunAt);
+            }
+
+            if (nextRunAt == null || (endAt != null && nextRunAt.isAfter(endAt))) {
+                taskRepository.updateScheduleAndConfigAfterRun(
+                        latest.id(), "completed", lastRunAt, null, updatedConfigJson);
+                return;
+            }
+            taskRepository.updateScheduleAndConfigAfterRun(
+                    latest.id(), "active", lastRunAt, nextRunAt, updatedConfigJson);
+        } finally {
+            lock.unlock();
         }
-        if ("once".equals(task.scheduleType())) {
-            taskRepository.updateScheduleAfterRun(task.id(), "completed", lastRunAt, null);
-            return;
+    }
+
+    public static Map<String, Object> parseNotificationConfig(String notificationConfigJson) {
+        if (notificationConfigJson == null || notificationConfigJson.isBlank() || "{}".equals(notificationConfigJson)) {
+            return new LinkedHashMap<>();
         }
-        if ("manual".equals(triggerType)) {
-            taskRepository.updateScheduleAfterRun(task.id(), task.status(), lastRunAt, task.nextRunAt());
-            return;
+        try {
+            Map<String, Object> parsed =
+                    JsonUtils.mapper().readValue(notificationConfigJson, new TypeReference<>() {});
+            return parsed == null ? new LinkedHashMap<>() : new LinkedHashMap<>(parsed);
+        } catch (Exception ex) {
+            log.debug("Failed to parse notification_config_json: {}", ex.getMessage());
+            return new LinkedHashMap<>();
         }
-        Instant nextRunAt = CronScheduleHelper.nextTrigger(task.cronExpression(), task.timezone(), lastRunAt);
-        String nextStatus = nextRunAt == null ? "completed" : "active";
-        taskRepository.updateScheduleAfterRun(task.id(), nextStatus, lastRunAt, nextRunAt);
+    }
+
+    public static Long extractIntervalSeconds(String notificationConfigJson) {
+        return extractIntervalSeconds(parseNotificationConfig(notificationConfigJson));
+    }
+
+    private static Long extractIntervalSeconds(Map<String, Object> config) {
+        return extractLong(config.get(CONFIG_KEY_INTERVAL_SECONDS), config.get("every_seconds"));
+    }
+
+    public static Integer extractMaxRuns(String notificationConfigJson) {
+        return extractMaxRuns(parseNotificationConfig(notificationConfigJson));
+    }
+
+    private static Integer extractMaxRuns(Map<String, Object> config) {
+        return extractInteger(config.get(CONFIG_KEY_MAX_RUNS));
+    }
+
+    public static Instant extractEndAt(String notificationConfigJson) {
+        return extractEndAt(parseNotificationConfig(notificationConfigJson));
+    }
+
+    private static Instant extractEndAt(Map<String, Object> config) {
+        return extractInstant(config.get(CONFIG_KEY_END_AT));
+    }
+
+    public static int extractRunCount(String notificationConfigJson) {
+        return extractRunCount(parseNotificationConfig(notificationConfigJson));
+    }
+
+    private static int extractRunCount(Map<String, Object> config) {
+        Integer parsed = extractInteger(config.get(CONFIG_KEY_RUN_COUNT));
+        return parsed == null || parsed < 0 ? 0 : parsed;
+    }
+
+    private static void validateIntervalSeconds(Long intervalSeconds) {
+        if (intervalSeconds == null || intervalSeconds < MIN_INTERVAL_SECONDS) {
+            throw new WakerException(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "interval_seconds must be at least " + MIN_INTERVAL_SECONDS + " seconds");
+        }
+        if (intervalSeconds > MAX_INTERVAL_SECONDS) {
+            throw new WakerException(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "interval_seconds must not exceed " + MAX_INTERVAL_SECONDS + " seconds (30 days)");
+        }
+    }
+
+    private static void validateSafetyLimits(Integer maxRuns, Instant endAt, Instant now, boolean requireFutureEndAt) {
+        if (maxRuns != null && maxRuns < 1) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "max_runs must be >= 1");
+        }
+        if (requireFutureEndAt && endAt != null && !endAt.isAfter(now)) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "end_at must be in the future");
+        }
+    }
+
+    private static void applySafetyMetadata(
+            Map<String, Object> configMap, Integer maxRuns, Instant endAt, int runCount) {
+        if (maxRuns != null) {
+            configMap.put(CONFIG_KEY_MAX_RUNS, maxRuns);
+        } else {
+            configMap.remove(CONFIG_KEY_MAX_RUNS);
+        }
+        if (endAt != null) {
+            configMap.put(CONFIG_KEY_END_AT, endAt.toString());
+        } else {
+            configMap.remove(CONFIG_KEY_END_AT);
+        }
+        configMap.put(CONFIG_KEY_RUN_COUNT, Math.max(0, runCount));
+    }
+
+    private static Long extractLong(Object primary, Object fallback) {
+        Object target = primary != null ? primary : fallback;
+        if (target == null) {
+            return null;
+        }
+        if (target instanceof Number n) {
+            return n.longValue();
+        }
+        try {
+            String s = target.toString().trim();
+            return s.isEmpty() ? null : Long.parseLong(s);
+        } catch (NumberFormatException ex) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Invalid integer value: " + target, ex);
+        }
+    }
+
+    private static Integer extractInteger(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof Number n) {
+            return n.intValue();
+        }
+        try {
+            String s = raw.toString().trim();
+            return s.isEmpty() ? null : Integer.parseInt(s);
+        } catch (NumberFormatException ex) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Invalid integer value: " + raw, ex);
+        }
+    }
+
+    private static Instant extractInstant(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof Instant instant) {
+            return instant;
+        }
+        String s = raw.toString().trim();
+        if (s.isEmpty()) {
+            return null;
+        }
+        try {
+            return Instant.parse(s);
+        } catch (Exception ex) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Invalid ISO-8601 timestamp: " + s, ex);
+        }
     }
 
     private void enqueueNotifications(

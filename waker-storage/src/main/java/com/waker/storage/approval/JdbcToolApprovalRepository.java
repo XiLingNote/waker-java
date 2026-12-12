@@ -122,6 +122,39 @@ public class JdbcToolApprovalRepository implements ToolApprovalRepository {
     }
 
     @Override
+    public int revokeApprovedBySession(
+            String sessionId, String userId, String revokedBy, String reason, Instant revokedAt) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return 0;
+        }
+        Instant now = revokedAt == null ? Instant.now() : revokedAt;
+        String safeReason = reason == null ? "" : reason;
+        if (userId != null && !userId.isBlank()) {
+            return jdbcTemplate.update(
+                    """
+                    UPDATE tool_approval_requests
+                    SET status = 'revoked', decided_by = ?, decision_note = ?, updated_at = ?
+                    WHERE session_id = ? AND user_id = ? AND status = 'approved'
+                    """,
+                    revokedBy,
+                    safeReason,
+                    Timestamp.from(now),
+                    sessionId,
+                    userId);
+        }
+        return jdbcTemplate.update(
+                """
+                UPDATE tool_approval_requests
+                SET status = 'revoked', decided_by = ?, decision_note = ?, updated_at = ?
+                WHERE session_id = ? AND status = 'approved'
+                """,
+                revokedBy,
+                safeReason,
+                Timestamp.from(now),
+                sessionId);
+    }
+
+    @Override
     public int markExpired(Instant now) {
         Instant cutoff = now == null ? Instant.now() : now;
         return jdbcTemplate.update(

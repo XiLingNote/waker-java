@@ -1,24 +1,33 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
+  Archive,
+  ArchiveRestore,
   ArrowLeftRight,
+  BarChart3,
   Brain,
   Check,
   Clock,
+  Command,
   Cpu,
   FolderKanban,
   Layers,
   LogOut,
   MessageSquare,
   Moon,
+  MoreHorizontal,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Settings,
   Sparkles,
   Sun,
+  Target,
   Trash2,
   X,
 } from 'lucide-react';
@@ -27,17 +36,30 @@ import { CapabilitiesMemoryPage } from '../pages/CapabilitiesMemoryPage';
 import type { ChatLaunchDraft } from '../pages/ChatWorkspacePage';
 import { ProactiveSignalsPage } from '../pages/ProactiveSignalsPage';
 import { ResearchChatView } from '../pages/ResearchChatView';
+import { TokenUsagePage } from '../pages/TokenUsagePage';
 import { WorkspacePage } from '../pages/WorkspacePage';
 import { ArtifactInspectorPane } from './ArtifactInspectorPane';
+import { ResearchCommandPalette } from './ResearchCommandPalette';
 import { ScheduledTasksPanel } from './ScheduledTasksPanel';
+import { useToast } from './ToastProvider';
+import {
+  defaultReasoningEffortForMode,
+  loadLocalResearchPrefs,
+  saveLocalResearchPrefs,
+} from '../utils/researchPreferences';
 import {
   deleteThreadOnServer,
+  filterThreadsByArchiveState,
   loadLocalThreads,
   mergeRemoteThreads,
   saveLocalThreads,
+  sortThreadsForDisplay,
+  syncThreadArchiveToServer,
+  syncThreadPinToServer,
   syncThreadToServer,
 } from '../utils/threadSync';
 import type {
+  AgentSessionMode,
   ChatTimelineMessage,
   HealthInfo,
   LocalThreadItem,
@@ -74,6 +96,7 @@ interface ResearchNavItem {
 const RESEARCH_NAV_ITEMS: ResearchNavItem[] = [
   { key: 'chat', label: '研究对话', desc: '深度探索与多步推理', icon: MessageSquare },
   { key: 'projects', label: '项目与回收站', desc: '资料库与归档管理', icon: FolderKanban },
+  { key: 'usage', label: 'Token 用量', desc: '消耗趋势与运行历史分析', icon: BarChart3 },
   { key: 'schedules', label: '定时任务', desc: '周期巡检与信号触发', icon: Clock },
   { key: 'memory', label: '长期记忆', desc: '事实沉淀与上下文记忆', icon: Brain },
   { key: 'capabilities', label: '技能与 MCP', desc: '工具扩展与插件能力', icon: Cpu },
@@ -95,10 +118,28 @@ export function ResearchWorkbenchShell({
   onOpenSettings,
   onLogout,
 }: ResearchWorkbenchShellProps) {
-  const [subView, setSubView] = useState<ResearchSubViewKey>('chat');
+  const { notify } = useToast();
+  const queryClient = useQueryClient();
+
+  const [subView, setSubView] = useState<ResearchSubViewKey>(() => {
+    if (typeof window !== 'undefined' && window.location.pathname === '/workspace/usage') {
+      return 'usage';
+    }
+    return 'chat';
+  });
   const [scheduleMode, setScheduleMode] = useState<'tasks' | 'signals'>('tasks');
   const [artifactOpen, setArtifactOpen] = useState(true);
   const [artifactWidthMode, setArtifactWidthMode] = useState<'normal' | 'wide'>('normal');
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  // 当前会话分级模式（用于命令面板展示与跨组件联动）
+  const [currentMode, setCurrentMode] = useState<AgentSessionMode>(
+    () => loadLocalResearchPrefs().mode ?? 'pro',
+  );
+  const [modeOverrideRequest, setModeOverrideRequest] = useState<{
+    mode: AgentSessionMode;
+    nonce: number;
+  } | null>(null);
 
   // 研究线程状态（与控制台共享本地线程存储，并与后端 /api/threads 跨端同步）
   const [threads, setThreads] = useState<LocalThreadItem[]>(loadLocalThreads);
@@ -107,16 +148,20 @@ export function ResearchWorkbenchShell({
 
   const [activeThreadId, setActiveThreadId] = useState<string>(() => {
     const existing = loadLocalThreads();
-    return existing[0]?.threadId || createThreadId();
+    const firstActive = existing.find((t) => !t.archived);
+    return firstActive?.threadId || existing[0]?.threadId || createThreadId();
   });
   const [pendingPrompt, setPendingPrompt] = useState<string | undefined>(undefined);
 
-  // 左栏搜索、筛选、分组与内联重命名状态
+  // 左栏 Tab、搜索、筛选、分组、更多菜单、内联重命名与删除确认弹窗状态
+  const [threadListTab, setThreadListTab] = useState<'active' | 'archived'>('active');
   const [searchQuery, setSearchQuery] = useState('');
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [groupByProject, setGroupByProject] = useState(true);
+  const [openMenuThreadId, setOpenMenuThreadId] = useState<string | null>(null);
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
+  const [deleteTargetThread, setDeleteTargetThread] = useState<LocalThreadItem | null>(null);
 
   const { data: projects = [] } = useQuery({
     queryKey: ['projects', 'active'],
@@ -134,15 +179,43 @@ export function ResearchWorkbenchShell({
   });
 
   useEffect(() => {
-    saveLocalThreads(threads, 60);
+    saveLocalThreads(threads, 80);
   }, [threads]);
 
-  // 登录后自动拉取后端线程列表并与本地缓存合并去重（失败时优雅降级）
+  // 全局 ⌘K / Ctrl+K 打开研究命令面板
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        setOpenMenuThreadId(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // 点击空白处关闭线程更多菜单
+  useEffect(() => {
+    if (!openMenuThreadId) return;
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('[data-thread-menu-root="true"]')) {
+        return;
+      }
+      setOpenMenuThreadId(null);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [openMenuThreadId]);
+
+  // 登录后自动拉取后端全部线程（含已归档）并与本地缓存合并去重
   useEffect(() => {
     if (authEnabled && !isAuthenticated) return;
     let cancelled = false;
     void wakerApi
-      .listThreads({ limit: 100 })
+      .listThreads({ include_archived: true, limit: 200 })
       .then((remote) => {
         if (cancelled || remote.length === 0) return;
         setThreads((prev) => mergeRemoteThreads(prev, remote));
@@ -167,13 +240,18 @@ export function ResearchWorkbenchShell({
     }
     const existing = threadsRef.current.find((t) => t.threadId === tid);
     if (existing) {
+      if (existing.archived) {
+        setThreadListTab('archived');
+      }
       if (chatDraft.projectId && existing.projectId !== chatDraft.projectId) {
         const nextItem: LocalThreadItem = {
           ...existing,
           projectId: chatDraft.projectId,
           updatedAt: new Date().toISOString(),
         };
-        setThreads((prev) => prev.map((t) => (t.threadId === tid ? nextItem : t)));
+        setThreads((prev) =>
+          sortThreadsForDisplay(prev.map((t) => (t.threadId === tid ? nextItem : t))),
+        );
         void syncThreadToServer(nextItem, { includeProjectId: true });
       }
       return;
@@ -194,12 +272,32 @@ export function ResearchWorkbenchShell({
       employeeId: empId,
       projectId: chatDraft.projectId,
       lastMessagePreview: chatDraft.initialBriefing?.slice(0, 160),
+      pinned: false,
+      archived: false,
       updatedAt: new Date().toISOString(),
       messages: initialMsgs,
     };
-    setThreads((prev) => (prev.some((t) => t.threadId === tid) ? prev : [created, ...prev]));
+    setThreads((prev) =>
+      prev.some((t) => t.threadId === tid) ? prev : sortThreadsForDisplay([created, ...prev]),
+    );
+    setThreadListTab('active');
     void syncThreadToServer(created, { includeProjectId: true });
   }, [chatDraft]);
+
+  // 同步 /workspace/usage 地址栏路径，保持刷新与深链体验一致
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const currentPath = window.location.pathname;
+      if (subView === 'usage' && currentPath !== '/workspace/usage') {
+        window.history.replaceState({}, '', '/workspace/usage');
+      } else if (subView !== 'usage' && currentPath === '/workspace/usage') {
+        window.history.replaceState({}, '', '/');
+      }
+    } catch {
+      // 忽略 history API 限制
+    }
+  }, [subView]);
 
   const activeNav =
     RESEARCH_NAV_ITEMS.find((item) => item.key === subView) ?? RESEARCH_NAV_ITEMS[0];
@@ -217,9 +315,19 @@ export function ResearchWorkbenchShell({
     return map;
   }, [projects]);
 
+  const activeTabCount = useMemo(
+    () => threads.filter((t) => !t.archived).length,
+    [threads],
+  );
+  const archivedTabCount = useMemo(
+    () => threads.filter((t) => Boolean(t.archived)).length,
+    [threads],
+  );
+
   const filteredThreads = useMemo(() => {
+    const scoped = filterThreadsByArchiveState(threads, threadListTab);
     const kw = searchQuery.trim().toLowerCase();
-    return threads.filter((t) => {
+    return scoped.filter((t) => {
       if (projectFilter === 'unbound' && t.projectId) {
         return false;
       }
@@ -236,16 +344,24 @@ export function ResearchWorkbenchShell({
       }
       return t.messages.some((m) => m.content.toLowerCase().includes(kw));
     });
-  }, [threads, searchQuery, projectFilter]);
+  }, [threads, threadListTab, searchQuery, projectFilter]);
 
   const groupedThreads = useMemo(() => {
     if (!groupByProject) {
-      return [{ groupKey: '__all__', label: '全部会话', items: filteredThreads }];
+      return [
+        {
+          groupKey: '__all__',
+          label: threadListTab === 'archived' ? '已归档会话' : '近期会话',
+          items: filteredThreads,
+        },
+      ];
     }
     const groups = new Map<string, { groupKey: string; label: string; items: LocalThreadItem[] }>();
     for (const t of filteredThreads) {
       const pid = t.projectId || '__unbound__';
-      const label = t.projectId ? projectNameMap.get(t.projectId) || `项目 ${t.projectId.slice(0, 8)}` : '未绑定项目';
+      const label = t.projectId
+        ? projectNameMap.get(t.projectId) || `项目 ${t.projectId.slice(0, 8)}`
+        : '未绑定项目';
       const existing = groups.get(pid);
       if (existing) {
         existing.items.push(t);
@@ -253,14 +369,20 @@ export function ResearchWorkbenchShell({
         groups.set(pid, { groupKey: pid, label, items: [t] });
       }
     }
-    return Array.from(groups.values()).sort((a, b) => {
-      if (a.groupKey === '__unbound__') return 1;
-      if (b.groupKey === '__unbound__') return -1;
-      return a.label.localeCompare(b.label, 'zh-CN');
-    });
-  }, [filteredThreads, groupByProject, projectNameMap]);
+    return Array.from(groups.values())
+      .map((g) => ({ ...g, items: sortThreadsForDisplay(g.items) }))
+      .sort((a, b) => {
+        // 含置顶会话的分组优先排在前面
+        const aHasPinned = a.items.some((item) => item.pinned);
+        const bHasPinned = b.items.some((item) => item.pinned);
+        if (aHasPinned !== bHasPinned) return aHasPinned ? -1 : 1;
+        if (a.groupKey === '__unbound__') return 1;
+        if (b.groupKey === '__unbound__') return -1;
+        return a.label.localeCompare(b.label, 'zh-CN');
+      });
+  }, [filteredThreads, groupByProject, projectNameMap, threadListTab]);
 
-  const handleNewResearchChat = () => {
+  const handleNewResearchChat = useCallback(() => {
     const tid = createThreadId();
     const boundProject =
       projectFilter !== 'all' && projectFilter !== 'unbound'
@@ -271,14 +393,17 @@ export function ResearchWorkbenchShell({
       title: '新研究对话',
       employeeId: activeThread?.employeeId || 'general-assistant',
       projectId: boundProject || undefined,
+      pinned: false,
+      archived: false,
       updatedAt: new Date().toISOString(),
       messages: [],
     };
-    setThreads((prev) => [item, ...prev]);
+    setThreads((prev) => sortThreadsForDisplay([item, ...prev]));
     setActiveThreadId(tid);
+    setThreadListTab('active');
     setSubView('chat');
     void syncThreadToServer(item, { includeProjectId: true });
-  };
+  }, [activeThread?.employeeId, activeThread?.projectId, projectFilter]);
 
   const handleUpdateThread = useCallback(
     (threadId: string, updater: (prev: LocalThreadItem | undefined) => LocalThreadItem) => {
@@ -287,11 +412,11 @@ export function ResearchWorkbenchShell({
       setThreads((prev) => {
         const idx = prev.findIndex((t) => t.threadId === threadId);
         if (idx === -1) {
-          return [nextItem, ...prev];
+          return sortThreadsForDisplay([nextItem, ...prev]);
         }
         const next = [...prev];
         next[idx] = updater(next[idx]);
-        return next;
+        return sortThreadsForDisplay(next);
       });
       void syncThreadToServer(nextItem, { includeProjectId: true });
     },
@@ -314,18 +439,95 @@ export function ResearchWorkbenchShell({
     setThreads((prev) => {
       const exists = prev.some((t) => t.threadId === threadId);
       if (!exists) {
-        return [nextItem, ...prev];
+        return sortThreadsForDisplay([nextItem, ...prev]);
       }
-      return prev.map((t) =>
-        t.threadId === threadId
-          ? { ...t, projectId: projectId || undefined, updatedAt: now }
-          : t,
+      return sortThreadsForDisplay(
+        prev.map((t) =>
+          t.threadId === threadId
+            ? { ...t, projectId: projectId || undefined, updatedAt: now }
+            : t,
+        ),
       );
     });
     void syncThreadToServer(nextItem, { includeProjectId: true });
   }, []);
 
+  const handleTogglePinThread = useCallback(
+    (threadId: string) => {
+      const target = threadsRef.current.find((t) => t.threadId === threadId);
+      if (!target) return;
+      const nextPinned = !target.pinned;
+      const now = new Date().toISOString();
+      setThreads((prev) =>
+        sortThreadsForDisplay(
+          prev.map((t) =>
+            t.threadId === threadId
+              ? {
+                  ...t,
+                  pinned: nextPinned,
+                  pinnedAt: nextPinned ? now : undefined,
+                  updatedAt: now,
+                }
+              : t,
+          ),
+        ),
+      );
+      setOpenMenuThreadId(null);
+      notify(nextPinned ? `已置顶「${target.title}」` : `已取消置顶「${target.title}」`);
+      void syncThreadPinToServer(threadId, nextPinned);
+    },
+    [notify],
+  );
+
+  const applyArchiveState = useCallback((threadId: string, nextArchived: boolean) => {
+    const now = new Date().toISOString();
+    setThreads((prev) =>
+      sortThreadsForDisplay(
+        prev.map((t) =>
+          t.threadId === threadId
+            ? {
+                ...t,
+                archived: nextArchived,
+                archivedAt: nextArchived ? now : undefined,
+                updatedAt: now,
+              }
+            : t,
+        ),
+      ),
+    );
+    void syncThreadArchiveToServer(threadId, nextArchived);
+  }, []);
+
+  const handleToggleArchiveThread = useCallback(
+    (threadId: string, nextArchivedOverride?: boolean) => {
+      const target = threadsRef.current.find((t) => t.threadId === threadId);
+      if (!target) return;
+      const nextArchived =
+        nextArchivedOverride !== undefined ? nextArchivedOverride : !Boolean(target.archived);
+      applyArchiveState(threadId, nextArchived);
+      setOpenMenuThreadId(null);
+
+      if (nextArchived) {
+        notify(`已归档会话「${target.title}」`, 'info', {
+          action: {
+            label: '撤销',
+            onClick: () => {
+              applyArchiveState(threadId, false);
+              setThreadListTab('active');
+              notify(`已撤销归档「${target.title}」`);
+            },
+          },
+          durationMs: 6000,
+        });
+      } else {
+        notify(`已恢复会话「${target.title}」至近期会话`);
+      }
+    },
+    [applyArchiveState, notify],
+  );
+
   const handleStartRename = (thread: LocalThreadItem) => {
+    setOpenMenuThreadId(null);
     setRenamingThreadId(thread.threadId);
     setRenameDraft(thread.title);
   };
@@ -338,37 +540,78 @@ export function ResearchWorkbenchShell({
       const now = new Date().toISOString();
       const target = threadsRef.current.find((t) => t.threadId === renamingThreadId);
       setThreads((prev) =>
-        prev.map((t) =>
-          t.threadId === renamingThreadId ? { ...t, title: clipped, updatedAt: now } : t,
+        sortThreadsForDisplay(
+          prev.map((t) =>
+            t.threadId === renamingThreadId ? { ...t, title: clipped, updatedAt: now } : t,
+          ),
         ),
       );
       if (target) {
-        void syncThreadToServer({ ...target, title: clipped, updatedAt: now }, { includeProjectId: true });
+        void syncThreadToServer(
+          { ...target, title: clipped, updatedAt: now },
+          { includeProjectId: true },
+        );
       }
     }
     setRenamingThreadId(null);
     setRenameDraft('');
   };
 
-  const handleDeleteThread = (threadId: string) => {
+  const handleRequestDeleteThread = (thread: LocalThreadItem) => {
+    setOpenMenuThreadId(null);
+    setDeleteTargetThread(thread);
+  };
+
+  const handleConfirmDeleteThread = () => {
+    if (!deleteTargetThread) return;
+    const targetId = deleteTargetThread.threadId;
+    const targetTitle = deleteTargetThread.title;
     setThreads((prev) => {
-      const next = prev.filter((t) => t.threadId !== threadId);
-      if (activeThreadId === threadId) {
-        setActiveThreadId(next[0]?.threadId || createThreadId());
+      const next = prev.filter((t) => t.threadId !== targetId);
+      if (activeThreadId === targetId) {
+        const nextActive = next.find((t) => !t.archived) ?? next[0];
+        setActiveThreadId(nextActive?.threadId || createThreadId());
       }
       return next;
     });
-    if (renamingThreadId === threadId) {
+    if (renamingThreadId === targetId) {
       setRenamingThreadId(null);
     }
-    void deleteThreadOnServer(threadId);
+    setDeleteTargetThread(null);
+    notify(`已删除会话「${targetTitle}」`);
+    void deleteThreadOnServer(targetId);
   };
+
+  const handlePaletteSelectMode = useCallback(
+    (nextMode: AgentSessionMode) => {
+      const nextEffort = defaultReasoningEffortForMode(nextMode);
+      setCurrentMode(nextMode);
+      setModeOverrideRequest({ mode: nextMode, nonce: Date.now() });
+      saveLocalResearchPrefs({ mode: nextMode, reasoningEffort: nextEffort });
+      void wakerApi.patchPreferences({ mode: nextMode, reasoning_effort: nextEffort }).then((ok) => {
+        if (ok) {
+          void queryClient.invalidateQueries({ queryKey: ['auth-preferences'] });
+        }
+      });
+      notify(`已切换执行模式为 ${nextMode.toUpperCase()}`);
+    },
+    [notify, queryClient],
+  );
+
+  const handleSelectThreadFromPalette = useCallback((threadId: string) => {
+    const target = threadsRef.current.find((t) => t.threadId === threadId);
+    if (target) {
+      setThreadListTab(target.archived ? 'archived' : 'active');
+    }
+    setActiveThreadId(threadId);
+    setSubView('chat');
+  }, []);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* 左栏：导航与研究会话列表 */}
-      <aside className="flex w-68 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-        <div className="space-y-2.5 border-b border-[var(--border-subtle)] p-3">
+      <aside className="flex w-72 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+        <div className="space-y-2 border-b border-[var(--border-subtle)] p-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-2">
               <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white shadow-xs">
@@ -381,6 +624,15 @@ export function ResearchWorkbenchShell({
                 </div>
               </div>
             </div>
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] font-medium text-[var(--text-muted)] transition hover:border-[var(--brand)] hover:text-[var(--brand)]"
+              title="全局搜索与命令面板 (⌘K / Ctrl+K)"
+            >
+              <Command className="h-3 w-3" />
+              <span className="font-mono-num">⌘K</span>
+            </button>
           </div>
 
           <button
@@ -433,14 +685,38 @@ export function ResearchWorkbenchShell({
 
         {/* 研究会话列表管理区 */}
         <div className="flex min-h-0 flex-1 flex-col px-2.5 py-2.5">
-          <div className="mb-2 flex items-center justify-between px-1">
-            <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
-              研究线程 ({filteredThreads.length}/{threads.length})
-            </span>
+          {/* 近期会话 / 已归档 Tab 切换 */}
+          <div className="mb-2 flex items-center justify-between gap-1">
+            <div className="grid flex-1 grid-cols-2 gap-1 rounded-lg bg-[var(--bg-canvas)] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setThreadListTab('active')}
+                className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                  threadListTab === 'active'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span>近期会话</span>
+                <span className="font-mono-num text-[10px] opacity-75">{activeTabCount}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setThreadListTab('archived')}
+                className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 font-medium transition ${
+                  threadListTab === 'archived'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <span>已归档</span>
+                <span className="font-mono-num text-[10px] opacity-75">{archivedTabCount}</span>
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => setGroupByProject((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] transition ${
+              className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-[10px] transition ${
                 groupByProject
                   ? 'bg-[var(--brand-soft)] text-[var(--brand)]'
                   : 'text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]'
@@ -448,7 +724,6 @@ export function ResearchWorkbenchShell({
               title="按关联项目分组展示"
             >
               <Layers className="h-3 w-3" />
-              <span>分组</span>
             </button>
           </div>
 
@@ -460,7 +735,11 @@ export function ResearchWorkbenchShell({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="搜索线程标题或内容..."
+                placeholder={
+                  threadListTab === 'archived'
+                    ? '搜索已归档会话...'
+                    : '搜索近期会话标题或内容...'
+                }
                 className="min-w-0 flex-1 bg-transparent text-[11px] outline-none"
               />
               {searchQuery && (
@@ -494,14 +773,26 @@ export function ResearchWorkbenchShell({
           <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-0.5">
             {filteredThreads.length === 0 ? (
               <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-4 text-center">
-                <MessageSquare className="mb-1.5 h-4 w-4 text-[var(--text-muted)]/70" />
+                {threadListTab === 'archived' ? (
+                  <Archive className="mb-1.5 h-4 w-4 text-[var(--text-muted)]/70" />
+                ) : (
+                  <MessageSquare className="mb-1.5 h-4 w-4 text-[var(--text-muted)]/70" />
+                )}
                 <div className="text-[11px] font-medium text-[var(--text-secondary)]">
-                  {threads.length === 0 ? '暂无研究线程' : '无匹配结果'}
+                  {threadListTab === 'archived'
+                    ? archivedTabCount === 0
+                      ? '暂无已归档会话'
+                      : '无匹配的已归档会话'
+                    : activeTabCount === 0
+                      ? '暂无近期会话'
+                      : '无匹配结果'}
                 </div>
                 <p className="mt-1 text-[10px] leading-relaxed text-[var(--text-muted)]">
-                  {threads.length === 0
-                    ? '点击上方「新建研究对话」或直接发送消息即可创建。'
-                    : '请尝试清空搜索关键词或切换项目筛选条件。'}
+                  {threadListTab === 'archived'
+                    ? '通过会话更多菜单可将阶段性结束的对话归档沉淀，随时支持恢复。'
+                    : activeTabCount === 0
+                      ? '点击上方「新建研究对话」或直接发送消息即可创建。'
+                      : '请尝试清空搜索关键词或切换项目筛选条件。'}
                 </p>
               </div>
             ) : (
@@ -516,10 +807,12 @@ export function ResearchWorkbenchShell({
                   {group.items.map((thread) => {
                     const isActive = thread.threadId === activeThreadId;
                     const isRenaming = renamingThreadId === thread.threadId;
+                    const isMenuOpen = openMenuThreadId === thread.threadId;
                     return (
                       <div
                         key={thread.threadId}
-                        className={`group rounded-xl border px-2 py-1.5 text-xs transition ${
+                        data-thread-menu-root="true"
+                        className={`group relative rounded-xl border px-2 py-1.5 text-xs transition ${
                           isActive
                             ? 'border-[var(--brand)]/35 bg-[var(--brand-soft)] text-[var(--brand)]'
                             : 'border-transparent hover:bg-[var(--bg-subtle)]'
@@ -567,8 +860,21 @@ export function ResearchWorkbenchShell({
                               className="min-w-0 flex-1 text-left"
                               title="点击切换，双击重命名"
                             >
-                              <div className="truncate font-medium leading-snug">
-                                {thread.title}
+                              <div className="flex items-center gap-1">
+                                {thread.pinned && (
+                                  <Pin className="h-3 w-3 shrink-0 fill-current text-amber-500" />
+                                )}
+                                <span className="truncate font-medium leading-snug">
+                                  {thread.title}
+                                </span>
+                                {thread.goal?.active && (
+                                  <span
+                                    title={`活动目标：${thread.goal.objective}`}
+                                    className="shrink-0 text-emerald-600 dark:text-emerald-400"
+                                  >
+                                    <Target className="h-2.5 w-2.5" />
+                                  </span>
+                                )}
                               </div>
                               <div className="font-mono-num mt-0.5 truncate text-[10px] text-[var(--text-muted)]">
                                 {thread.messages.length > 0
@@ -578,24 +884,110 @@ export function ResearchWorkbenchShell({
                                     : `${thread.messages.length} 条 · ${thread.employeeId}`}
                               </div>
                             </button>
-                            <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition group-hover:opacity-100">
+
+                            <div
+                              className={`flex shrink-0 items-center gap-0.5 transition ${
+                                isMenuOpen
+                                  ? 'opacity-100'
+                                  : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
+                              }`}
+                            >
                               <button
                                 type="button"
-                                onClick={() => handleStartRename(thread)}
-                                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-                                title="重命名线程"
+                                onClick={() => handleTogglePinThread(thread.threadId)}
+                                className={`rounded p-1 transition hover:bg-[var(--bg-surface)] ${
+                                  thread.pinned
+                                    ? 'text-amber-500'
+                                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                                }`}
+                                title={thread.pinned ? '取消置顶' : '置顶会话'}
                               >
-                                <Pencil className="h-3 w-3" />
+                                {thread.pinned ? (
+                                  <PinOff className="h-3 w-3" />
+                                ) : (
+                                  <Pin className="h-3 w-3" />
+                                )}
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDeleteThread(thread.threadId)}
-                                className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-600"
-                                title="删除线程"
+                                aria-label="会话更多操作"
+                                aria-expanded={isMenuOpen}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setOpenMenuThreadId((curr) =>
+                                    curr === thread.threadId ? null : thread.threadId,
+                                  );
+                                }}
+                                className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                                title="更多操作"
                               >
-                                <Trash2 className="h-3 w-3" />
+                                <MoreHorizontal className="h-3.5 w-3.5" />
                               </button>
                             </div>
+                          </div>
+                        )}
+
+                        {/* 线程更多操作下拉菜单 */}
+                        {isMenuOpen && !isRenaming && (
+                          <div
+                            role="menu"
+                            className="absolute right-2 top-8 z-40 w-36 overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-1 text-[11px] text-[var(--text-primary)] shadow-xl"
+                          >
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => handleTogglePinThread(thread.threadId)}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
+                            >
+                              {thread.pinned ? (
+                                <>
+                                  <PinOff className="h-3.5 w-3.5 text-amber-500" />
+                                  <span>取消置顶</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Pin className="h-3.5 w-3.5 text-amber-500" />
+                                  <span>置顶会话</span>
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => handleToggleArchiveThread(thread.threadId)}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
+                            >
+                              {thread.archived ? (
+                                <>
+                                  <ArchiveRestore className="h-3.5 w-3.5 text-emerald-500" />
+                                  <span>恢复会话</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Archive className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                                  <span>归档会话</span>
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => handleStartRename(thread)}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-subtle)]"
+                            >
+                              <Pencil className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                              <span>重命名</span>
+                            </button>
+                            <div className="my-1 border-t border-[var(--border-subtle)]" />
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => handleRequestDeleteThread(thread)}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              <span>删除会话</span>
+                            </button>
                           </div>
                         )}
 
@@ -667,9 +1059,18 @@ export function ResearchWorkbenchShell({
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-13 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5">
           <div className="flex min-w-0 items-center gap-2.5">
+            {subView === 'chat' && activeThread?.pinned && (
+              <Pin className="h-3.5 w-3.5 shrink-0 fill-current text-amber-500" />
+            )}
             <h1 className="truncate text-sm font-semibold">
               {subView === 'chat' && activeThread?.title ? activeThread.title : activeNav.label}
             </h1>
+            {subView === 'chat' && activeThread?.archived && (
+              <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                <Archive className="h-2.5 w-2.5" />
+                已归档
+              </span>
+            )}
             <span className="hidden truncate text-xs text-[var(--text-muted)] sm:inline">
               {activeNav.desc}
             </span>
@@ -680,6 +1081,18 @@ export function ResearchWorkbenchShell({
                 {health.defaultModel} · permits={health.availableLlmPermits}
               </span>
             )}
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-2.5 py-1.5 text-xs text-[var(--text-muted)] transition hover:border-[var(--brand)] hover:text-[var(--text-primary)]"
+              title="搜索历史会话或运行快捷命令 (⌘K / Ctrl+K)"
+            >
+              <Search className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">搜索/命令</span>
+              <kbd className="font-mono-num rounded bg-[var(--bg-surface)] px-1 text-[10px]">
+                ⌘K
+              </kbd>
+            </button>
             <button
               type="button"
               onClick={() => setArtifactOpen((v) => !v)}
@@ -706,12 +1119,20 @@ export function ResearchWorkbenchShell({
             <ResearchChatView
               activeThreadId={activeThreadId}
               activeThread={activeThread}
+              allThreads={threads}
               projects={projects}
               initialPrompt={pendingPrompt}
               onConsumeInitialPrompt={() => setPendingPrompt(undefined)}
               onUpdateThread={handleUpdateThread}
               onSelectProjectForThread={handleSelectProjectForThread}
+              onRestoreArchivedThread={(threadId) => {
+                handleToggleArchiveThread(threadId, false);
+                setThreadListTab('active');
+              }}
+              modeOverrideRequest={modeOverrideRequest}
+              onModeSynced={setCurrentMode}
               onOpenArtifactPanel={() => setArtifactOpen(true)}
+              onOpenUsageDashboard={() => setSubView('usage')}
               onArtifactsUpdated={() => void refetchArtifacts()}
               artifactCount={threadArtifacts.length}
             />
@@ -723,6 +1144,14 @@ export function ResearchWorkbenchShell({
               onOpenChatSession={({ sessionId, projectId }) => {
                 setSubView('chat');
                 onLaunchChat({ sessionId, projectId });
+              }}
+            />
+          )}
+          {subView === 'usage' && (
+            <TokenUsagePage
+              onOpenThread={({ threadId, employeeId }) => {
+                setSubView('chat');
+                onLaunchChat({ sessionId: threadId, employeeId });
               }}
             />
           )}
@@ -798,16 +1227,85 @@ export function ResearchWorkbenchShell({
         <ArtifactInspectorPane
           threadId={activeThreadId}
           artifacts={threadArtifacts}
-          isFetching={fetchingArtifacts}
           projects={projects}
           currentProjectId={activeThread?.projectId}
+          isFetching={fetchingArtifacts}
           widthMode={artifactWidthMode}
           onToggleWidthMode={() =>
             setArtifactWidthMode((m) => (m === 'normal' ? 'wide' : 'normal'))
           }
-          onClose={() => setArtifactOpen(false)}
           onRefresh={() => void refetchArtifacts()}
+          onClose={() => setArtifactOpen(false)}
         />
+      )}
+
+      {/* 全局搜索与命令面板 (⌘K / Ctrl+K) */}
+      <ResearchCommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        threads={threads}
+        projects={projects}
+        activeThreadId={activeThreadId}
+        currentMode={currentMode}
+        dark={dark}
+        onSelectThread={handleSelectThreadFromPalette}
+        onNewChat={handleNewResearchChat}
+        onSelectMode={handlePaletteSelectMode}
+        onOpenSubView={setSubView}
+        onOpenSettings={onOpenSettings}
+        onToggleDark={onToggleDark}
+        onSwitchToConsole={onSwitchToConsole}
+      />
+
+      {/* 删除会话确认弹窗（带完整会话标题） */}
+      {deleteTargetThread && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 px-4 backdrop-blur-xs"
+          onClick={() => setDeleteTargetThread(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label="确认删除会话"
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/12 text-rose-600 dark:text-rose-400">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="text-sm font-semibold text-[var(--text-primary)]">
+                  确认删除研究会话？
+                </h2>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  即将永久删除会话{' '}
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    「{deleteTargetThread.title}」
+                  </span>
+                  （共 {deleteTargetThread.messages.length} 条本地消息），删除后将无法恢复。
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTargetThread(null)}
+                className="rounded-xl border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDeleteThread}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-rose-700"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>确认删除</span>
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

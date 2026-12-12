@@ -128,6 +128,53 @@ public class JdbcUserRepository implements UserRepository {
     }
 
     @Override
+    public int setActive(String userId, boolean active) {
+        if (userId == null) {
+            return 0;
+        }
+        return jdbcTemplate.update(
+                """
+                UPDATE users
+                SET is_active = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                active,
+                Timestamp.from(Instant.now()),
+                userId);
+    }
+
+    @Override
+    public Optional<String> findPreferencesJson(String userId) {
+        if (userId == null) {
+            return Optional.empty();
+        }
+        return jdbcTemplate
+                .query(
+                        "SELECT preferences_json FROM users WHERE id = ?",
+                        (rs, rowNum) -> rs.getString("preferences_json"),
+                        userId)
+                .stream()
+                .findFirst();
+    }
+
+    @Override
+    public int updatePreferencesJson(String userId, String preferencesJson) {
+        if (userId == null) {
+            return 0;
+        }
+        String normalized = (preferencesJson == null || preferencesJson.isBlank()) ? "{}" : preferencesJson;
+        return jdbcTemplate.update(
+                """
+                UPDATE users
+                SET preferences_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                normalized,
+                Timestamp.from(Instant.now()),
+                userId);
+    }
+
+    @Override
     public List<UserRecord> listAll() {
         return jdbcTemplate.query("SELECT * FROM users ORDER BY created_at ASC", ROW_MAPPER);
     }

@@ -124,6 +124,36 @@ public class JdbcScheduledTaskRepository implements ScheduledTaskRepository {
     }
 
     @Override
+    public int updateTask(ScheduledTaskRecord task) {
+        if (task == null || task.id() == null || task.userId() == null) {
+            return 0;
+        }
+        Instant now = Instant.now();
+        return jdbcTemplate.update(
+                """
+                UPDATE scheduled_tasks
+                SET thread_id = ?, name = ?, schedule_type = ?, cron_expression = ?, run_at = ?,
+                    timezone = ?, prompt = ?, stop_condition = ?, status = ?, next_run_at = ?,
+                    notification_config_json = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                task.threadId(),
+                task.name(),
+                (task.scheduleType() == null || task.scheduleType().isBlank()) ? "cron" : task.scheduleType(),
+                task.cronExpression() == null ? "" : task.cronExpression(),
+                toTimestamp(task.runAt()),
+                (task.timezone() == null || task.timezone().isBlank()) ? "UTC" : task.timezone(),
+                task.prompt(),
+                task.stopCondition(),
+                (task.status() == null || task.status().isBlank()) ? "active" : task.status(),
+                toTimestamp(task.nextRunAt()),
+                task.notificationConfigJson() == null ? "{}" : task.notificationConfigJson(),
+                Timestamp.from(now),
+                task.id(),
+                task.userId());
+    }
+
+    @Override
     public int updateScheduleAfterRun(String id, String status, Instant lastRunAt, Instant nextRunAt) {
         if (id == null) {
             return 0;
@@ -138,6 +168,27 @@ public class JdbcScheduledTaskRepository implements ScheduledTaskRepository {
                 status,
                 toTimestamp(lastRunAt),
                 toTimestamp(nextRunAt),
+                Timestamp.from(now),
+                id);
+    }
+
+    @Override
+    public int updateScheduleAndConfigAfterRun(
+            String id, String status, Instant lastRunAt, Instant nextRunAt, String notificationConfigJson) {
+        if (id == null) {
+            return 0;
+        }
+        Instant now = Instant.now();
+        return jdbcTemplate.update(
+                """
+                UPDATE scheduled_tasks
+                SET status = ?, last_run_at = ?, next_run_at = ?, notification_config_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                status,
+                toTimestamp(lastRunAt),
+                toTimestamp(nextRunAt),
+                notificationConfigJson == null ? "{}" : notificationConfigJson,
                 Timestamp.from(now),
                 id);
     }

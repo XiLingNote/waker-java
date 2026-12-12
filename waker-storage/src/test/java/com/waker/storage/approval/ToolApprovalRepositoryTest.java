@@ -158,5 +158,33 @@ class ToolApprovalRepositoryTest {
         assertEquals("expired", repo.findById("apr-exp").orElseThrow().status());
         assertTrue(repo.listExpiredPending(now).isEmpty());
         assertEquals(0, repo.decide("apr-exp", "pending", "approved", "user-2", "Late", now.plusSeconds(20)));
+
+        // Revoking session grants only revokes approved records for the matching session/user and is safe when empty
+        ToolApprovalRecord approvedForRevoke = new ToolApprovalRecord(
+                "apr-grant-1",
+                "sess-revoke",
+                "run-r1",
+                "ops-oncall",
+                "user-1",
+                "tc-r1",
+                "write_file",
+                "{}",
+                "medium",
+                "approved",
+                "user-1",
+                "Approved once",
+                now.plusSeconds(600),
+                now,
+                now,
+                now);
+        repo.create(approvedForRevoke);
+        assertEquals(0, repo.revokeApprovedBySession("sess-empty", "user-1", "user-1", "reset", now.plusSeconds(30)));
+        assertEquals(
+                0, repo.revokeApprovedBySession("sess-revoke", "other-user", "other-user", "reset", now.plusSeconds(30)));
+        assertEquals(
+                1, repo.revokeApprovedBySession("sess-revoke", "user-1", "user-1", "reset", now.plusSeconds(31)));
+        assertEquals("revoked", repo.findById("apr-grant-1").orElseThrow().status());
+        assertEquals(
+                0, repo.revokeApprovedBySession("sess-revoke", "user-1", "user-1", "reset", now.plusSeconds(32)));
     }
 }

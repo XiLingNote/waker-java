@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Activity,
   ArrowRight,
+  BarChart3,
   BellRing,
   Cpu,
   FolderKanban,
@@ -107,6 +108,14 @@ export function DashboardPage({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onNavigate('usage')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--brand)] hover:text-[var(--brand)]"
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+            Token 用量
+          </button>
           <button
             type="button"
             onClick={() => onOpenSettings('channels')}

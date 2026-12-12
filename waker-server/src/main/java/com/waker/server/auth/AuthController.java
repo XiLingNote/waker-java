@@ -6,12 +6,10 @@ import com.waker.common.error.WakerException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.time.Instant;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseCookie;
@@ -37,12 +35,10 @@ public final class AuthController {
     public static final String ACCESS_COOKIE_NAME = "waker_access_token";
     public static final String FRONTEND_ACCESS_COOKIE_NAME = "access_token";
 
-    private static final Set<String> ALLOWED_PREFERENCE_KEYS =
-            Set.of("notification_enabled", "model_name", "mode", "reasoning_effort", "locale");
+    public static final Set<String> ALLOWED_PREFERENCE_KEYS = AuthService.ALLOWED_PREFERENCE_KEYS;
 
     private final AuthService authService;
     private final AuthProperties authProperties;
-    private final Map<String, Map<String, Object>> userPreferences = new ConcurrentHashMap<>();
 
     public AuthController(AuthService authService, AuthProperties authProperties) {
         this.authService = Objects.requireNonNull(authService, "authService must not be null");
@@ -110,14 +106,7 @@ public final class AuthController {
     public Map<String, Object> getPreferences(
             @RequestHeader(value = "X-Expected-User-Id", required = false) String expectedUserId) {
         AuthenticatedUser current = requireMatchingPreferenceOwner(expectedUserId);
-        Map<String, Object> stored = userPreferences.getOrDefault(current.userId(), Map.of());
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("notification_enabled", stored.get("notification_enabled"));
-        result.put("model_name", stored.get("model_name"));
-        result.put("mode", stored.get("mode"));
-        result.put("reasoning_effort", stored.get("reasoning_effort"));
-        result.put("locale", stored.get("locale"));
-        return result;
+        return authService.getUserPreferences(current.userId());
     }
 
     @PatchMapping("/preferences")
@@ -126,19 +115,7 @@ public final class AuthController {
             @RequestHeader(value = "X-Expected-User-Id", required = false) String expectedUserId) {
         AuthenticatedUser current = requireMatchingPreferenceOwner(expectedUserId);
         if (body != null && !body.isEmpty()) {
-            userPreferences.compute(current.userId(), (uid, existing) -> {
-                Map<String, Object> next = existing == null ? new LinkedHashMap<>() : new LinkedHashMap<>(existing);
-                for (Map.Entry<String, Object> entry : body.entrySet()) {
-                    if (ALLOWED_PREFERENCE_KEYS.contains(entry.getKey())) {
-                        if (entry.getValue() == null) {
-                            next.remove(entry.getKey());
-                        } else {
-                            next.put(entry.getKey(), entry.getValue());
-                        }
-                    }
-                }
-                return next;
-            });
+            authService.patchUserPreferences(current.userId(), body);
         }
         return ResponseEntity.noContent().build();
     }

@@ -24,5 +24,11 @@ public interface UserRepository {
 
     int bumpTokenVersion(String userId);
 
+    int setActive(String userId, boolean active);
+
+    Optional<String> findPreferencesJson(String userId);
+
+    int updatePreferencesJson(String userId, String preferencesJson);
+
     List<UserRecord> listAll();
 }
