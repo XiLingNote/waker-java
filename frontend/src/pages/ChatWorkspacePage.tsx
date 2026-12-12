@@ -21,17 +21,27 @@ import {
   Wrench,
 } from 'lucide-react';
 import { streamAguiRun } from '../api/agui';
-import { wakerApi } from '../api/client';
+import {
+  downloadAuthorizedFile,
+  fetchAuthorizedText,
+  openAuthorizedInNewTab,
+  wakerApi,
+} from '../api/client';
 import { MarkdownView } from '../components/MarkdownView';
 import { StatusBadge, formatBytes, formatTime } from '../components/StatusBadge';
 import { useToast } from '../components/ToastProvider';
+import {
+  deleteThreadOnServer,
+  loadLocalThreads,
+  mergeRemoteThreads,
+  saveLocalThreads,
+  syncThreadToServer,
+} from '../utils/threadSync';
 import type {
   ChatTimelineMessage,
   ChatToolCall,
   LocalThreadItem,
 } from '../types/waker';
-
-const THREADS_STORAGE_KEY = 'waker_java_chat_threads_v1';
 
 export interface ChatLaunchDraft {
   employeeId?: string;
@@ -46,25 +56,6 @@ interface ChatWorkspacePageProps {
   launchDraft: ChatLaunchDraft | null;
 }
 
-function loadThreads(): LocalThreadItem[] {
-  try {
-    const raw = localStorage.getItem(THREADS_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? (parsed as LocalThreadItem[]) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveThreads(threads: LocalThreadItem[]) {
-  try {
-    localStorage.setItem(THREADS_STORAGE_KEY, JSON.stringify(threads.slice(0, 40)));
-  } catch {
-    // Ignore storage quota issues
-  }
-}
-
 function newThreadId(): string {
   return `thr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -73,12 +64,19 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
-  const [threads, setThreads] = useState<LocalThreadItem[]>(loadThreads);
+  const [threads, setThreads] = useState<LocalThreadItem[]>(loadLocalThreads);
+  const threadsRef = useRef<LocalThreadItem[]>(threads);
+  threadsRef.current = threads;
+
   const [activeThreadId, setActiveThreadId] = useState<string>(() => {
-    const existing = loadThreads();
+    const existing = loadLocalThreads();
     return existing[0]?.threadId || newThreadId();
   });
   const [selectedEmpId, setSelectedEmpId] = useState('general-assistant');
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(() => {
+    const existing = loadLocalThreads();
+    return existing[0]?.projectId || '';
+  });
   const [execMode, setExecMode] = useState<'agui' | 'hitl'>('agui');
   const [input, setInput] = useState('');
   const [polishing, setPolishing] = useState(false);
@@ -116,6 +114,7 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
   );
 
   const effectiveEmpId = activeThread?.employeeId || selectedEmpId || employees[0]?.employee_id || 'general-assistant';
+  const effectiveProjectId = activeThread ? activeThread.projectId || '' : selectedProjectId;
 
   const { data: threadUploads = [], refetch: refetchUploads } = useQuery({
     queryKey: ['thread-uploads', activeThreadId],
@@ -136,42 +135,70 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
   });
 
   useEffect(() => {
-    saveThreads(threads);
+    saveLocalThreads(threads, 60);
   }, [threads]);
+
+  // 挂载时自动拉取后端持久化线程列表并与本地缓存合并去重（失败优雅降级）
+  useEffect(() => {
+    let cancelled = false;
+    void wakerApi
+      .listThreads({ limit: 100 })
+      .then((remote) => {
+        if (cancelled || remote.length === 0) return;
+        setThreads((prev) => mergeRemoteThreads(prev, remote));
+      })
+      .catch(() => {
+        // 离线或未登录时保留本地线程
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!launchDraft) return;
     const tid = launchDraft.sessionId || newThreadId();
     const empId = launchDraft.employeeId || selectedEmpId || 'general-assistant';
     setSelectedEmpId(empId);
+    setSelectedProjectId(launchDraft.projectId || '');
     setActiveThreadId(tid);
     if (launchDraft.prompt) {
       setInput(launchDraft.prompt);
     }
-    setThreads((prev) => {
-      if (prev.some((t) => t.threadId === tid)) {
-        return prev;
+    const existing = threadsRef.current.find((t) => t.threadId === tid);
+    if (existing) {
+      if (launchDraft.projectId && existing.projectId !== launchDraft.projectId) {
+        const nextItem: LocalThreadItem = {
+          ...existing,
+          projectId: launchDraft.projectId,
+          updatedAt: new Date().toISOString(),
+        };
+        setThreads((prev) => prev.map((t) => (t.threadId === tid ? nextItem : t)));
+        void syncThreadToServer(nextItem, { includeProjectId: true });
       }
-      const initialMsgs: ChatTimelineMessage[] = launchDraft.initialBriefing
-        ? [
-            {
-              id: `brief-${Date.now()}`,
-              role: 'assistant',
-              content: launchDraft.initialBriefing,
-              ts: new Date().toISOString(),
-            },
-          ]
-        : [];
-      const created: LocalThreadItem = {
-        threadId: tid,
-        title: launchDraft.sessionId ? `唤醒会话 ${tid.slice(0, 10)}` : '新协作会话',
-        employeeId: empId,
-        projectId: launchDraft.projectId,
-        updatedAt: new Date().toISOString(),
-        messages: initialMsgs,
-      };
-      return [created, ...prev];
-    });
+      return;
+    }
+    const initialMsgs: ChatTimelineMessage[] = launchDraft.initialBriefing
+      ? [
+          {
+            id: `brief-${Date.now()}`,
+            role: 'assistant',
+            content: launchDraft.initialBriefing,
+            ts: new Date().toISOString(),
+          },
+        ]
+      : [];
+    const created: LocalThreadItem = {
+      threadId: tid,
+      title: launchDraft.sessionId ? `唤醒会话 ${tid.slice(0, 10)}` : '新协作会话',
+      employeeId: empId,
+      projectId: launchDraft.projectId,
+      lastMessagePreview: launchDraft.initialBriefing?.slice(0, 160),
+      updatedAt: new Date().toISOString(),
+      messages: initialMsgs,
+    };
+    setThreads((prev) => (prev.some((t) => t.threadId === tid) ? prev : [created, ...prev]));
+    void syncThreadToServer(created, { includeProjectId: true });
   }, [launchDraft]);
 
   useEffect(() => {
@@ -184,34 +211,48 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
     msg: ChatTimelineMessage,
     titleHint?: string,
   ) => {
-    setThreads((prev) => {
-      const idx = prev.findIndex((t) => t.threadId === tid);
-      const now = new Date().toISOString();
-      if (idx === -1) {
-        const created: LocalThreadItem = {
+    const now = new Date().toISOString();
+    const preview = (msg.content || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+    const existing = threadsRef.current.find((t) => t.threadId === tid);
+    const nextItem: LocalThreadItem = existing
+      ? {
+          ...existing,
+          employeeId: empId,
+          title:
+            (existing.title === '新协作会话' || existing.title === '新研究对话') && titleHint
+              ? titleHint.slice(0, 28)
+              : existing.title,
+          lastMessagePreview: preview || existing.lastMessagePreview,
+          updatedAt: now,
+          messages: [...existing.messages, msg],
+        }
+      : {
           threadId: tid,
           title: titleHint ? titleHint.slice(0, 28) : '新协作会话',
           employeeId: empId,
+          projectId: effectiveProjectId || undefined,
+          lastMessagePreview: preview || undefined,
           updatedAt: now,
           messages: [msg],
         };
-        return [created, ...prev];
+
+    setThreads((prev) => {
+      const idx = prev.findIndex((t) => t.threadId === tid);
+      if (idx === -1) {
+        return [nextItem, ...prev];
       }
       const updated = [...prev];
-      const existing = updated[idx];
-      const nextTitle =
-        existing.title === '新协作会话' && titleHint
-          ? titleHint.slice(0, 28)
-          : existing.title;
       updated[idx] = {
-        ...existing,
-        employeeId: empId,
-        title: nextTitle,
+        ...updated[idx],
+        employeeId: nextItem.employeeId,
+        title: nextItem.title,
+        lastMessagePreview: nextItem.lastMessagePreview,
         updatedAt: now,
-        messages: [...existing.messages, msg],
+        messages: [...updated[idx].messages, msg],
       };
       return updated;
     });
+    void syncThreadToServer(nextItem, { includeProjectId: true });
   };
 
   const handleNewThread = () => {
@@ -221,12 +262,14 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
       threadId: tid,
       title: '新协作会话',
       employeeId: empId,
+      projectId: selectedProjectId || undefined,
       updatedAt: new Date().toISOString(),
       messages: [],
     };
     setThreads((prev) => [item, ...prev]);
     setActiveThreadId(tid);
     setShareUrl('');
+    void syncThreadToServer(item, { includeProjectId: true });
   };
 
   const handleDeleteThread = (tid: string) => {
@@ -237,6 +280,7 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
       }
       return next;
     });
+    void deleteThreadOnServer(tid);
   };
 
   const handlePolish = async () => {
@@ -288,6 +332,7 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
           threadId: tid,
           runId,
           messageText: content,
+          forwardedProps: effectiveProjectId ? { projectId: effectiveProjectId } : undefined,
           signal: controller.signal,
           onEvent: (_ev, state) => {
             setLiveAssistant({
@@ -468,6 +513,32 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
     }
   };
 
+  const handleDownloadArchive = async () => {
+    const url = `/api/threads/${encodeURIComponent(activeThreadId)}/artifacts/archive`;
+    try {
+      await downloadAuthorizedFile(url, `${activeThreadId}-artifacts.zip`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '打包下载产物失败', 'error');
+    }
+  };
+
+  const handleOpenArtifact = async (url: string) => {
+    try {
+      await openAuthorizedInNewTab(url);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '打开产物失败', 'error');
+    }
+  };
+
+  const handleEditArtifact = async (path: string, url: string) => {
+    try {
+      const txt = await fetchAuthorizedText(url);
+      setEditingArtifact({ path, content: txt });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '读取产物内容失败', 'error');
+    }
+  };
+
   const messages = activeThread?.messages ?? [];
 
   return (
@@ -507,6 +578,7 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
                     onClick={() => {
                       setActiveThreadId(t.threadId);
                       setSelectedEmpId(t.employeeId);
+                      setSelectedProjectId(t.projectId || '');
                       setShareUrl('');
                     }}
                     className="min-w-0 flex-1 text-left"
@@ -542,17 +614,60 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
               onChange={(e) => {
                 const nextEmp = e.target.value;
                 setSelectedEmpId(nextEmp);
+                const now = new Date().toISOString();
+                const current = threadsRef.current.find((t) => t.threadId === activeThreadId);
                 setThreads((prev) =>
                   prev.map((t) =>
-                    t.threadId === activeThreadId ? { ...t, employeeId: nextEmp } : t,
+                    t.threadId === activeThreadId
+                      ? { ...t, employeeId: nextEmp, updatedAt: now }
+                      : t,
                   ),
                 );
+                if (current) {
+                  void syncThreadToServer(
+                    { ...current, employeeId: nextEmp, updatedAt: now },
+                    { includeProjectId: true },
+                  );
+                }
               }}
               className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs font-medium outline-none focus:border-[var(--brand)]"
             >
               {employees.map((emp) => (
                 <option key={emp.employee_id} value={emp.employee_id}>
                   {emp.name} ({emp.employee_id})
+                </option>
+              ))}
+            </select>
+
+            <label className="text-[var(--text-muted)]">关联项目:</label>
+            <select
+              value={effectiveProjectId}
+              onChange={(e) => {
+                const nextProj = e.target.value;
+                setSelectedProjectId(nextProj);
+                const now = new Date().toISOString();
+                const current = threadsRef.current.find((t) => t.threadId === activeThreadId);
+                setThreads((prev) =>
+                  prev.map((t) =>
+                    t.threadId === activeThreadId
+                      ? { ...t, projectId: nextProj || undefined, updatedAt: now }
+                      : t,
+                  ),
+                );
+                if (current) {
+                  void syncThreadToServer(
+                    { ...current, projectId: nextProj || undefined, updatedAt: now },
+                    { includeProjectId: true },
+                  );
+                }
+              }}
+              className="max-w-44 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-xs outline-none focus:border-[var(--brand)]"
+              title="选择关联项目以自动注入项目指令、书架文档摘要与项目记忆"
+            >
+              <option value="">不关联项目</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
                 </option>
               ))}
             </select>
@@ -817,23 +932,28 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
         <aside className="w-80 shrink-0 space-y-4 overflow-y-auto border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 text-xs">
           <div className="flex items-center justify-between">
             <span className="font-semibold">线程工作区与产物</span>
-            <a
-              href={`/api/threads/${encodeURIComponent(activeThreadId)}/artifacts/archive`}
+            <button
+              type="button"
+              onClick={() => void handleDownloadArchive()}
               className="inline-flex items-center gap-1 text-[var(--brand)] hover:underline"
             >
               <Download className="h-3 w-3" />
               打包下载
-            </a>
+            </button>
           </div>
 
           {/* 绑定项目提示 */}
           <div className="rounded-xl bg-[var(--bg-subtle)] p-2.5">
             <div className="mb-1 flex items-center gap-1 font-medium text-[var(--text-secondary)]">
               <FolderOpen className="h-3.5 w-3.5" />
-              <span>当前项目数：{projects.length}</span>
+              <span>
+                {effectiveProjectId
+                  ? `已关联项目：${projects.find((p) => p.id === effectiveProjectId)?.name || effectiveProjectId}`
+                  : `未关联项目（可用项目 ${projects.length} 个）`}
+              </span>
             </div>
             <div className="text-[11px] text-[var(--text-muted)]">
-              可在「项目工作区」将项目文档挂载到本线程。
+              可在顶部选择关联项目自动注入上下文，或在「项目工作区」挂载项目文档。
             </div>
           </div>
 
@@ -904,22 +1024,17 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
                   key={a.path}
                   className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5"
                 >
-                  <a
-                    href={a.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="flex min-w-0 flex-1 items-center gap-1.5 hover:text-[var(--brand)]"
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenArtifact(a.url)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-[var(--brand)]"
                   >
                     <FileText className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">{a.path}</span>
-                  </a>
+                  </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      void fetch(a.url, { credentials: 'same-origin' })
-                        .then((r) => r.text())
-                        .then((txt) => setEditingArtifact({ path: a.path, content: txt }))
-                    }
+                    onClick={() => void handleEditArtifact(a.path, a.url)}
                     className="ml-2 text-[11px] text-[var(--brand)] hover:underline"
                   >
                     编辑

@@ -165,6 +165,9 @@ class ToolsRoutesIntegrationTest {
         mockMvc.perform(post("/api/mcp/servers/docs-mcp/health").header(HttpHeaders.AUTHORIZATION, adminAuth))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("HEALTHY"))
+                .andExpect(jsonPath("$.healthy").value(true))
+                .andExpect(jsonPath("$.server_name").value("docs-mcp"))
+                .andExpect(jsonPath("$.tool_count").value(1))
                 .andExpect(jsonPath("$.toolCount").value(1));
 
         // 2. Skills initial state + diagnostics

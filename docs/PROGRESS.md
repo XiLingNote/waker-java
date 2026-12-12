@@ -24,8 +24,11 @@
     - 交付 React 19 + TypeScript + TailwindCSS v4 + TanStack Query 前端控制台（`frontend/`），覆盖 AG-UI SSE 实时流式对话与 HITL 守护模式、项目工作区与回收站、数字员工生命周期与实时 AG-UI 同步、主动信号源/简报唤醒/定时调度、HITL 高危工具审批中心、多员工 DAG 协同与防自审交叉复核、Skills/MCP/DeerMem 记忆管理、系统设置与 IM 渠道绑定/微信扫码；
     - 交付 ARM64 多阶段生产 `Dockerfile`、`frontend/Dockerfile`、`deploy/nginx.conf`（SSE 零缓冲代理 `/agui/`）与 `deploy/docker-compose.yml`（PostgreSQL 16 + Redis 7 + `waker-server` `mem_limit: 2g` & `-XX:MaxRAMPercentage=70.0` + `waker-frontend`，全量与 `.env.example` 对齐）；
     - 交付开源脱敏与虚拟线程合规扫描脚本 `scripts/check_sanitization.sh`（及 `scripts/check_sanitization.py`）、GitHub Actions `.github/workflows/ci.yml`、`SECURITY.md` 与 `README.md` 快速启动文档。
-- **下一步目标**：**全部阶段（S01 ~ S12）已收官交付，可随时发布或按业务需求迭代扩展。**
-- **最近一次构建**：`mvn spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，142/142 后端单测与集成测试全绿）+ `frontend`（`tsc --noEmit`、Vitest 5/5、`vite build`）+ `scripts/check_sanitization.sh` + `docker compose -f deploy/docker-compose.yml --env-file .env.example config` 校验全通过
+  - **S13（联调加固 + DeerFlow 研究工作台双模式 1:1 功能对齐）**：
+    - 后端补齐工作区/AG-UI 上下文桥接（`ThreadSandboxWorkspaceBridge`、`WakerAguiRuntimeContextResolver`、`ProjectContextProviderAdapter`、`V003__widen_thread_id_columns.sql`）、前端 5 项 P0/P1 修复（微信 iLink 扫码与钉钉脱敏回显、`once` 单次调度、多员工防误关交叉复核、员工模型回退默认与审批 0 工具告警、PAT 鉴权预览/下载与 AG-UI `RAW` 错误帧）；
+    - 新增「数字员工控制台 ⇄ 研究工作台（DeerFlow 风格）」双模式切换与 `GET/PATCH /api/auth/preferences` 偏好持久化，完整交付三栏沉浸式研究对话台、右侧 Artifact 富媒体分栏预览/SHA-256 乐观锁编辑/一键归档项目书架、公开只读分享页与分享撤销管理、项目指令 UTF-8 字节配额、DeerMem 记忆在线编辑/Markdown 全景/双晋升、Skills 自定义诊断与详情、MCP 健康探测、独立定时任务面板，以及后端 `/api/threads` 线程列表跨端持久化（JDBC + InMemory 双模式）。
+- **下一步目标**：**全部阶段（S01 ~ S13）已收官交付，可随时发布或按业务需求迭代扩展。**
+- **最近一次构建**：`mvn -o test`（7/7 模块 BUILD SUCCESS，145/145 后端单测与集成测试全绿）+ `frontend`（`tsc --noEmit`、Vitest 6/6 文件 34/34 用例、`vite build`）+ 源码脱敏与虚拟线程合规扫描 0 违规
 
 ## Step 进度表
 

@@ -2,12 +2,14 @@ package com.waker.knowledge.tool;
 
 import com.waker.common.error.ErrorCode;
 import com.waker.common.error.WakerException;
+import com.waker.common.trace.TraceContext;
 import com.waker.knowledge.memory.DeerMemService;
 import com.waker.knowledge.memory.FactEvictionScorer;
 import com.waker.knowledge.rag.CompositeKnowledgeGateway;
 import com.waker.knowledge.rag.KnowledgeContracts;
 import com.waker.knowledge.rag.KnowledgeSourceFormatter;
 import com.waker.storage.memory.MemoryRecord;
+import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
@@ -97,9 +99,11 @@ public class WakerKnowledgeTools {
                             description = "Optional layer filter (e.g. project_document, ragflow, lightrag).")
                     List<String> layers,
             @ToolParam(name = "topK", required = false, description = "Maximum hits to return (1..50, default 5).")
-                    Integer topK) {
-        String effectiveUserId = resolveUserId(userId);
-        String effectiveProjectId = resolveOptional(projectId, boundProjectId);
+                    Integer topK,
+            @Nullable RuntimeContext runtimeContext) {
+        String effectiveUserId = resolveUserId(userId, runtimeContext);
+        String callerUserId = resolveAuthoritativeUserId(runtimeContext, effectiveUserId);
+        String effectiveProjectId = resolveProjectId(projectId, runtimeContext);
         List<String> effectiveCorpora = (corpusIds != null && !corpusIds.isEmpty())
                 ? corpusIds
                 : (boundAllowedCorpusIds != null ? boundAllowedCorpusIds : List.of());
@@ -110,7 +114,7 @@ public class WakerKnowledgeTools {
                 effectiveCorpora.isEmpty() ? KnowledgeContracts.ScopeMode.ALL : KnowledgeContracts.ScopeMode.SELECTED;
         KnowledgeContracts.KnowledgeScope scope = new KnowledgeContracts.KnowledgeScope(
                 effectiveUserId,
-                boundUserId != null ? boundUserId : effectiveUserId,
+                callerUserId,
                 effectiveProjectId,
                 null,
                 effectiveCorpora,
@@ -145,11 +149,12 @@ public class WakerKnowledgeTools {
             @ToolParam(name = "projectId", required = false, description = "Optional project ID scope.")
                     String projectId,
             @ToolParam(name = "topK", required = false, description = "Maximum memories to return (default 10).")
-                    Integer topK) {
-        String effectiveUserId = resolveUserId(userId);
-        enforceBoundUserMatch(effectiveUserId);
+                    Integer topK,
+            @Nullable RuntimeContext runtimeContext) {
+        String effectiveUserId = resolveUserId(userId, runtimeContext);
+        enforceBoundUserMatch(effectiveUserId, runtimeContext);
         String effectiveAgent = resolveOptional(agentName, boundAgentName);
-        String effectiveProject = resolveOptional(projectId, boundProjectId);
+        String effectiveProject = resolveProjectId(projectId, runtimeContext);
         int k = (topK == null || topK <= 0) ? 10 : Math.min(topK, 50);
 
         List<MemoryRecord> records =
@@ -184,9 +189,10 @@ public class WakerKnowledgeTools {
             @ToolParam(name = "confidence", required = false, description = "Confidence score in [0.1, 1.0].")
                     Double confidence,
             @ToolParam(name = "correctionBoost", required = false, description = "Optional correction boost weight.")
-                    Double correctionBoost) {
-        String effectiveUserId = resolveUserId(userId);
-        enforceBoundUserMatch(effectiveUserId);
+                    Double correctionBoost,
+            @Nullable RuntimeContext runtimeContext) {
+        String effectiveUserId = resolveUserId(userId, runtimeContext);
+        enforceBoundUserMatch(effectiveUserId, runtimeContext);
         String effectiveAgent = resolveOptional(agentName, boundAgentName);
         String explicitProject = normalizeNullable(projectId);
         double conf = confidence == null ? 0.85 : confidence;
@@ -215,10 +221,11 @@ public class WakerKnowledgeTools {
                             name = "projectId",
                             required = false,
                             description = "Target project ID. Optional when bound by session context.")
-                    String projectId) {
-        String effectiveUserId = resolveUserId(userId);
-        enforceBoundUserMatch(effectiveUserId);
-        String effectiveProject = resolveOptional(projectId, boundProjectId);
+                    String projectId,
+            @Nullable RuntimeContext runtimeContext) {
+        String effectiveUserId = resolveUserId(userId, runtimeContext);
+        enforceBoundUserMatch(effectiveUserId, runtimeContext);
+        String effectiveProject = resolveProjectId(projectId, runtimeContext);
         if (effectiveProject == null || effectiveProject.isBlank()) {
             throw new WakerException(ErrorCode.INVALID_ARGUMENT, "projectId must not be blank");
         }
@@ -226,7 +233,7 @@ public class WakerKnowledgeTools {
         return toMemoryMap(promoted, FactEvictionScorer.score(promoted, Instant.now()));
     }
 
-    private String resolveUserId(@Nullable String requestedUserId) {
+    private String resolveUserId(@Nullable String requestedUserId, @Nullable RuntimeContext runtimeContext) {
         String cleanRequested = normalizeNullable(requestedUserId);
         if (cleanRequested != null) {
             return cleanRequested;
@@ -234,13 +241,56 @@ public class WakerKnowledgeTools {
         if (boundUserId != null) {
             return boundUserId;
         }
+        String ctxUserId = extractContextUserId(runtimeContext);
+        if (ctxUserId != null) {
+            return ctxUserId;
+        }
         throw new WakerException(ErrorCode.INVALID_ARGUMENT, "userId must not be blank");
     }
 
-    private void enforceBoundUserMatch(String effectiveUserId) {
-        if (boundUserId != null && !Objects.equals(boundUserId, effectiveUserId)) {
+    private String resolveAuthoritativeUserId(@Nullable RuntimeContext runtimeContext, String fallbackUserId) {
+        if (boundUserId != null) {
+            return boundUserId;
+        }
+        String ctxUserId = extractContextUserId(runtimeContext);
+        return ctxUserId != null ? ctxUserId : fallbackUserId;
+    }
+
+    private void enforceBoundUserMatch(String effectiveUserId, @Nullable RuntimeContext runtimeContext) {
+        String authoritative = boundUserId != null ? boundUserId : extractContextUserId(runtimeContext);
+        if (authoritative != null && !Objects.equals(authoritative, effectiveUserId)) {
             throw new WakerException(ErrorCode.FORBIDDEN, "Cross-user memory tool access denied");
         }
+    }
+
+    @Nullable
+    private String resolveProjectId(@Nullable String requestedProjectId, @Nullable RuntimeContext runtimeContext) {
+        String explicit = resolveOptional(requestedProjectId, boundProjectId);
+        if (explicit != null) {
+            return explicit;
+        }
+        if (runtimeContext != null) {
+            Object raw = runtimeContext.get("projectId");
+            if (raw != null) {
+                return normalizeNullable(String.valueOf(raw));
+            }
+        }
+        return null;
+    }
+
+    @Nullable
+    private static String extractContextUserId(@Nullable RuntimeContext runtimeContext) {
+        if (runtimeContext != null) {
+            String fromRuntime = normalizeNullable(runtimeContext.getUserId());
+            if (fromRuntime != null && !"system".equalsIgnoreCase(fromRuntime)) {
+                return fromRuntime;
+            }
+        }
+        String fromTrace = normalizeNullable(TraceContext.current().userId());
+        if (fromTrace != null && !"system".equalsIgnoreCase(fromTrace)) {
+            return fromTrace;
+        }
+        return null;
     }
 
     @Nullable

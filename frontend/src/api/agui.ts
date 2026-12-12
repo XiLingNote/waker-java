@@ -135,6 +135,19 @@ export function reduceAguiEvent(
           : 'AG-UI 运行出错';
       break;
 
+    case 'RAW': {
+      const rawPayload = event.event;
+      if (
+        typeof rawPayload === 'object' &&
+        rawPayload !== null &&
+        'error' in rawPayload &&
+        typeof (rawPayload as { error?: unknown }).error === 'string'
+      ) {
+        next.error = (rawPayload as { error: string }).error;
+      }
+      break;
+    }
+
     default:
       break;
   }

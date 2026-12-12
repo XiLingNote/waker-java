@@ -18,7 +18,13 @@ public interface ThreadMetaRepository {
 
     List<ThreadMetaRecord> listByProjectAndUser(String projectId, String userId, int limit, int offset);
 
+    List<ThreadMetaRecord> listByUserFiltered(
+            String userId, String projectId, String query, int limit, int offset);
+
     int updateProjectId(String threadId, String userId, String projectId);
+
+    int updateMetadata(
+            String threadId, String userId, String title, String agentName, String projectId, String metadataJson);
 
     int updateStatus(String threadId, String status);
 

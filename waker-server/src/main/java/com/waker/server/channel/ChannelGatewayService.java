@@ -386,6 +386,7 @@ public final class ChannelGatewayService {
         dto.put("display_name", spec.displayName());
         dto.put("enabled", enabled);
         dto.put("configured", configured);
+        dto.put("running", running);
         dto.put("connectable", enabled && configured && unavailableReason == null);
         dto.put("unavailable_reason", unavailableReason);
         dto.put("auth_mode", spec.authMode());

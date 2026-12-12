@@ -19,9 +19,36 @@ public record DigitalEmployeeProfile(
         List<String> skills,
         List<String> allowedTools,
         String workspaceDir,
-        boolean enabled) {
+        boolean enabled,
+        int maxSteps,
+        List<String> interruptOn) {
 
+    public static final int DEFAULT_MAX_STEPS = 12;
     private static final Pattern VALID_ID_PATTERN = Pattern.compile("^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$");
+
+    public DigitalEmployeeProfile(
+            String employeeId,
+            String name,
+            String role,
+            String systemPrompt,
+            String model,
+            List<String> skills,
+            List<String> allowedTools,
+            String workspaceDir,
+            boolean enabled) {
+        this(
+                employeeId,
+                name,
+                role,
+                systemPrompt,
+                model,
+                skills,
+                allowedTools,
+                workspaceDir,
+                enabled,
+                DEFAULT_MAX_STEPS,
+                List.of());
+    }
 
     public DigitalEmployeeProfile {
         if (employeeId == null || !VALID_ID_PATTERN.matcher(employeeId.trim()).matches()) {
@@ -37,6 +64,8 @@ public record DigitalEmployeeProfile(
         skills = sanitizeList(skills);
         allowedTools = sanitizeList(allowedTools);
         workspaceDir = (workspaceDir == null || workspaceDir.isBlank()) ? null : workspaceDir.trim();
+        maxSteps = maxSteps > 0 ? Math.min(maxSteps, 100) : DEFAULT_MAX_STEPS;
+        interruptOn = sanitizeList(interruptOn);
     }
 
     public static Builder builder() {
@@ -53,7 +82,9 @@ public record DigitalEmployeeProfile(
                 .skills(skills)
                 .allowedTools(allowedTools)
                 .workspaceDir(workspaceDir)
-                .enabled(enabled);
+                .enabled(enabled)
+                .maxSteps(maxSteps)
+                .interruptOn(interruptOn);
     }
 
     private static List<String> sanitizeList(List<String> values) {
@@ -79,6 +110,8 @@ public record DigitalEmployeeProfile(
         private List<String> allowedTools = List.of();
         private String workspaceDir;
         private boolean enabled = true;
+        private int maxSteps = DEFAULT_MAX_STEPS;
+        private List<String> interruptOn = List.of();
 
         public Builder employeeId(String employeeId) {
             this.employeeId = employeeId;
@@ -125,9 +158,29 @@ public record DigitalEmployeeProfile(
             return this;
         }
 
+        public Builder maxSteps(int maxSteps) {
+            this.maxSteps = maxSteps;
+            return this;
+        }
+
+        public Builder interruptOn(List<String> interruptOn) {
+            this.interruptOn = interruptOn == null ? List.of() : List.copyOf(interruptOn);
+            return this;
+        }
+
         public DigitalEmployeeProfile build() {
             return new DigitalEmployeeProfile(
-                    employeeId, name, role, systemPrompt, model, skills, allowedTools, workspaceDir, enabled);
+                    employeeId,
+                    name,
+                    role,
+                    systemPrompt,
+                    model,
+                    skills,
+                    allowedTools,
+                    workspaceDir,
+                    enabled,
+                    maxSteps,
+                    interruptOn);
         }
     }
 }

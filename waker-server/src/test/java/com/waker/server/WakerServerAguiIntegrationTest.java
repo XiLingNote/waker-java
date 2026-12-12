@@ -11,6 +11,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.waker.common.limiter.PriorityLlmLimiter;
 import com.waker.runtime.agent.DigitalEmployeeAgentFactory;
 import com.waker.runtime.config.WakerRuntimeProperties;
@@ -36,6 +38,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -67,6 +70,45 @@ class WakerServerAguiIntegrationTest {
 
     @Autowired
     private MeterRegistry meterRegistry;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    private String cachedAuthHeader;
+
+    private String ensureAuthHeader() throws Exception {
+        if (cachedAuthHeader != null) {
+            return cachedAuthHeader;
+        }
+        MvcResult init = mockMvc.perform(post("/api/auth/initialize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"agui_tester\",\"password\":\"AguiPass123!\"}"))
+                .andReturn();
+        int initStatus = init.getResponse().getStatus();
+        if (initStatus == 200 || initStatus == 201) {
+            JsonNode json = objectMapper.readTree(init.getResponse().getContentAsString());
+            cachedAuthHeader = "Bearer " + json.get("access_token").asText();
+            return cachedAuthHeader;
+        }
+        MvcResult reg = mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"agui_tester\",\"password\":\"AguiPass123!\"}"))
+                .andReturn();
+        int regStatus = reg.getResponse().getStatus();
+        if (regStatus == 200 || regStatus == 201) {
+            JsonNode json = objectMapper.readTree(reg.getResponse().getContentAsString());
+            cachedAuthHeader = "Bearer " + json.get("access_token").asText();
+            return cachedAuthHeader;
+        }
+        MvcResult login = mockMvc.perform(post("/api/auth/login/local")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"agui_tester\",\"password\":\"AguiPass123!\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode json = objectMapper.readTree(login.getResponse().getContentAsString());
+        cachedAuthHeader = "Bearer " + json.get("access_token").asText();
+        return cachedAuthHeader;
+    }
 
     @Test
     void healthEndpointAndRuntimeAutoConfigurationAreWired() throws Exception {
@@ -164,8 +206,36 @@ class WakerServerAguiIntegrationTest {
     }
 
     @Test
+    void rejectsUnauthenticatedAguiRequestsWith401() throws Exception {
+        String payload =
+                """
+                {
+                  "threadId": "thread-unauth-1",
+                  "runId": "run-unauth-1",
+                  "messages": [
+                    {"id": "m1", "role": "user", "content": "unauthorized attempt"}
+                  ]
+                }
+                """;
+        mockMvc.perform(post("/agui/run")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .content(payload))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("UNAUTHORIZED"));
+
+        mockMvc.perform(post("/agui/run/ops-oncall")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .content(payload))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("UNAUTHORIZED"));
+    }
+
+    @Test
     void handlesInvalidAguiJsonGracefully() throws Exception {
         mockMvc.perform(post("/agui/run")
+                        .header(HttpHeaders.AUTHORIZATION, ensureAuthHeader())
                         .contentType(MediaType.APPLICATION_JSON)
                         .accept(MediaType.TEXT_EVENT_STREAM)
                         .content("{invalid-json"))
@@ -175,6 +245,7 @@ class WakerServerAguiIntegrationTest {
 
     private String executeAguiSsePost(String path, String agentIdHeader, String body) throws Exception {
         var req = post(path)
+                .header(HttpHeaders.AUTHORIZATION, ensureAuthHeader())
                 .contentType(MediaType.APPLICATION_JSON)
                 .accept(MediaType.TEXT_EVENT_STREAM)
                 .content(body);

@@ -123,6 +123,19 @@ public final class ThreadWorkspaceAccessService {
     }
 
     public String validateThreadId(String threadId) {
-        return fileStore.sanitizeSegment(threadId, "threadId");
+        return fileStore.sanitizeThreadId(threadId);
+    }
+
+    /**
+     * Associates a thread with a project owned by {@code userId}, lazily creating the thread metadata row if absent.
+     */
+    public void bindProjectIfPresent(String threadId, String userId, String projectId) {
+        if (threadId == null || threadId.isBlank() || userId == null || userId.isBlank()) {
+            return;
+        }
+        ThreadMetaRecord record = ensureOwnedThread(threadId, userId);
+        if (projectId != null && !projectId.isBlank() && !Objects.equals(projectId.trim(), record.projectId())) {
+            threadMetaRepository.updateProjectId(record.threadId(), userId, projectId.trim());
+        }
     }
 }

@@ -10,6 +10,7 @@ import com.waker.runtime.signal.SafeHttpSignalFetcher;
 import com.waker.runtime.signal.SignalFetcher;
 import com.waker.runtime.signal.SignalWatcher;
 import com.waker.sandbox.tools.UrlSafetyValidator;
+import com.waker.server.channel.policy.ProactiveImDispatcher;
 import com.waker.storage.scheduler.InMemoryNotificationOutboxRepository;
 import com.waker.storage.scheduler.InMemoryScheduledTaskRepository;
 import com.waker.storage.scheduler.InMemoryScheduledTaskRunRepository;
@@ -185,6 +186,7 @@ public class ProactiveSchedulingConfiguration {
             NotificationOutboxRepository notificationOutboxRepository,
             ObjectProvider<DigitalEmployeeAgentFactory> agentFactoryProvider,
             ObjectProvider<WakerLlmModelFactory> modelFactoryProvider,
+            ObjectProvider<ProactiveImDispatcher> proactiveImDispatcherProvider,
             ProactiveProperties properties) {
         return new TaskSchedulerService(
                 scheduledTaskRepository,
@@ -193,7 +195,16 @@ public class ProactiveSchedulingConfiguration {
                 agentFactoryProvider.getIfAvailable(),
                 modelFactoryProvider.getIfAvailable(),
                 properties.defaultEmployeeId(),
-                properties.defaultModel());
+                properties.defaultModel(),
+                limit -> {
+                    ProactiveImDispatcher imDispatcher = proactiveImDispatcherProvider.getIfAvailable();
+                    if (imDispatcher == null) {
+                        return new TaskSchedulerService.OutboxDispatchResult(0, 0, 0);
+                    }
+                    ProactiveImDispatcher.DispatchResult r = imDispatcher.dispatchPendingOutbox(limit);
+                    return new TaskSchedulerService.OutboxDispatchResult(
+                            r.processedCount(), r.sentCount(), r.failedCount());
+                });
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -202,8 +213,11 @@ public class ProactiveSchedulingConfiguration {
 
         @Bean
         ProactiveBackgroundPoller proactiveBackgroundPoller(
-                TaskSchedulerService taskSchedulerService, SignalWatcher signalWatcher) {
-            return new ProactiveBackgroundPoller(taskSchedulerService, signalWatcher);
+                TaskSchedulerService taskSchedulerService,
+                SignalWatcher signalWatcher,
+                ObjectProvider<ProactiveImDispatcher> proactiveImDispatcherProvider) {
+            return new ProactiveBackgroundPoller(
+                    taskSchedulerService, signalWatcher, proactiveImDispatcherProvider.getIfAvailable());
         }
     }
 
@@ -216,10 +230,15 @@ public class ProactiveSchedulingConfiguration {
 
         private final TaskSchedulerService taskSchedulerService;
         private final SignalWatcher signalWatcher;
+        private final ProactiveImDispatcher proactiveImDispatcher;
 
-        ProactiveBackgroundPoller(TaskSchedulerService taskSchedulerService, SignalWatcher signalWatcher) {
+        ProactiveBackgroundPoller(
+                TaskSchedulerService taskSchedulerService,
+                SignalWatcher signalWatcher,
+                ProactiveImDispatcher proactiveImDispatcher) {
             this.taskSchedulerService = taskSchedulerService;
             this.signalWatcher = signalWatcher;
+            this.proactiveImDispatcher = proactiveImDispatcher;
         }
 
         @Scheduled(fixedDelayString = "${waker.proactive.poll-interval-ms:30000}")
@@ -237,7 +256,11 @@ public class ProactiveSchedulingConfiguration {
                     log.error("Signal watcher polling error", ex);
                 }
                 try {
-                    taskSchedulerService.dispatchPendingOutbox(50);
+                    if (proactiveImDispatcher != null) {
+                        proactiveImDispatcher.dispatchPendingOutbox(50);
+                    } else {
+                        taskSchedulerService.dispatchPendingOutbox(50);
+                    }
                 } catch (Exception ex) {
                     log.error("Notification outbox dispatch error", ex);
                 }

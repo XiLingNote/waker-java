@@ -57,7 +57,7 @@ public final class McpController {
     }
 
     @PostMapping("/servers/{name}/health")
-    public McpClientManager.McpHealthReport checkHealth(@PathVariable("name") String name) {
+    public Map<String, Object> checkHealth(@PathVariable("name") String name) {
         AuthenticatedUser user = AuthContext.requireCurrent();
         McpServerConfig server = mcpClientManager
                 .getServer(name)
@@ -65,7 +65,29 @@ public final class McpController {
         if (!canAccess(server, user)) {
             throw new WakerException(ErrorCode.NOT_FOUND, "MCP server not found: " + name);
         }
-        return mcpClientManager.checkHealth(name, user.userId());
+        McpClientManager.McpHealthReport report = mcpClientManager.checkHealth(name, user.userId());
+        Map<String, Object> body = new LinkedHashMap<>();
+        String statusStr =
+                report.status() == null ? "DISCONNECTED" : report.status().name();
+        boolean healthy = report.status() == McpClientManager.HealthStatus.HEALTHY;
+        String checkedAtStr =
+                report.checkedAt() == null ? "" : report.checkedAt().toString();
+        body.put("server_name", report.serverName());
+        body.put("owner_key", report.ownerKey());
+        body.put("status", statusStr);
+        body.put("healthy", healthy);
+        body.put("reconnect_attempts", report.reconnectAttempts());
+        body.put("tool_count", report.toolCount());
+        body.put("checked_at", checkedAtStr);
+        body.put("message", report.detail());
+        body.put("detail", report.detail());
+        // Preserve legacy camelCase aliases for backward compatibility
+        body.put("serverName", report.serverName());
+        body.put("ownerKey", report.ownerKey());
+        body.put("reconnectAttempts", report.reconnectAttempts());
+        body.put("toolCount", report.toolCount());
+        body.put("checkedAt", checkedAtStr);
+        return body;
     }
 
     private List<McpServerConfig> listAccessible(AuthenticatedUser user) {

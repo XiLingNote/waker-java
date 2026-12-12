@@ -101,6 +101,16 @@ public class HitlExecutionService {
                         .filter(r -> Objects.equals(runId, r.runId()) && r.isPending())
                         .toList();
             }
+            if (interruptOnOverride != null && !interruptOnOverride.isEmpty()) {
+                String runKey = resolvedSessionId + "::" + runId;
+                StagedRunState staged = stagedRuns.computeIfAbsent(runKey, ignored -> new StagedRunState());
+                staged.lock.lock();
+                try {
+                    staged.interruptOnOverride.addAll(interruptOnOverride);
+                } finally {
+                    staged.lock.unlock();
+                }
+            }
             return new HitlExecutionResult(
                     HitlExecutionResult.Status.APPROVAL_REQUIRED,
                     resolvedSessionId,
@@ -214,6 +224,7 @@ public class HitlExecutionService {
         StagedRunState staged = stagedRuns.computeIfAbsent(runKey, ignored -> new StagedRunState());
         List<Msg> messagesToResume;
         Set<String> approvedToolIds;
+        Set<String> carriedInterruptOn;
         List<ToolApprovalRecord> remainingPending;
 
         staged.lock.lock();
@@ -241,6 +252,7 @@ public class HitlExecutionService {
             }
             messagesToResume = List.copyOf(staged.toolResultMsgs);
             approvedToolIds = Set.copyOf(staged.approvedToolCallIds);
+            carriedInterruptOn = Set.copyOf(staged.interruptOnOverride);
             stagedRuns.remove(runKey, staged);
         } finally {
             staged.lock.unlock();
@@ -254,6 +266,7 @@ public class HitlExecutionService {
                 .userId(decidedRecord.userId())
                 .employeeId(decidedRecord.employeeId())
                 .hitlEnabled(true)
+                .interruptOnTools(carriedInterruptOn)
                 .approvedToolCallIds(approvedToolIds)
                 .build();
 
@@ -270,6 +283,16 @@ public class HitlExecutionService {
         List<ToolApprovalRecord> newPending = resumeCtx.pendingApprovals();
         if (!newPending.isEmpty()
                 || (reply != null && reply.getGenerateReason() == GenerateReason.REASONING_STOP_REQUESTED)) {
+            if (!carriedInterruptOn.isEmpty()) {
+                String nextRunKey = decidedRecord.sessionId() + "::" + resumeRunId;
+                StagedRunState nextStaged = stagedRuns.computeIfAbsent(nextRunKey, ignored -> new StagedRunState());
+                nextStaged.lock.lock();
+                try {
+                    nextStaged.interruptOnOverride.addAll(carriedInterruptOn);
+                } finally {
+                    nextStaged.lock.unlock();
+                }
+            }
             return new HitlExecutionResult(
                     HitlExecutionResult.Status.APPROVAL_REQUIRED,
                     decidedRecord.sessionId(),
@@ -359,5 +382,6 @@ public class HitlExecutionService {
         private final ReentrantLock lock = new ReentrantLock();
         private final List<Msg> toolResultMsgs = new ArrayList<>();
         private final Set<String> approvedToolCallIds = new LinkedHashSet<>();
+        private final Set<String> interruptOnOverride = new LinkedHashSet<>();
     }
 }

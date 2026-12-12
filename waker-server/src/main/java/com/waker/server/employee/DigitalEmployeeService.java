@@ -83,6 +83,7 @@ public final class DigitalEmployeeService {
         boolean enabled = resolveEnabledFlag(cmd.enabled(), cmd.status(), true);
         String systemPrompt = resolveSystemPrompt(cmd.systemPrompt(), cmd.bible(), cmd.name(), cmd.role());
         int maxSteps = validateMaxSteps(cmd.maxSteps(), 12);
+        List<String> cleanInterruptOn = sanitizeList(cmd.interruptOn());
 
         DigitalEmployeeProfile profile = buildValidatedProfile(
                 id,
@@ -93,7 +94,9 @@ public final class DigitalEmployeeService {
                 cmd.skills(),
                 cmd.allowedTools(),
                 cmd.workspaceDir(),
-                enabled);
+                enabled,
+                maxSteps,
+                cleanInterruptOn);
 
         ReentrantLock lock = lockFor(id);
         lock.lock();
@@ -143,7 +146,9 @@ public final class DigitalEmployeeService {
             } else if (cmd.bible() != null && !cmd.bible().isEmpty()) {
                 nextPrompt = renderBiblePrompt(cmd.bible(), nextName, nextRole);
             }
-            String nextModel = cmd.model() != null ? cmd.model() : existing.model();
+            String nextModel = cmd.model() == null
+                    ? existing.model()
+                    : (cmd.model().isBlank() ? null : cmd.model().trim());
             List<String> nextSkills = cmd.skills() != null ? cmd.skills() : existing.skills();
             List<String> nextTools = cmd.allowedTools() != null ? cmd.allowedTools() : existing.allowedTools();
             String nextWorkspace = cmd.workspaceDir() != null ? cmd.workspaceDir() : existing.workspaceDir();
@@ -151,9 +156,21 @@ public final class DigitalEmployeeService {
             int nextMaxSteps = cmd.maxSteps() != null
                     ? validateMaxSteps(cmd.maxSteps(), existingExtra.maxSteps())
                     : existingExtra.maxSteps();
+            List<String> nextInterruptOn =
+                    cmd.interruptOn() != null ? sanitizeList(cmd.interruptOn()) : existingExtra.interruptOn();
 
             DigitalEmployeeProfile updatedProfile = buildValidatedProfile(
-                    id, nextName, nextRole, nextPrompt, nextModel, nextSkills, nextTools, nextWorkspace, nextEnabled);
+                    id,
+                    nextName,
+                    nextRole,
+                    nextPrompt,
+                    nextModel,
+                    nextSkills,
+                    nextTools,
+                    nextWorkspace,
+                    nextEnabled,
+                    nextMaxSteps,
+                    nextInterruptOn);
 
             String nextEmployeeNo =
                     cmd.employeeNo() != null ? normalizeOptional(cmd.employeeNo()) : existingExtra.employeeNo();
@@ -164,8 +181,6 @@ public final class DigitalEmployeeService {
                 }
             }
             String nextDepartment = cmd.department() != null ? cmd.department().trim() : existingExtra.department();
-            List<String> nextInterruptOn =
-                    cmd.interruptOn() != null ? sanitizeList(cmd.interruptOn()) : existingExtra.interruptOn();
             Map<String, Object> nextMeta = cmd.metadata() != null ? cmd.metadata() : existingExtra.metadata();
 
             DigitalEmployeeProfile saved = employeeRegistry.save(updatedProfile);
@@ -241,7 +256,9 @@ public final class DigitalEmployeeService {
             List<String> skills,
             List<String> allowedTools,
             String workspaceDir,
-            boolean enabled) {
+            boolean enabled,
+            int maxSteps,
+            List<String> interruptOn) {
         String cleanWorkspace = validateWorkspaceInput(workspaceDir);
         DigitalEmployeeProfile profile;
         try {
@@ -255,6 +272,8 @@ public final class DigitalEmployeeService {
                     .allowedTools(allowedTools)
                     .workspaceDir(cleanWorkspace)
                     .enabled(enabled)
+                    .maxSteps(maxSteps)
+                    .interruptOn(interruptOn)
                     .build();
         } catch (WakerException ex) {
             throw new WakerException(ErrorCode.INVALID_ARGUMENT, ex.getMessage(), ex);

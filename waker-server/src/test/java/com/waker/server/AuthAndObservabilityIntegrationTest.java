@@ -87,6 +87,14 @@ class AuthAndObservabilityIntegrationTest {
         assertNotNull(headerTraceId);
         JsonNode errorJson = objectMapper.readTree(autoTraceRes.getResponse().getContentAsString());
         assertEquals(headerTraceId, errorJson.get("trace_id").asText());
+
+        // Unauthenticated AG-UI stream request must also return 401 UNAUTHORIZED
+        mockMvc.perform(post("/agui/run")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .accept(MediaType.TEXT_EVENT_STREAM)
+                        .content("{\"threadId\":\"unauth\",\"runId\":\"unauth\",\"messages\":[]}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.error").value("UNAUTHORIZED"));
     }
 
     @Test
@@ -284,6 +292,30 @@ class AuthAndObservabilityIntegrationTest {
     @Test
     @Order(4)
     void prometheusEndpointExposesWakerLlmMetricsAfterAguiRun() throws Exception {
+        MvcResult loginRes = mockMvc.perform(post("/api/auth/login/local")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"alice\",\"password\":\"AlicePass123!\"}"))
+                .andReturn();
+        String authHeader;
+        if (loginRes.getResponse().getStatus() == 200) {
+            authHeader = "Bearer "
+                    + objectMapper
+                            .readTree(loginRes.getResponse().getContentAsString())
+                            .get("access_token")
+                            .asText();
+        } else {
+            MvcResult regRes = mockMvc.perform(post("/api/auth/register")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"username\":\"prom_user\",\"password\":\"PromPass123!\"}"))
+                    .andExpect(status().isCreated())
+                    .andReturn();
+            authHeader = "Bearer "
+                    + objectMapper
+                            .readTree(regRes.getResponse().getContentAsString())
+                            .get("access_token")
+                            .asText();
+        }
+
         String payload =
                 """
                 {
@@ -295,6 +327,7 @@ class AuthAndObservabilityIntegrationTest {
                 }
                 """;
         MvcResult started = mockMvc.perform(post("/agui/run")
+                        .header(HttpHeaders.AUTHORIZATION, authHeader)
                         .header(TraceAndAuthFilter.TRACE_HEADER, "prom-trace-1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .accept(MediaType.TEXT_EVENT_STREAM)

@@ -52,6 +52,9 @@ waker:
       key-prefix: ${WAKER_STATE_STORE_KEY_PREFIX:waker:agent:state}
       ttl-seconds: ${WAKER_STATE_STORE_TTL_SECONDS:604800}
       file-root: ${WAKER_STATE_STORE_FILE_ROOT:.waker/state}
+    skills:
+      shared-root: ${WAKER_SKILLS_SHARED_ROOT:.waker/skills/shared}
+      employees-root: ${WAKER_SKILLS_EMPLOYEES_ROOT:.waker/skills/employees}
   workspace:
     data-dir: ${WAKER_WORKSPACE_DATA_DIR:.waker/workspace-data}
     max-upload-files: ${WAKER_MAX_UPLOAD_FILES:10}

@@ -69,4 +69,13 @@ describe('AG-UI SSE parser & reducer', () => {
     expect(state.finished).toBe(true);
     expect(state.error).toBe('LLM concurrency timeout');
   });
+
+  it('captures RAW event error payloads cleanly', () => {
+    let state = createInitialAguiState('run-3');
+    state = reduceAguiEvent(state, {
+      type: 'RAW',
+      event: { error: 'Thread not found: t-missing' },
+    });
+    expect(state.error).toBe('Thread not found: t-missing');
+  });
 });

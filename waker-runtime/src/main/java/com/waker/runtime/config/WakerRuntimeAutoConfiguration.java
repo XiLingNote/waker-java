@@ -4,6 +4,8 @@ import com.waker.common.limiter.PriorityLlmLimiter;
 import com.waker.knowledge.config.WakerKnowledgeAutoConfiguration;
 import com.waker.knowledge.tool.KnowledgeToolFactory;
 import com.waker.runtime.agent.DigitalEmployeeAgentFactory;
+import com.waker.runtime.agent.ProjectContextProvider;
+import com.waker.runtime.agent.ThreadWorkspaceBridge;
 import com.waker.runtime.agui.DigitalEmployeeAguiRegistrar;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
 import com.waker.runtime.employee.InMemoryDigitalEmployeeRegistry;
@@ -274,11 +276,13 @@ public class WakerRuntimeAutoConfiguration {
     public HitlToolApprovalHook hitlToolApprovalHook(
             ToolApprovalRepository toolApprovalRepository,
             ToolApprovalPolicy toolApprovalPolicy,
-            ObjectProvider<DigitalEmployeeRepository> employeeRepositoryProvider) {
+            ObjectProvider<DigitalEmployeeRepository> employeeRepositoryProvider,
+            ObjectProvider<DigitalEmployeeRegistry> employeeRegistryProvider) {
         return new HitlToolApprovalHook(
                 toolApprovalRepository,
                 toolApprovalPolicy,
                 employeeRepositoryProvider.getIfAvailable(),
+                employeeRegistryProvider.getIfAvailable(),
                 Duration.ofHours(1));
     }
 
@@ -294,7 +298,9 @@ public class WakerRuntimeAutoConfiguration {
             ObjectProvider<SkillCatalog> skillCatalogProvider,
             ObjectProvider<WakerSandboxToolkitFactory> sandboxToolkitFactoryProvider,
             ObjectProvider<KnowledgeToolFactory> knowledgeToolFactoryProvider,
-            ObjectProvider<HitlToolApprovalHook> hitlToolApprovalHookProvider) {
+            ObjectProvider<HitlToolApprovalHook> hitlToolApprovalHookProvider,
+            ObjectProvider<ProjectContextProvider> projectContextProvider,
+            ObjectProvider<ThreadWorkspaceBridge> threadWorkspaceBridgeProvider) {
         return new DigitalEmployeeAgentFactory(
                 employeeRegistry,
                 modelFactory,
@@ -305,7 +311,9 @@ public class WakerRuntimeAutoConfiguration {
                 skillCatalogProvider.getIfAvailable(),
                 sandboxToolkitFactoryProvider.getIfAvailable(),
                 knowledgeToolFactoryProvider.getIfAvailable(),
-                hitlToolApprovalHookProvider.getIfAvailable());
+                hitlToolApprovalHookProvider.getIfAvailable(),
+                projectContextProvider.getIfAvailable(),
+                threadWorkspaceBridgeProvider.getIfAvailable());
     }
 
     @Bean

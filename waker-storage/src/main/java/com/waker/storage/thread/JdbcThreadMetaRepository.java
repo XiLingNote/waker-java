@@ -4,7 +4,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -111,6 +113,33 @@ public class JdbcThreadMetaRepository implements ThreadMetaRepository {
     }
 
     @Override
+    public List<ThreadMetaRecord> listByUserFiltered(
+            String userId, String projectId, String query, int limit, int offset) {
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        int safeOffset = Math.max(0, offset);
+        StringBuilder sql = new StringBuilder("SELECT * FROM threads_meta WHERE user_id = ? AND deleted_at IS NULL");
+        List<Object> params = new ArrayList<>();
+        params.add(userId);
+        if (projectId != null && !projectId.isBlank()) {
+            sql.append(" AND project_id = ?");
+            params.add(projectId.trim());
+        }
+        if (query != null && !query.isBlank()) {
+            String escaped = escapeLike(query.trim().toLowerCase(Locale.ROOT));
+            String pattern = "%" + escaped + "%";
+            sql.append(
+                    " AND (LOWER(title) LIKE ? ESCAPE '\\' OR LOWER(metadata_json) LIKE ? ESCAPE '\\' OR LOWER(thread_id) LIKE ? ESCAPE '\\')");
+            params.add(pattern);
+            params.add(pattern);
+            params.add(pattern);
+        }
+        sql.append(" ORDER BY updated_at DESC LIMIT ? OFFSET ?");
+        params.add(safeLimit);
+        params.add(safeOffset);
+        return jdbcTemplate.query(sql.toString(), ROW_MAPPER, params.toArray());
+    }
+
+    @Override
     public int updateProjectId(String threadId, String userId, String projectId) {
         return jdbcTemplate.update(
                 """
@@ -119,6 +148,24 @@ public class JdbcThreadMetaRepository implements ThreadMetaRepository {
                 WHERE thread_id = ? AND user_id = ? AND deleted_at IS NULL
                 """,
                 projectId,
+                Timestamp.from(Instant.now()),
+                threadId,
+                userId);
+    }
+
+    @Override
+    public int updateMetadata(
+            String threadId, String userId, String title, String agentName, String projectId, String metadataJson) {
+        return jdbcTemplate.update(
+                """
+                UPDATE threads_meta
+                SET title = ?, agent_name = ?, project_id = ?, metadata_json = ?, updated_at = ?
+                WHERE thread_id = ? AND user_id = ? AND deleted_at IS NULL
+                """,
+                title == null ? "" : title,
+                agentName == null || agentName.isBlank() ? "general-assistant" : agentName,
+                projectId,
+                metadataJson == null || metadataJson.isBlank() ? "{}" : metadataJson,
                 Timestamp.from(Instant.now()),
                 threadId,
                 userId);
@@ -193,5 +240,9 @@ public class JdbcThreadMetaRepository implements ThreadMetaRepository {
 
     private static Instant toInstant(Timestamp ts) {
         return ts == null ? null : ts.toInstant();
+    }
+
+    private static String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 }

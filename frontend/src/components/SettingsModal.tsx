@@ -6,23 +6,34 @@ import {
   Copy,
   Cpu,
   KeyRound,
+  LayoutGrid,
   Plus,
   QrCode,
   Radio,
   RefreshCw,
   Settings,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
 import { wakerApi } from '../api/client';
+import type { WechatQrSession, WorkspaceMode } from '../types/waker';
 import { StatusBadge, formatTime } from './StatusBadge';
 import { useToast } from './ToastProvider';
+
+export const WORKSPACE_MODE_STORAGE_KEY = 'waker-workspace-mode';
+
+export function parseWorkspaceMode(value: unknown): WorkspaceMode | null {
+  return value === 'console' || value === 'research' ? value : null;
+}
 
 export type SettingsTabKey = 'models' | 'channels' | 'security';
 
 interface SettingsModalProps {
   open: boolean;
   initialTab?: SettingsTabKey;
+  workspaceMode?: WorkspaceMode;
+  onWorkspaceModeChange?: (mode: WorkspaceMode) => void;
   onClose: () => void;
 }
 
@@ -37,22 +48,40 @@ const TABS: Array<{
   { key: 'security', label: '账号与 PAT', desc: '密码修改与个人访问令牌管理', icon: KeyRound },
 ];
 
-export function SettingsModal({ open, initialTab = 'models', onClose }: SettingsModalProps) {
+export function SettingsModal({
+  open,
+  initialTab = 'models',
+  workspaceMode,
+  onWorkspaceModeChange,
+  onClose,
+}: SettingsModalProps) {
   const { notify } = useToast();
   const queryClient = useQueryClient();
   const [tab, setTab] = useState<SettingsTabKey>(initialTab);
+  const [savingMode, setSavingMode] = useState(false);
+  const [defaultLaunchMode, setDefaultLaunchMode] = useState<WorkspaceMode>(() => {
+    try {
+      return parseWorkspaceMode(localStorage.getItem(WORKSPACE_MODE_STORAGE_KEY)) ?? 'console';
+    } catch {
+      return 'console';
+    }
+  });
 
   // 渠道配置表单
   const [dtClientId, setDtClientId] = useState('');
   const [dtClientSecret, setDtClientSecret] = useState('');
+  const [dtMaskedSecret, setDtMaskedSecret] = useState('');
   const [dtAllowedUsers, setDtAllowedUsers] = useState('');
+  const [dtDirty, setDtDirty] = useState(false);
   const [connectGroup, setConnectGroup] = useState('');
   const [connectCodeInfo, setConnectCodeInfo] = useState<{
     provider: string;
     code: string;
     instruction: string;
   } | null>(null);
-  const [wxQrSession, setWxQrSession] = useState<Record<string, unknown> | null>(null);
+  const [wxQrSession, setWxQrSession] = useState<WechatQrSession | null>(null);
+  const [wxVerifyCode, setWxVerifyCode] = useState('');
+  const [wxPolling, setWxPolling] = useState(false);
 
   // 安全/PAT 表单
   const [curPwd, setCurPwd] = useState('');
@@ -92,6 +121,12 @@ export function SettingsModal({ open, initialTab = 'models', onClose }: Settings
     enabled: open,
   });
 
+  const { data: preferences } = useQuery({
+    queryKey: ['auth-preferences'],
+    queryFn: () => wakerApi.getPreferences(),
+    enabled: open,
+  });
+
   const { data: providersData } = useQuery({
     queryKey: ['channel-providers'],
     queryFn: wakerApi.listChannelProviders,
@@ -122,20 +157,84 @@ export function SettingsModal({ open, initialTab = 'models', onClose }: Settings
     enabled: open && tab === 'security',
   });
 
+  useEffect(() => {
+    if (!open || tab !== 'channels') return;
+    const dingtalk = providersData?.providers?.find((p) => p.provider === 'dingtalk');
+    const creds = dingtalk?.credential_values;
+    if (!creds) return;
+    setDtMaskedSecret(creds.client_secret ?? '');
+    if (!dtDirty) {
+      setDtClientId(creds.client_id ?? '');
+      setDtAllowedUsers(creds.allowed_users ?? '');
+      setDtClientSecret('');
+    }
+  }, [open, tab, providersData, dtDirty]);
+
+  useEffect(() => {
+    if (!open) return;
+    const remoteMode = parseWorkspaceMode(preferences?.mode);
+    if (remoteMode) {
+      setDefaultLaunchMode(remoteMode);
+      return;
+    }
+    try {
+      const localMode = parseWorkspaceMode(localStorage.getItem(WORKSPACE_MODE_STORAGE_KEY));
+      if (localMode) {
+        setDefaultLaunchMode(localMode);
+      } else if (workspaceMode) {
+        setDefaultLaunchMode(workspaceMode);
+      }
+    } catch {
+      if (workspaceMode) setDefaultLaunchMode(workspaceMode);
+    }
+  }, [open, preferences, workspaceMode]);
+
+  useEffect(() => {
+    if (!open) {
+      setDtDirty(false);
+    }
+  }, [open]);
+
   if (!open) return null;
 
+  const handleSaveDefaultLaunchMode = async (nextMode: WorkspaceMode) => {
+    setDefaultLaunchMode(nextMode);
+    try {
+      localStorage.setItem(WORKSPACE_MODE_STORAGE_KEY, nextMode);
+    } catch {
+      // Ignore storage unavailability
+    }
+    onWorkspaceModeChange?.(nextMode);
+    setSavingMode(true);
+    try {
+      const synced = await wakerApi.patchPreferences({ mode: nextMode });
+      void queryClient.invalidateQueries({ queryKey: ['auth-preferences'] });
+      if (synced) {
+        notify(
+          `默认启动模式已保存为「${nextMode === 'research' ? '研究工作台' : '数字员工控制台'}」`,
+        );
+      } else {
+        notify('默认启动模式已保存到本地浏览器（后端偏好同步暂不可用）', 'info');
+      }
+    } finally {
+      setSavingMode(false);
+    }
+  };
+
   const handleSaveDingTalk = async () => {
-    if (!dtClientId.trim() || !dtClientSecret.trim()) {
+    const effectiveSecret = dtClientSecret.trim() || dtMaskedSecret;
+    if (!dtClientId.trim() || !effectiveSecret) {
       notify('请填写钉钉 Client ID 与 Client Secret', 'error');
       return;
     }
     try {
       await wakerApi.configureChannelRuntime('dingtalk', {
         client_id: dtClientId.trim(),
-        client_secret: dtClientSecret.trim(),
-        ...(dtAllowedUsers.trim() ? { allowed_users: dtAllowedUsers.trim() } : {}),
+        client_secret: effectiveSecret,
+        allowed_users: dtAllowedUsers.trim(),
       });
       setDtClientSecret('');
+      setDtDirty(false);
       notify('钉钉 Stream 凭据已加密保存并触发启动');
       void queryClient.invalidateQueries({ queryKey: ['channel-providers'] });
       void queryClient.invalidateQueries({ queryKey: ['channels-status'] });
@@ -162,27 +261,54 @@ export function SettingsModal({ open, initialTab = 'models', onClose }: Settings
     try {
       const res = await wakerApi.startWechatQrLogin();
       setWxQrSession(res);
+      setWxVerifyCode('');
       notify('微信 iLink 扫码会话已创建，请扫码后点击轮询状态', 'info');
     } catch (err) {
       notify(err instanceof Error ? err.message : '启动微信扫码失败', 'error');
     }
   };
 
-  const handlePollWechatQr = async () => {
-    const sid = String(wxQrSession?.session_id ?? '');
-    if (!sid) return;
+  const handlePollWechatQr = async (submitVerifyCode = false) => {
+    const sid = wxQrSession?.id;
+    if (!sid || wxPolling) return;
+    const codeToSend = submitVerifyCode ? wxVerifyCode.trim() : undefined;
+    if (submitVerifyCode && !/^[0-9]{1,16}$/.test(codeToSend ?? '')) {
+      notify('请输入有效的数字二次验证码（1-16 位）', 'error');
+      return;
+    }
+    setWxPolling(true);
     try {
-      const res = await wakerApi.pollWechatQrLogin(sid);
+      const res = await wakerApi.pollWechatQrLogin(sid, codeToSend);
       setWxQrSession(res);
-      if (res.status === 'connected') {
+      if (res.status === 'confirmed' || res.status === 'connected') {
+        setWxVerifyCode('');
         notify('微信 iLink 登录并启动成功');
         void queryClient.invalidateQueries({ queryKey: ['channel-providers'] });
         void queryClient.invalidateQueries({ queryKey: ['channels-status'] });
+      } else if (res.status === 'verification_required') {
+        notify('需要输入微信二次安全验证码后继续完成登录', 'info');
+      } else if (res.status === 'expired' || res.status === 'failed') {
+        notify(res.error || `扫码会话已结束（${res.status}），请重新生成二维码`, 'error');
       } else {
         notify(`当前扫码状态：${String(res.status ?? 'pending')}`, 'info');
       }
     } catch (err) {
       notify(err instanceof Error ? err.message : '轮询失败', 'error');
+    } finally {
+      setWxPolling(false);
+    }
+  };
+
+  const handleCancelWechatQr = async () => {
+    const sid = wxQrSession?.id;
+    if (!sid) return;
+    try {
+      await wakerApi.cancelWechatQrLogin(sid);
+      setWxQrSession(null);
+      setWxVerifyCode('');
+      notify('已取消当前微信扫码会话', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '取消扫码会话失败', 'error');
     }
   };
 
@@ -284,6 +410,58 @@ export function SettingsModal({ open, initialTab = 'models', onClose }: Settings
             {tab === 'models' && (
               <div className="space-y-5">
                 <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold">默认启动模式</h3>
+                      <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                        选择登录后默认进入的工作台界面，修改后自动持久化到用户偏好与本地存储。
+                      </p>
+                    </div>
+                    {savingMode && (
+                      <span className="text-[11px] text-[var(--text-muted)]">同步中...</span>
+                    )}
+                  </div>
+                  <div className="mt-3.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      disabled={savingMode}
+                      onClick={() => void handleSaveDefaultLaunchMode('console')}
+                      className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition ${
+                        defaultLaunchMode === 'console'
+                          ? 'border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
+                      }`}
+                    >
+                      <LayoutGrid className="mt-0.5 h-4 w-4 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold">数字员工控制台</div>
+                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                          完整治理视图：审批中心、主动感知、多员工协同与数字员工管理
+                        </div>
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingMode}
+                      onClick={() => void handleSaveDefaultLaunchMode('research')}
+                      className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition ${
+                        defaultLaunchMode === 'research'
+                          ? 'border-[var(--brand)] bg-[var(--brand-soft)] text-[var(--brand)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]'
+                      }`}
+                    >
+                      <Sparkles className="mt-0.5 h-4 w-4 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold">研究工作台</div>
+                        <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                          DeerFlow 风格三栏布局：聚焦研究对话、项目资料库与 Artifact 预览
+                        </div>
+                      </div>
+                    </button>
+                  </div>
+                </section>
+
+                <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
                       <Activity className="h-4 w-4 text-[var(--brand)]" />
@@ -384,14 +562,18 @@ export function SettingsModal({ open, initialTab = 'models', onClose }: Settings
                           <div className="flex items-center gap-1.5">
                             <StatusBadge
                               status={p.running ? 'active' : p.configured ? 'paused' : 'disabled'}
-                              label={p.running ? '运行中' : p.configured ? '已配置' : '待配置'}
+                              label={p.running ? '运行中' : p.configured ? '已配置未运行' : '待配置'}
                             />
                             <button
                               type="button"
                               onClick={() =>
                                 void wakerApi
                                   .restartChannel(p.provider)
-                                  .then((r) => notify(r.message))
+                                  .then((r) => {
+                                    notify(r.message);
+                                    void queryClient.invalidateQueries({ queryKey: ['channel-providers'] });
+                                    void queryClient.invalidateQueries({ queryKey: ['channels-status'] });
+                                  })
                                   .catch((e: Error) => notify(e.message, 'error'))
                               }
                               className="rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] hover:bg-[var(--bg-surface)]"
@@ -400,6 +582,11 @@ export function SettingsModal({ open, initialTab = 'models', onClose }: Settings
                             </button>
                           </div>
                         </div>
+                        {p.unavailable_reason && (
+                          <div className="text-[11px] text-amber-600 dark:text-amber-300">
+                            {p.unavailable_reason}
+                          </div>
+                        )}
                         <div className="flex gap-2 pt-1">
                           <input
                             type="text"
@@ -456,21 +643,34 @@ export function SettingsModal({ open, initialTab = 'models', onClose }: Settings
                     <input
                       type="text"
                       value={dtClientId}
-                      onChange={(e) => setDtClientId(e.target.value)}
+                      onChange={(e) => {
+                        setDtDirty(true);
+                        setDtClientId(e.target.value);
+                      }}
                       placeholder="Client ID (AppKey)"
                       className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-[var(--brand)]"
                     />
                     <input
                       type="password"
                       value={dtClientSecret}
-                      onChange={(e) => setDtClientSecret(e.target.value)}
-                      placeholder="Client Secret (AppSecret)"
+                      onChange={(e) => {
+                        setDtDirty(true);
+                        setDtClientSecret(e.target.value);
+                      }}
+                      placeholder={
+                        dtMaskedSecret
+                          ? `Client Secret 已配置 (${dtMaskedSecret})，留空将保留原密钥`
+                          : 'Client Secret (AppSecret)'
+                      }
                       className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-[var(--brand)]"
                     />
                     <input
                       type="text"
                       value={dtAllowedUsers}
-                      onChange={(e) => setDtAllowedUsers(e.target.value)}
+                      onChange={(e) => {
+                        setDtDirty(true);
+                        setDtAllowedUsers(e.target.value);
+                      }}
                       placeholder="允许的用户 ID 列表（逗号分隔，留空不限）"
                       className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-[var(--brand)]"
                     />
@@ -488,7 +688,7 @@ export function SettingsModal({ open, initialTab = 'models', onClose }: Settings
                     <p className="text-[var(--text-muted)]">
                       通过微信 iLink 协议获取 Bot Token 并启用虚拟线程长轮询。
                     </p>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
                         onClick={() => void handleStartWechatQr()}
@@ -498,21 +698,80 @@ export function SettingsModal({ open, initialTab = 'models', onClose }: Settings
                         生成登录二维码
                       </button>
                       {wxQrSession && (
-                        <button
-                          type="button"
-                          onClick={() => void handlePollWechatQr()}
-                          className="rounded-lg border border-[var(--border-subtle)] px-3 py-2 font-medium hover:bg-[var(--bg-subtle)]"
-                        >
-                          轮询状态
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            disabled={wxPolling}
+                            onClick={() => void handlePollWechatQr(false)}
+                            className="rounded-lg border border-[var(--border-subtle)] px-3 py-2 font-medium hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                          >
+                            {wxPolling ? '轮询中...' : '轮询状态'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCancelWechatQr()}
+                            className="rounded-lg border border-rose-500/30 px-2.5 py-2 text-rose-600 hover:bg-rose-500/10"
+                          >
+                            取消
+                          </button>
+                        </>
                       )}
                     </div>
                     {wxQrSession && (
-                      <div className="rounded-lg bg-[var(--bg-subtle)] p-2.5 font-mono-num text-[11px] break-all">
-                        状态：{String(wxQrSession.status ?? '-')}
-                        {wxQrSession.qr_url ? (
-                          <div className="mt-1">QR URL: {String(wxQrSession.qr_url)}</div>
+                      <div className="space-y-2 rounded-lg bg-[var(--bg-subtle)] p-2.5 font-mono-num text-[11px] break-all">
+                        <div className="flex items-center justify-between gap-2">
+                          <span>
+                            会话: {wxQrSession.id} · 状态: <strong>{wxQrSession.status}</strong>
+                          </span>
+                          {typeof wxQrSession.expires_in === 'number' && (
+                            <span className="text-[10px] text-[var(--text-muted)]">
+                              剩余 {wxQrSession.expires_in}s
+                            </span>
+                          )}
+                        </div>
+                        {wxQrSession.qrcode_content ? (
+                          <div className="rounded bg-[var(--bg-surface)] p-2">
+                            <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+                              <span>二维码内容 (qrcode_content)</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard.writeText(
+                                    wxQrSession.qrcode_content ?? '',
+                                  );
+                                  notify('已复制二维码内容');
+                                }}
+                                className="inline-flex items-center gap-1 text-[var(--brand)]"
+                              >
+                                <Copy className="h-3 w-3" />
+                                复制
+                              </button>
+                            </div>
+                            <div className="break-all">{wxQrSession.qrcode_content}</div>
+                          </div>
                         ) : null}
+                        {wxQrSession.status === 'verification_required' && (
+                          <div className="flex gap-2 pt-1 font-sans">
+                            <input
+                              type="text"
+                              value={wxVerifyCode}
+                              onChange={(e) => setWxVerifyCode(e.target.value)}
+                              placeholder="输入微信二次安全验证码（纯数字）"
+                              className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--brand)]"
+                            />
+                            <button
+                              type="button"
+                              disabled={wxPolling}
+                              onClick={() => void handlePollWechatQr(true)}
+                              className="rounded-lg bg-[var(--brand)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--brand-hover)] disabled:opacity-50"
+                            >
+                              提交验证码
+                            </button>
+                          </div>
+                        )}
+                        {wxQrSession.error && (
+                          <div className="font-sans text-rose-600">{wxQrSession.error}</div>
+                        )}
                       </div>
                     )}
                   </section>
