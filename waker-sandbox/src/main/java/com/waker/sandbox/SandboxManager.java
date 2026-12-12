@@ -95,6 +95,14 @@ public final class SandboxManager implements SandboxRunner, AutoCloseable {
         return properties;
     }
 
+    /**
+     * Resolves the normalized host directory for the given {@code workspaceId} without starting a sandbox process.
+     */
+    public Path resolveWorkspaceDir(String workspaceId) {
+        String safeWorkspaceId = sanitizeWorkspaceId(workspaceId);
+        return SafePathValidator.resolveWithinRoot(workspaceRoot, safeWorkspaceId);
+    }
+
     public int activeCount() {
         return sandboxes.size();
     }

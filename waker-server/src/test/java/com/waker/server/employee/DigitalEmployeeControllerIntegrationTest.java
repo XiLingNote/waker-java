@@ -209,6 +209,7 @@ class DigitalEmployeeControllerIntegrationTest {
                 }
                 """;
         MvcResult started = mockMvc.perform(post("/agui/run/" + customId)
+                        .header(HttpHeaders.AUTHORIZATION, auth)
                         .contentType(MediaType.APPLICATION_JSON)
                         .accept(MediaType.TEXT_EVENT_STREAM)
                         .content(aguiPayload))
@@ -236,9 +237,11 @@ class DigitalEmployeeControllerIntegrationTest {
         mockMvc.perform(patch("/api/employees/" + customId)
                         .header(HttpHeaders.AUTHORIZATION, auth)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"role\":\"Senior Compliance Auditor\"}"))
+                        .content("{\"role\":\"Senior Compliance Auditor\",\"model\":\"\",\"max_steps\":16}"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.role").value("Senior Compliance Auditor"));
+                .andExpect(jsonPath("$.role").value("Senior Compliance Auditor"))
+                .andExpect(jsonPath("$.model").doesNotExist())
+                .andExpect(jsonPath("$.max_steps").value(16));
 
         // Patch already evicted cached agent immediately
         assertEquals(countBeforeEvict - 1, agentFactory.cachedAgentCount());

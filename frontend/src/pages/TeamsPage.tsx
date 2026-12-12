@@ -14,6 +14,8 @@ import { MarkdownView } from '../components/MarkdownView';
 import { StatusBadge, formatTime } from '../components/StatusBadge';
 import { useToast } from '../components/ToastProvider';
 
+const NO_REVIEW_VALUE = '__NO_REVIEW__';
+
 interface DraftSubtask {
   subtask_id: string;
   title: string;
@@ -93,6 +95,7 @@ export function TeamsPage() {
   const hasSelfReviewViolation = subtasks.some(
     (s) =>
       s.reviewer_employee_id.trim() &&
+      s.reviewer_employee_id !== NO_REVIEW_VALUE &&
       s.reviewer_employee_id.trim() === s.assignee_employee_id.trim(),
   );
 
@@ -119,18 +122,22 @@ export function TeamsPage() {
         title: title.trim(),
         objective: objective.trim(),
         coordinator_employee_id: coordinatorId,
-        subtasks: subtasks.map((s) => ({
-          subtask_id: s.subtask_id.trim(),
-          title: s.title.trim(),
-          description: s.description.trim(),
-          assignee_employee_id: s.assignee_employee_id.trim(),
-          reviewer_employee_id: s.reviewer_employee_id.trim() || undefined,
-          depends_on: s.depends_on
-            .split(',')
-            .map((x) => x.trim())
-            .filter(Boolean),
-          require_review: Boolean(s.reviewer_employee_id.trim()),
-        })),
+        subtasks: subtasks.map((s) => {
+          const skipReview = s.reviewer_employee_id === NO_REVIEW_VALUE;
+          const explicitReviewer = skipReview ? '' : s.reviewer_employee_id.trim();
+          return {
+            subtask_id: s.subtask_id.trim(),
+            title: s.title.trim(),
+            description: s.description.trim(),
+            assignee_employee_id: s.assignee_employee_id.trim(),
+            reviewer_employee_id: explicitReviewer || undefined,
+            depends_on: s.depends_on
+              .split(',')
+              .map((x) => x.trim())
+              .filter(Boolean),
+            require_review: !skipReview,
+          };
+        }),
       });
       setSelectedTaskId(result.task_id);
       notify(`多员工协同任务执行完成：${result.status}`);
@@ -217,6 +224,7 @@ export function TeamsPage() {
           {subtasks.map((st, idx) => {
             const selfReview =
               st.reviewer_employee_id &&
+              st.reviewer_employee_id !== NO_REVIEW_VALUE &&
               st.reviewer_employee_id === st.assignee_employee_id;
             return (
               <div
@@ -280,7 +288,8 @@ export function TeamsPage() {
                     }
                     className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 outline-none"
                   >
-                    <option value="">自动指派异人审校</option>
+                    <option value="">自动指派异人审校（默认）</option>
+                    <option value={NO_REVIEW_VALUE}>跳过交叉复核</option>
                     {employees.map((e) => (
                       <option key={e.employee_id} value={e.employee_id}>
                         复核: {e.name}

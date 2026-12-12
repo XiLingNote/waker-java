@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AlertTriangle,
   CheckCircle2,
   Clock,
   MessageSquare,
@@ -39,6 +40,14 @@ export function ApprovalsPage({ onOpenSession }: ApprovalsPageProps) {
   const { data: employees = [] } = useQuery({
     queryKey: ['employees', 'enabled'],
     queryFn: () => wakerApi.listEmployees({ enabled: true }),
+  });
+
+  const selectedEmployee = employees.find((e) => e.employee_id === execEmpId) ?? null;
+  const selectedAllowedTools = selectedEmployee?.allowed_tools ?? [];
+  const hasAnyTools = selectedAllowedTools.length > 0;
+  const hasShellOrFsTools = selectedAllowedTools.some((t) => {
+    const lower = t.toLowerCase();
+    return lower === 'shell' || lower === 'bash' || lower === 'filesystem';
   });
 
   const { data: pendingApprovals = [], refetch } = useQuery({
@@ -158,7 +167,7 @@ export function ApprovalsPage({ onOpenSession }: ApprovalsPageProps) {
           >
             {employees.map((emp) => (
               <option key={emp.employee_id} value={emp.employee_id}>
-                {emp.name} ({emp.employee_id})
+                {emp.name} ({emp.employee_id} · {emp.allowed_tools.length} 工具)
               </option>
             ))}
           </select>
@@ -177,6 +186,29 @@ export function ApprovalsPage({ onOpenSession }: ApprovalsPageProps) {
             className="md:col-span-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-[var(--brand)]"
           />
         </div>
+        {selectedEmployee && (!hasAnyTools || !hasShellOrFsTools) && (
+          <div className="flex items-start gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-[11px] text-amber-800 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+            <div>
+              {!hasAnyTools ? (
+                <span>
+                  当前所选员工 <strong>{selectedEmployee.name}</strong> 未授权任何工具（
+                  <code className="font-mono-num">allowed_tools = []</code>
+                  ），运行时不会触发工具调用或 HITL 审批拦截。请先前往「数字员工」页面为其勾选{' '}
+                  <code className="font-mono-num">shell</code> /{' '}
+                  <code className="font-mono-num">filesystem</code> 工具权限后再试，或切换至已授权工具的员工。
+                </span>
+              ) : (
+                <span>
+                  当前所选员工 <strong>{selectedEmployee.name}</strong> 仅授权{' '}
+                  <code className="font-mono-num">[{selectedAllowedTools.join(', ')}]</code>，未包含{' '}
+                  <code className="font-mono-num">shell</code> /{' '}
+                  <code className="font-mono-num">filesystem</code>，若演练命令涉及终端或文件写入，请先在「数字员工」页补充相应授权。
+                </span>
+              )}
+            </div>
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] text-[var(--text-muted)]">
             当模型意图调用高危命令（如 bash/shell/write_file）时将挂起并返回 202 TOOL_APPROVAL_REQUIRED。

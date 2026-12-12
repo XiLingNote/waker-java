@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowLeftRight,
   BellRing,
   Command,
   Cpu,
@@ -15,12 +16,19 @@ import {
   Plus,
   Settings,
   ShieldAlert,
+  Sparkles,
   Sun,
   Users,
 } from 'lucide-react';
 import { wakerApi } from './api/client';
 import { AuthModal } from './components/AuthModal';
-import { SettingsModal, type SettingsTabKey } from './components/SettingsModal';
+import { ResearchWorkbenchShell } from './components/ResearchWorkbenchShell';
+import {
+  SettingsModal,
+  WORKSPACE_MODE_STORAGE_KEY,
+  parseWorkspaceMode,
+  type SettingsTabKey,
+} from './components/SettingsModal';
 import { useToast } from './components/ToastProvider';
 import { ApprovalsPage } from './pages/ApprovalsPage';
 import { CapabilitiesMemoryPage } from './pages/CapabilitiesMemoryPage';
@@ -28,9 +36,10 @@ import { ChatWorkspacePage, type ChatLaunchDraft } from './pages/ChatWorkspacePa
 import { DashboardPage } from './pages/DashboardPage';
 import { EmployeesPage } from './pages/EmployeesPage';
 import { ProactiveSignalsPage } from './pages/ProactiveSignalsPage';
+import { PublicSharePage, extractPublicShareToken } from './pages/PublicSharePage';
 import { TeamsPage } from './pages/TeamsPage';
 import { WorkspacePage } from './pages/WorkspacePage';
-import type { NavViewKey } from './types/waker';
+import type { NavViewKey, WorkspaceMode } from './types/waker';
 
 interface NavItem {
   key: NavViewKey;
@@ -56,6 +65,14 @@ export function App() {
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(() => {
+    try {
+      return parseWorkspaceMode(localStorage.getItem(WORKSPACE_MODE_STORAGE_KEY)) ?? 'console';
+    } catch {
+      return 'console';
+    }
+  });
+  const modeHydratedRef = useRef(false);
   const [view, setView] = useState<NavViewKey>('dashboard');
   const [chatDraft, setChatDraft] = useState<ChatLaunchDraft | null>(null);
   const [dark, setDark] = useState(() => localStorage.getItem('waker-theme') === 'dark');
@@ -67,15 +84,22 @@ export function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
   const [authRequired, setAuthRequired] = useState(false);
+  const [publicShareToken, setPublicShareToken] = useState<string | null>(() =>
+    extractPublicShareToken(window.location.pathname, window.location.search),
+  );
+
+  const isPublicShareMode = Boolean(publicShareToken);
 
   const { data: features } = useQuery({
     queryKey: ['features'],
     queryFn: wakerApi.getFeatures,
+    enabled: !isPublicShareMode,
   });
 
   const { data: setupStatus, refetch: refetchSetup } = useQuery({
     queryKey: ['setup-status'],
     queryFn: wakerApi.getSetupStatus,
+    enabled: !isPublicShareMode,
   });
 
   const authEnabled = features ? features.auth_enabled : true;
@@ -84,23 +108,30 @@ export function App() {
     queryKey: ['auth-me'],
     queryFn: wakerApi.getMe,
     retry: false,
-    enabled: authEnabled,
+    enabled: !isPublicShareMode && authEnabled,
   });
 
   const isAuthenticated = !authEnabled || (Boolean(currentUser) && !meFailed && !authRequired);
+
+  const { data: userPreferences } = useQuery({
+    queryKey: ['auth-preferences', currentUser?.id ?? 'anonymous'],
+    queryFn: () => wakerApi.getPreferences(currentUser?.id),
+    retry: false,
+    enabled: !isPublicShareMode && isAuthenticated,
+  });
 
   const { data: approvals = [] } = useQuery({
     queryKey: ['approvals'],
     queryFn: () => wakerApi.listPendingApprovals(),
     refetchInterval: 15_000,
-    enabled: isAuthenticated,
+    enabled: !isPublicShareMode && isAuthenticated,
   });
 
   const { data: health } = useQuery({
     queryKey: ['health'],
     queryFn: wakerApi.getHealth,
     refetchInterval: 20_000,
-    enabled: isAuthenticated,
+    enabled: !isPublicShareMode && isAuthenticated,
   });
 
   useEffect(() => {
@@ -111,6 +142,30 @@ export function App() {
   useEffect(() => {
     localStorage.setItem('waker-sidebar-collapsed', collapsed ? '1' : '0');
   }, [collapsed]);
+
+  useEffect(() => {
+    if (modeHydratedRef.current) return;
+    const remoteMode = parseWorkspaceMode(userPreferences?.mode);
+    if (remoteMode) {
+      modeHydratedRef.current = true;
+      setWorkspaceMode(remoteMode);
+      try {
+        localStorage.setItem(WORKSPACE_MODE_STORAGE_KEY, remoteMode);
+      } catch {
+        // Ignore storage unavailability
+      }
+    }
+  }, [userPreferences]);
+
+  const handleWorkspaceModeChange = (nextMode: WorkspaceMode) => {
+    modeHydratedRef.current = true;
+    setWorkspaceMode(nextMode);
+    try {
+      localStorage.setItem(WORKSPACE_MODE_STORAGE_KEY, nextMode);
+    } catch {
+      // Ignore storage unavailability
+    }
+  };
 
   useEffect(() => {
     if (setupStatus?.needs_setup) {
@@ -164,6 +219,7 @@ export function App() {
 
   const handleLogout = async () => {
     await wakerApi.logout();
+    modeHydratedRef.current = false;
     setAuthRequired(true);
     notify('已退出控制台登录', 'info');
     void queryClient.clear();
@@ -174,6 +230,65 @@ export function App() {
   const cmdFiltered = NAV_ITEMS.filter((it) =>
     it.label.toLowerCase().includes(cmdQuery.trim().toLowerCase()),
   );
+
+  useEffect(() => {
+    const onPopState = () => {
+      setPublicShareToken(extractPublicShareToken(window.location.pathname, window.location.search));
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const handleExitPublicShare = () => {
+    try {
+      window.history.pushState({}, '', '/');
+    } catch {
+      // 忽略 history 异常
+    }
+    setPublicShareToken(null);
+  };
+
+  if (publicShareToken) {
+    return (
+      <PublicSharePage
+        shareToken={publicShareToken}
+        dark={dark}
+        onToggleDark={() => setDark((d) => !d)}
+        onBackHome={handleExitPublicShare}
+      />
+    );
+  }
+
+  if (workspaceMode === 'research') {
+    return (
+      <>
+        <ResearchWorkbenchShell
+          dark={dark}
+          onToggleDark={() => setDark((d) => !d)}
+          authEnabled={authEnabled}
+          isAuthenticated={isAuthenticated}
+          health={health}
+          chatDraft={chatDraft}
+          onLaunchChat={launchChat}
+          onSwitchToConsole={() => handleWorkspaceModeChange('console')}
+          onOpenSettings={openSettings}
+          onLogout={() => void handleLogout()}
+        />
+        <SettingsModal
+          open={settingsOpen}
+          initialTab={settingsTab}
+          workspaceMode={workspaceMode}
+          onWorkspaceModeChange={handleWorkspaceModeChange}
+          onClose={() => setSettingsOpen(false)}
+        />
+        <AuthModal
+          open={authEnabled && (authRequired || meFailed || Boolean(setupStatus?.needs_setup))}
+          setupStatus={setupStatus}
+          onAuthenticated={handleAuthenticated}
+        />
+      </>
+    );
+  }
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
@@ -213,7 +328,21 @@ export function App() {
           )}
         </div>
 
-        <div className="px-2.5 pt-3">
+        <div className="space-y-2 px-2.5 pt-3">
+          <button
+            type="button"
+            onClick={() => handleWorkspaceModeChange('research')}
+            className={`flex w-full items-center rounded-xl border border-[var(--brand)]/30 bg-[var(--brand-soft)] py-2 text-xs font-medium text-[var(--brand)] transition hover:bg-[var(--brand)] hover:text-white ${
+              collapsed ? 'justify-center px-0' : 'justify-between px-3'
+            }`}
+            title="数字员工控制台 ⇄ 研究工作台"
+          >
+            <span className="flex items-center gap-1.5">
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              {!collapsed && <span>切换研究工作台</span>}
+            </span>
+            {!collapsed && <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 opacity-80" />}
+          </button>
           <button
             type="button"
             onClick={() => launchChat()}
@@ -416,6 +545,8 @@ export function App() {
       <SettingsModal
         open={settingsOpen}
         initialTab={settingsTab}
+        workspaceMode={workspaceMode}
+        onWorkspaceModeChange={handleWorkspaceModeChange}
         onClose={() => setSettingsOpen(false)}
       />
 

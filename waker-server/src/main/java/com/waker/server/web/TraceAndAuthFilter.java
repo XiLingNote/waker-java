@@ -30,14 +30,15 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * Populates {@link TraceContext} MDC and enforces JWT/PAT authentication on protected {@code /api/**} routes
- * while passing through AG-UI SSE streams and {@link DispatcherType#ASYNC} dispatches.
+ * Populates {@link TraceContext} MDC and enforces JWT/PAT authentication on protected {@code /api/**} and
+ * {@code /agui/**} routes while passing through {@link DispatcherType#ASYNC} SSE dispatches.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public final class TraceAndAuthFilter extends OncePerRequestFilter {
 
     public static final String TRACE_HEADER = "X-Trace-Id";
+    public static final String AUTHENTICATED_USER_ATTR = "waker.authenticatedUser";
 
     private static final Set<String> PUBLIC_API_PATHS = Set.of(
             "/api/health",
@@ -87,6 +88,7 @@ public final class TraceAndAuthFilter extends OncePerRequestFilter {
                 if (!authProperties.isEnabled()) {
                     AuthenticatedUser localUser =
                             new AuthenticatedUser("local-dev", "local-dev", "admin", "disabled", List.of("*"));
+                    request.setAttribute(AUTHENTICATED_USER_ATTR, localUser);
                     AuthContext.set(localUser);
                     try (TraceContext.Scope ignoredUser =
                             baseTrace.withUserId(localUser.userId()).openScope()) {
@@ -111,6 +113,7 @@ public final class TraceAndAuthFilter extends OncePerRequestFilter {
                 }
                 try {
                     AuthenticatedUser user = authService.authenticate(token);
+                    request.setAttribute(AUTHENTICATED_USER_ATTR, user);
                     AuthContext.set(user);
                     try (TraceContext.Scope ignoredUser =
                             baseTrace.withUserId(user.userId()).openScope()) {
@@ -132,7 +135,13 @@ public final class TraceAndAuthFilter extends OncePerRequestFilter {
         if ("OPTIONS".equalsIgnoreCase(method)) {
             return false;
         }
-        if (path == null || (!path.startsWith("/api/") && !"/api".equals(path))) {
+        if (path == null) {
+            return false;
+        }
+        if ("/agui".equals(path) || path.startsWith("/agui/")) {
+            return true;
+        }
+        if (!path.startsWith("/api/") && !"/api".equals(path)) {
             return false;
         }
         if (PUBLIC_API_PATHS.contains(path) || path.startsWith("/api/health/")) {

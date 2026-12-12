@@ -1,3 +1,12 @@
+export type WorkspaceMode = 'console' | 'research';
+
+export type ResearchSubViewKey =
+  | 'chat'
+  | 'projects'
+  | 'schedules'
+  | 'memory'
+  | 'capabilities';
+
 export type NavViewKey =
   | 'dashboard'
   | 'chat'
@@ -7,6 +16,14 @@ export type NavViewKey =
   | 'approvals'
   | 'teams'
   | 'capabilities';
+
+export interface UserPreferences {
+  notification_enabled?: boolean | null;
+  model_name?: string | null;
+  mode?: string | null;
+  reasoning_effort?: string | null;
+  locale?: string | null;
+}
 
 export interface SetupStatus {
   initialized: boolean;
@@ -79,6 +96,24 @@ export interface ModelInfo {
   is_default: boolean;
 }
 
+export interface ResolvedModelInfo {
+  model_name: string;
+  display_name: string;
+  provider: string;
+  supports_thinking: boolean;
+  supports_vision: boolean;
+  thinking_enabled: boolean;
+  llm_base_url: string;
+}
+
+export interface InputPolishResult {
+  original: string;
+  polished: string;
+  changed: boolean;
+  model: string;
+  fallback: boolean;
+}
+
 export interface DigitalEmployee {
   employee_id: string;
   id: string;
@@ -110,6 +145,11 @@ export interface ProjectRecord {
   memory_enabled: boolean;
   created_at: string;
   updated_at: string;
+}
+
+export interface ProjectConfig {
+  instructions_max_bytes: number;
+  trash_retention_days: number;
 }
 
 export interface ProjectDocument {
@@ -153,6 +193,12 @@ export interface MemoryItem {
   content?: string;
 }
 
+export interface UploadLimits {
+  max_files: number;
+  max_file_size: number;
+  max_total_size: number;
+}
+
 export interface UploadFileInfo {
   filename: string;
   size: number;
@@ -162,13 +208,50 @@ export interface UploadFileInfo {
   markdown_file?: string;
 }
 
+export interface RunFeedbackRecord {
+  id: string;
+  run_id: string;
+  thread_id: string;
+  user_id: string;
+  message_id?: string | null;
+  rating: number;
+  comment?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RunFeedbackListResponse {
+  items: RunFeedbackRecord[];
+  total: number;
+}
+
+export interface RunFeedbackStats {
+  run_id: string;
+  total: number;
+  positive: number;
+  negative: number;
+}
+
 export interface ArtifactItem {
   path: string;
-  name: string;
+  filename?: string;
+  name?: string;
   size: number;
   url: string;
   mime_type?: string;
+  sha256?: string;
   updated_at?: string;
+}
+
+export interface PromoteFromThreadPayload {
+  thread_id: string;
+  kind?: 'artifact' | 'upload' | string;
+  path: string;
+}
+
+export interface PromoteFromThreadResult {
+  document: ProjectDocument;
+  deduplicated: boolean;
 }
 
 export interface ShareRecord {
@@ -179,6 +262,23 @@ export interface ShareRecord {
   seq: number;
   created_at: string;
   expires_at: string;
+}
+
+export interface PublicShareMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system' | 'tool' | string;
+  name?: string;
+  content: string;
+}
+
+export interface PublicShareSnapshot {
+  title: string;
+  messages: PublicShareMessage[];
+  checkpoint_id?: string | null;
+  seq: number;
+  created_at: string;
+  expires_at: string;
+  artifacts: ArtifactItem[];
 }
 
 export interface SignalSource {
@@ -372,10 +472,31 @@ export interface ChannelProviderInfo {
   provider: string;
   display_name?: string;
   auth_mode?: string;
+  enabled?: boolean;
   configured?: boolean;
   running?: boolean;
   connected?: boolean;
+  connectable?: boolean;
+  unavailable_reason?: string | null;
+  connection_status?: string;
+  credential_values?: Record<string, string>;
   [key: string]: unknown;
+}
+
+export interface WechatQrSession {
+  id: string;
+  status:
+    | 'pending'
+    | 'scanned'
+    | 'verification_required'
+    | 'confirmed'
+    | 'expired'
+    | 'failed'
+    | string;
+  qrcode_content?: string | null;
+  expires_in?: number | null;
+  provider?: ChannelProviderInfo | null;
+  error?: string | null;
 }
 
 export interface ChannelConnection {
@@ -401,6 +522,29 @@ export interface SkillMetadata {
   enabled: boolean;
 }
 
+export interface SkillDocument {
+  metadata: SkillMetadata;
+  body_markdown: string;
+  auxiliary_files: string[];
+}
+
+export interface CustomSkillDiagnostic {
+  name?: string;
+  skill?: string;
+  path?: string;
+  level?: string;
+  severity?: string;
+  code?: string;
+  message?: string;
+  detail?: string;
+  [key: string]: unknown;
+}
+
+export interface MemoryMarkdownResponse {
+  agent_name: string;
+  markdown: string;
+}
+
 export interface McpServer {
   name: string;
   scope: string;
@@ -415,11 +559,31 @@ export interface McpServer {
 
 export interface McpHealthReport {
   server_name: string;
+  owner_key?: string;
   status: string;
   healthy: boolean;
+  reconnect_attempts?: number;
   tool_count: number;
   message?: string;
+  detail?: string;
   checked_at?: string;
+}
+
+export interface RemoteThreadItem {
+  thread_id: string;
+  title: string;
+  employee_id: string;
+  project_id?: string | null;
+  last_message_preview?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpsertThreadPayload {
+  title?: string;
+  employee_id?: string;
+  project_id?: string | null;
+  last_message_preview?: string;
 }
 
 export interface LocalThreadItem {
@@ -427,6 +591,7 @@ export interface LocalThreadItem {
   title: string;
   employeeId: string;
   projectId?: string;
+  lastMessagePreview?: string;
   updatedAt: string;
   messages: ChatTimelineMessage[];
 }
@@ -449,4 +614,5 @@ export interface ChatTimelineMessage {
   ts: string;
   pendingApprovals?: ToolApproval[];
   feedbackRating?: number;
+  feedbackComment?: string;
 }

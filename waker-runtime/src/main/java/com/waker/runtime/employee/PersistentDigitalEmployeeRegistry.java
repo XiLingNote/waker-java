@@ -126,9 +126,9 @@ public final class PersistentDigitalEmployeeRegistry implements DigitalEmployeeR
                     profile.model(),
                     JsonUtils.toJson(profile.skills()),
                     JsonUtils.toJson(profile.allowedTools()),
-                    existing.interruptOnJson(),
+                    JsonUtils.toJson(profile.interruptOn()),
                     profile.workspaceDir(),
-                    existing.maxSteps(),
+                    profile.maxSteps(),
                     profile.enabled(),
                     existing.isDefault(),
                     existing.metadataJson(),
@@ -145,9 +145,9 @@ public final class PersistentDigitalEmployeeRegistry implements DigitalEmployeeR
                     profile.model(),
                     JsonUtils.toJson(profile.skills()),
                     JsonUtils.toJson(profile.allowedTools()),
-                    "[]",
+                    JsonUtils.toJson(profile.interruptOn()),
                     profile.workspaceDir(),
-                    12,
+                    profile.maxSteps(),
                     profile.enabled(),
                     DEFAULT_EMPLOYEE_ID.equals(profile.employeeId()),
                     "{}",
@@ -183,6 +183,8 @@ public final class PersistentDigitalEmployeeRegistry implements DigitalEmployeeR
                 .allowedTools(parseStringList(record.allowedToolsJson()))
                 .workspaceDir(record.workspaceDir())
                 .enabled(record.enabled())
+                .maxSteps(record.maxSteps() > 0 ? record.maxSteps() : DigitalEmployeeProfile.DEFAULT_MAX_STEPS)
+                .interruptOn(parseStringList(record.interruptOnJson()))
                 .build();
     }
 

@@ -23,6 +23,7 @@ import org.springframework.stereotype.Component;
 public final class WorkspaceFileStore {
 
     private static final Pattern SAFE_SEGMENT = Pattern.compile("^[A-Za-z0-9._-]+$");
+    private static final Pattern SAFE_THREAD_ID = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$");
     private static final Set<String> TEXT_EXTENSIONS = Set.of(
             "txt",
             "md",
@@ -69,11 +70,47 @@ public final class WorkspaceFileStore {
     }
 
     public Path threadUploadsDir(String threadId) {
-        return resolveUnderRoot("threads", sanitizeSegment(threadId, "threadId"), "uploads");
+        return resolveUnderRoot("threads", threadDirSegment(threadId), "uploads");
     }
 
     public Path threadArtifactsDir(String threadId) {
-        return resolveUnderRoot("threads", sanitizeSegment(threadId, "threadId"), "outputs");
+        return resolveUnderRoot("threads", threadDirSegment(threadId), "outputs");
+    }
+
+    /**
+     * Validates a thread/session identifier (allowing Waker namespace prefixes such as
+     * {@code proactive:<projectId>:<eventId>} up to 128 chars while strictly rejecting traversal characters).
+     */
+    public String sanitizeThreadId(String threadId) {
+        if (threadId == null || threadId.isBlank()) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Invalid threadId");
+        }
+        String trimmed = threadId.trim();
+        if (!SAFE_THREAD_ID.matcher(trimmed).matches()
+                || trimmed.contains("..")
+                || trimmed.contains("::")
+                || trimmed.endsWith(":")) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Invalid threadId");
+        }
+        return trimmed;
+    }
+
+    /**
+     * Maps a validated {@code threadId} to a portable single-segment filesystem directory name.
+     * Standard safe IDs without colons (<= 64 chars) are preserved verbatim; namespaced or long IDs are
+     * deterministically hashed so Windows/Linux filesystems and path length limits remain safe.
+     */
+    public String threadDirSegment(String threadId) {
+        String valid = sanitizeThreadId(threadId);
+        if (SAFE_SEGMENT.matcher(valid).matches() && valid.length() <= 64) {
+            return valid;
+        }
+        String safePrefix = valid.replace(':', '_').replaceAll("[^A-Za-z0-9._-]", "_");
+        if (safePrefix.length() > 32) {
+            safePrefix = safePrefix.substring(0, 32);
+        }
+        String digest = sha256Hex(valid.getBytes(StandardCharsets.UTF_8)).substring(0, 16);
+        return safePrefix + "__" + digest;
     }
 
     public Path resolveRelativeSafe(String relativePath) {

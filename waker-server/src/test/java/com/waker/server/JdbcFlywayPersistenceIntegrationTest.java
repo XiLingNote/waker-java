@@ -6,8 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
@@ -232,6 +234,35 @@ class JdbcFlywayPersistenceIntegrationTest {
         assertTrue(sseBody.contains("TEXT_MESSAGE_CONTENT"), "Expected TEXT_MESSAGE_CONTENT in SSE: " + sseBody);
         assertTrue(sseBody.contains("Ops On-Call"), "Expected DB-backed Ops On-Call persona: " + sseBody);
         assertTrue(sseBody.contains("RUN_FINISHED"), "Expected RUN_FINISHED in SSE: " + sseBody);
+
+        // 6. Verify /api/threads JDBC persistence (upsert, list, filter, rename, delete)
+        mockMvc.perform(put("/api/threads/thr-jdbc-sync")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(
+                                "{\"title\":\"JDBC Sync Thread\",\"employee_id\":\"research-analyst\",\"last_message_preview\":\"Cross-device sync check\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.thread_id").value("thr-jdbc-sync"))
+                .andExpect(jsonPath("$.title").value("JDBC Sync Thread"))
+                .andExpect(jsonPath("$.employee_id").value("research-analyst"))
+                .andExpect(jsonPath("$.last_message_preview").value("Cross-device sync check"));
+
+        mockMvc.perform(get("/api/threads")
+                        .param("q", "cross-device")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.count").value(1))
+                .andExpect(jsonPath("$.threads[0].thread_id").value("thr-jdbc-sync"));
+
+        mockMvc.perform(delete("/api/threads/thr-jdbc-sync").header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deleted").value(true));
+
+        mockMvc.perform(get("/api/threads")
+                        .param("q", "cross-device")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.count").value(0));
     }
 
     @TestConfiguration

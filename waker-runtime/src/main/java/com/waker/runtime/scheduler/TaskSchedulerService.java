@@ -38,6 +38,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.IntFunction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -82,6 +83,7 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
     private final NotificationOutboxRepository outboxRepository;
     private final TaskExecutor taskExecutor;
     private final NotificationDispatcher defaultDispatcher;
+    private final IntFunction<OutboxDispatchResult> batchOutboxDispatcher;
     private final ReentrantLock pollLock = new ReentrantLock();
     private final ReentrantLock outboxLock = new ReentrantLock();
     private final ExecutorService virtualExecutor = Executors.newVirtualThreadPerTaskExecutor();
@@ -99,6 +101,7 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
                 runRepository,
                 outboxRepository,
                 defaultBackgroundExecutor(agentFactory, modelFactory, defaultEmployeeId, defaultModel),
+                null,
                 null);
     }
 
@@ -106,8 +109,26 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
             ScheduledTaskRepository taskRepository,
             ScheduledTaskRunRepository runRepository,
             NotificationOutboxRepository outboxRepository,
+            DigitalEmployeeAgentFactory agentFactory,
+            WakerLlmModelFactory modelFactory,
+            String defaultEmployeeId,
+            String defaultModel,
+            IntFunction<OutboxDispatchResult> batchOutboxDispatcher) {
+        this(
+                taskRepository,
+                runRepository,
+                outboxRepository,
+                defaultBackgroundExecutor(agentFactory, modelFactory, defaultEmployeeId, defaultModel),
+                null,
+                batchOutboxDispatcher);
+    }
+
+    public TaskSchedulerService(
+            ScheduledTaskRepository taskRepository,
+            ScheduledTaskRunRepository runRepository,
+            NotificationOutboxRepository outboxRepository,
             TaskExecutor taskExecutor) {
-        this(taskRepository, runRepository, outboxRepository, taskExecutor, null);
+        this(taskRepository, runRepository, outboxRepository, taskExecutor, null, null);
     }
 
     public TaskSchedulerService(
@@ -116,11 +137,22 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
             NotificationOutboxRepository outboxRepository,
             TaskExecutor taskExecutor,
             NotificationDispatcher defaultDispatcher) {
+        this(taskRepository, runRepository, outboxRepository, taskExecutor, defaultDispatcher, null);
+    }
+
+    public TaskSchedulerService(
+            ScheduledTaskRepository taskRepository,
+            ScheduledTaskRunRepository runRepository,
+            NotificationOutboxRepository outboxRepository,
+            TaskExecutor taskExecutor,
+            NotificationDispatcher defaultDispatcher,
+            IntFunction<OutboxDispatchResult> batchOutboxDispatcher) {
         this.taskRepository = Objects.requireNonNull(taskRepository, "taskRepository must not be null");
         this.runRepository = Objects.requireNonNull(runRepository, "runRepository must not be null");
         this.outboxRepository = Objects.requireNonNull(outboxRepository, "outboxRepository must not be null");
         this.taskExecutor = Objects.requireNonNull(taskExecutor, "taskExecutor must not be null");
         this.defaultDispatcher = defaultDispatcher;
+        this.batchOutboxDispatcher = batchOutboxDispatcher;
     }
 
     public ScheduledTaskRecord createTask(String userId, CreateTaskCommand command) {
@@ -276,10 +308,14 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
      * Dispatches pending notification outbox entries using the configured {@link NotificationDispatcher}.
      */
     public OutboxDispatchResult dispatchPendingOutbox(int limit) {
-        if (defaultDispatcher == null) {
-            return new OutboxDispatchResult(0, 0, 0);
+        if (defaultDispatcher != null) {
+            return dispatchPendingOutbox(limit, defaultDispatcher);
         }
-        return dispatchPendingOutbox(limit, defaultDispatcher);
+        if (batchOutboxDispatcher != null) {
+            OutboxDispatchResult result = batchOutboxDispatcher.apply(limit);
+            return result == null ? new OutboxDispatchResult(0, 0, 0) : result;
+        }
+        return new OutboxDispatchResult(0, 0, 0);
     }
 
     /**
@@ -504,9 +540,12 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
                                     (task.threadId() != null && !task.threadId().isBlank())
                                             ? task.threadId()
                                             : "sched:" + task.id();
-                            RuntimeContext ctx = RuntimeContext.builder()
-                                    .sessionId(sessionId)
-                                    .build();
+                            RuntimeContext.Builder ctxBuilder =
+                                    RuntimeContext.builder().sessionId(sessionId);
+                            if (task.userId() != null && !task.userId().isBlank()) {
+                                ctxBuilder.userId(task.userId());
+                            }
+                            RuntimeContext ctx = ctxBuilder.build();
                             Msg reply = agent.call(effectivePrompt, ctx)
                                     .contextWrite(
                                             LlmPriorityContext.reactorContext(PriorityLlmLimiter.Priority.BACKGROUND))

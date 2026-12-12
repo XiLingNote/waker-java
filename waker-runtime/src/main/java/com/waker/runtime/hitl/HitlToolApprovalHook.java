@@ -2,6 +2,9 @@ package com.waker.runtime.hitl;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.waker.common.json.JsonUtils;
+import com.waker.common.trace.TraceContext;
+import com.waker.runtime.employee.DigitalEmployeeProfile;
+import com.waker.runtime.employee.DigitalEmployeeRegistry;
 import com.waker.storage.approval.ToolApprovalRecord;
 import com.waker.storage.approval.ToolApprovalRepository;
 import com.waker.storage.employee.DigitalEmployeeRecord;
@@ -47,10 +50,11 @@ public final class HitlToolApprovalHook implements Hook {
     private final ToolApprovalRepository approvalRepository;
     private final ToolApprovalPolicy policy;
     private final DigitalEmployeeRepository employeeRepository;
+    private final DigitalEmployeeRegistry employeeRegistry;
     private final Duration approvalTtl;
 
     public HitlToolApprovalHook(ToolApprovalRepository approvalRepository, ToolApprovalPolicy policy) {
-        this(approvalRepository, policy, null, DEFAULT_APPROVAL_TTL);
+        this(approvalRepository, policy, null, null, DEFAULT_APPROVAL_TTL);
     }
 
     public HitlToolApprovalHook(
@@ -58,9 +62,19 @@ public final class HitlToolApprovalHook implements Hook {
             ToolApprovalPolicy policy,
             DigitalEmployeeRepository employeeRepository,
             Duration approvalTtl) {
+        this(approvalRepository, policy, employeeRepository, null, approvalTtl);
+    }
+
+    public HitlToolApprovalHook(
+            ToolApprovalRepository approvalRepository,
+            ToolApprovalPolicy policy,
+            DigitalEmployeeRepository employeeRepository,
+            DigitalEmployeeRegistry employeeRegistry,
+            Duration approvalTtl) {
         this.approvalRepository = Objects.requireNonNull(approvalRepository, "approvalRepository must not be null");
         this.policy = Objects.requireNonNull(policy, "policy must not be null");
         this.employeeRepository = employeeRepository;
+        this.employeeRegistry = employeeRegistry;
         this.approvalTtl = (approvalTtl == null || approvalTtl.isNegative() || approvalTtl.isZero())
                 ? DEFAULT_APPROVAL_TTL
                 : approvalTtl;
@@ -265,33 +279,41 @@ public final class HitlToolApprovalHook implements Hook {
     }
 
     private Set<String> loadEmployeeInterruptOn(String employeeId) {
-        if (employeeRepository == null || !hasText(employeeId)) {
+        if (!hasText(employeeId)) {
             return Set.of();
         }
-        try {
-            Optional<DigitalEmployeeRecord> recordOpt = employeeRepository.findById(employeeId);
-            if (recordOpt.isEmpty()) {
-                return Set.of();
+        Set<String> result = new LinkedHashSet<>();
+        if (employeeRepository != null) {
+            try {
+                Optional<DigitalEmployeeRecord> recordOpt = employeeRepository.findById(employeeId);
+                if (recordOpt.isPresent()) {
+                    String json = recordOpt.get().interruptOnJson();
+                    if (hasText(json) && !"[]".equals(json.trim())) {
+                        List<String> parsed = JsonUtils.fromJson(json, STRING_LIST_TYPE);
+                        if (parsed != null) {
+                            for (String item : parsed) {
+                                if (hasText(item)) {
+                                    result.add(item.trim());
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ex) {
+                log.warn("Failed to parse interrupt_on_json for employeeId={}: {}", employeeId, ex.getMessage());
             }
-            String json = recordOpt.get().interruptOnJson();
-            if (!hasText(json) || "[]".equals(json.trim())) {
-                return Set.of();
-            }
-            List<String> parsed = JsonUtils.fromJson(json, STRING_LIST_TYPE);
-            if (parsed == null || parsed.isEmpty()) {
-                return Set.of();
-            }
-            Set<String> result = new LinkedHashSet<>();
-            for (String item : parsed) {
-                if (hasText(item)) {
-                    result.add(item.trim());
+        }
+        if (result.isEmpty() && employeeRegistry != null) {
+            Optional<DigitalEmployeeProfile> profileOpt = employeeRegistry.findById(employeeId);
+            if (profileOpt.isPresent() && profileOpt.get().interruptOn() != null) {
+                for (String item : profileOpt.get().interruptOn()) {
+                    if (hasText(item)) {
+                        result.add(item.trim());
+                    }
                 }
             }
-            return result;
-        } catch (Exception ex) {
-            log.warn("Failed to parse interrupt_on_json for employeeId={}: {}", employeeId, ex.getMessage());
-            return Set.of();
         }
+        return result;
     }
 
     private static RuntimeContext extractRuntimeContext(ContextView ctxView) {
@@ -340,6 +362,10 @@ public final class HitlToolApprovalHook implements Hook {
         }
         if (runtimeContext != null && hasText(runtimeContext.getUserId())) {
             return runtimeContext.getUserId();
+        }
+        String traceUserId = TraceContext.current().userId();
+        if (hasText(traceUserId)) {
+            return traceUserId.trim();
         }
         return "system";
     }

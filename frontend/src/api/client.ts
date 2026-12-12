@@ -4,20 +4,32 @@ import type {
   AuthUser,
   ChannelConnection,
   ChannelProviderInfo,
+  CustomSkillDiagnostic,
   DigitalEmployee,
   FeaturesInfo,
   HealthInfo,
   HitlExecutionOutcome,
+  InputPolishResult,
   McpHealthReport,
   McpServer,
   MemoryItem,
+  MemoryMarkdownResponse,
   ModelInfo,
   PatItem,
   PeerReviewItem,
   ProactiveDigest,
+  ProjectConfig,
   ProjectDocument,
   ProjectRecord,
   ProjectThreadMeta,
+  PromoteFromThreadPayload,
+  PromoteFromThreadResult,
+  PublicShareSnapshot,
+  RemoteThreadItem,
+  ResolvedModelInfo,
+  RunFeedbackListResponse,
+  RunFeedbackRecord,
+  RunFeedbackStats,
   ScheduledTask,
   ScheduledTaskRun,
   SetupStatus,
@@ -25,10 +37,15 @@ import type {
   SignalEvent,
   SignalIngestionResult,
   SignalSource,
+  SkillDocument,
   SkillMetadata,
   TeamTask,
   ToolApproval,
   UploadFileInfo,
+  UploadLimits,
+  UpsertThreadPayload,
+  UserPreferences,
+  WechatQrSession,
 } from '../types/waker';
 
 const TOKEN_STORAGE_KEY = 'waker_access_token';
@@ -118,6 +135,121 @@ export async function apiRequest<T>(url: string, options: RequestInit = {}): Pro
   return data as T;
 }
 
+function buildAuthHeaders(extra?: Record<string, string>): Record<string, string> {
+  const token = getStoredAccessToken();
+  return {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(extra ?? {}),
+  };
+}
+
+function parseFilenameFromDisposition(header: string | null): string | undefined {
+  if (!header) return undefined;
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      return utf8Match[1].trim();
+    }
+  }
+  const plainMatch = /filename\s*=\s*"?([^";]+)"?/i.exec(header);
+  return plainMatch?.[1]?.trim() || undefined;
+}
+
+export async function fetchAuthorizedResponse(
+  url: string,
+  options: RequestInit = {},
+): Promise<Response> {
+  const headers = buildAuthHeaders(options.headers as Record<string, string> | undefined);
+  const resp = await fetch(url, {
+    credentials: 'same-origin',
+    ...options,
+    headers,
+  });
+
+  if (!resp.ok) {
+    const text = await resp.text();
+    let msg = `HTTP ${resp.status}`;
+    let errCode: string | undefined;
+    let traceId: string | undefined;
+    try {
+      const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      msg =
+        (typeof parsed.message === 'string' && parsed.message) ||
+        (typeof parsed.detail === 'string' && parsed.detail) ||
+        (typeof parsed.error === 'string' && parsed.error) ||
+        msg;
+      errCode = typeof parsed.error === 'string' ? parsed.error : undefined;
+      traceId = typeof parsed.trace_id === 'string' ? parsed.trace_id : undefined;
+    } catch {
+      if (text.trim()) msg = text.trim();
+    }
+    if (resp.status === 401) {
+      window.dispatchEvent(new CustomEvent('waker:auth-required', { detail: msg }));
+    }
+    throw new ApiError(msg, resp.status, errCode, traceId);
+  }
+  return resp;
+}
+
+export async function fetchAuthorizedText(url: string): Promise<string> {
+  const resp = await fetchAuthorizedResponse(url);
+  return resp.text();
+}
+
+export async function fetchAuthorizedTextWithMeta(
+  url: string,
+): Promise<{ text: string; etag?: string; contentType: string }> {
+  const resp = await fetchAuthorizedResponse(url);
+  const contentType = resp.headers.get('Content-Type') || 'text/plain';
+  const rawEtag = resp.headers.get('ETag');
+  const etag = rawEtag ? rawEtag.replace(/^W\//i, '').replace(/^"+|"+$/g, '').trim() : undefined;
+  const text = await resp.text();
+  return { text, etag: etag || undefined, contentType };
+}
+
+export async function fetchAuthorizedBlob(
+  url: string,
+): Promise<{ blob: Blob; contentType: string; filename?: string }> {
+  const resp = await fetchAuthorizedResponse(url);
+  const contentType = resp.headers.get('Content-Type') || 'application/octet-stream';
+  const filename = parseFilenameFromDisposition(resp.headers.get('Content-Disposition'));
+  const blob = await resp.blob();
+  return { blob, contentType, filename };
+}
+
+export async function openAuthorizedInNewTab(url: string): Promise<void> {
+  const { blob } = await fetchAuthorizedBlob(url);
+  const blobUrl = URL.createObjectURL(blob);
+  const popup = window.open(blobUrl, '_blank', 'noopener,noreferrer');
+  if (!popup) {
+    const anchor = document.createElement('a');
+    anchor.href = blobUrl;
+    anchor.target = '_blank';
+    anchor.rel = 'noopener noreferrer';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+  }
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+}
+
+export async function downloadAuthorizedFile(
+  url: string,
+  fallbackFilename: string,
+): Promise<void> {
+  const { blob, filename } = await fetchAuthorizedBlob(url);
+  const blobUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = blobUrl;
+  anchor.download = filename || fallbackFilename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+}
+
 export const wakerApi = {
   // 鉴权与系统状态
   getSetupStatus: () => apiRequest<SetupStatus>('/api/auth/setup-status'),
@@ -155,6 +287,30 @@ export const wakerApi = {
     }
   },
   getMe: () => apiRequest<AuthUser>('/api/auth/me'),
+  getPreferences: async (expectedUserId?: string): Promise<UserPreferences | null> => {
+    try {
+      return await apiRequest<UserPreferences>('/api/auth/preferences', {
+        headers: expectedUserId ? { 'X-Expected-User-Id': expectedUserId } : undefined,
+      });
+    } catch {
+      return null;
+    }
+  },
+  patchPreferences: async (
+    payload: Partial<UserPreferences>,
+    expectedUserId?: string,
+  ): Promise<boolean> => {
+    try {
+      await apiRequest<void>('/api/auth/preferences', {
+        method: 'PATCH',
+        headers: expectedUserId ? { 'X-Expected-User-Id': expectedUserId } : undefined,
+        body: JSON.stringify(payload),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  },
   logout: async () => {
     try {
       await apiRequest<{ status: string }>('/api/auth/logout', { method: 'POST' });
@@ -185,8 +341,13 @@ export const wakerApi = {
   getFeatures: () => apiRequest<FeaturesInfo>('/api/features'),
   listModels: () =>
     apiRequest<{ models: ModelInfo[]; default_model: string; llm_base_url: string }>('/api/models'),
+  resolveModel: (payload?: { model_name?: string; thinking_enabled?: boolean }) =>
+    apiRequest<ResolvedModelInfo>('/api/models/resolve', {
+      method: 'POST',
+      body: JSON.stringify(payload ?? {}),
+    }),
   polishInput: (payload: { text: string; context?: string; language?: string; model_name?: string }) =>
-    apiRequest<{ original: string; polished: string; changed: boolean; model: string; fallback: boolean }>(
+    apiRequest<InputPolishResult>(
       '/api/input-polish',
       { method: 'POST', body: JSON.stringify(payload) },
     ),
@@ -233,6 +394,7 @@ export const wakerApi = {
     ),
 
   // 项目工作区、文档、回收站、上传、产物、分享、反馈
+  getProjectConfig: () => apiRequest<ProjectConfig>('/api/projects/config'),
   listProjects: (status?: 'active' | 'archived') => {
     const qs = status ? `?status=${encodeURIComponent(status)}` : '';
     return apiRequest<{ projects: ProjectRecord[] }>(`/api/projects${qs}`).then(
@@ -272,7 +434,14 @@ export const wakerApi = {
       { method: 'PATCH', body: JSON.stringify({ enabled }) },
     ),
   promoteFactToInstructions: (projectId: string, factId: string, expectedInstructions?: string) =>
-    apiRequest<{ instructions: string }>(
+    apiRequest<{
+      instructions: string;
+      memory: {
+        enabled: boolean;
+        facts: Array<{ id: string; content: string; source_thread_id?: string; created_at: string }>;
+        max_facts: number;
+      };
+    }>(
       `/api/projects/${encodeURIComponent(projectId)}/memory/${encodeURIComponent(factId)}/promote-to-instructions`,
       {
         method: 'POST',
@@ -304,6 +473,11 @@ export const wakerApi = {
       `/api/projects/${encodeURIComponent(projectId)}/documents/${encodeURIComponent(docId)}/attach-to-thread/${encodeURIComponent(threadId)}`,
       { method: 'POST' },
     ),
+  saveThreadArtifactToProject: (projectId: string, payload: PromoteFromThreadPayload) =>
+    apiRequest<PromoteFromThreadResult>(
+      `/api/projects/${encodeURIComponent(projectId)}/documents/from-thread`,
+      { method: 'POST', body: JSON.stringify(payload) },
+    ),
 
   listTrashDocuments: () =>
     apiRequest<{ documents: ProjectDocument[]; total: number }>('/api/trash/documents?limit=100').then(
@@ -318,6 +492,8 @@ export const wakerApi = {
     apiRequest<void>(`/api/trash/documents/${encodeURIComponent(docId)}/purge`, { method: 'POST' }),
   purgeAllTrash: () => apiRequest<{ purged: number }>('/api/trash/purge', { method: 'POST' }),
 
+  getUploadLimits: (threadId: string) =>
+    apiRequest<UploadLimits>(`/api/threads/${encodeURIComponent(threadId)}/uploads/limits`),
   listThreadUploads: (threadId: string) =>
     apiRequest<{ files: UploadFileInfo[]; count: number }>(
       `/api/threads/${encodeURIComponent(threadId)}/uploads/list`,
@@ -325,7 +501,27 @@ export const wakerApi = {
   uploadThreadFile: (threadId: string, file: File) => {
     const fd = new FormData();
     fd.append('file', file);
-    return apiRequest<{ success: boolean; files: UploadFileInfo[]; message: string }>(
+    return apiRequest<{
+      success: boolean;
+      files: UploadFileInfo[];
+      message: string;
+      skipped_files?: string[];
+    }>(
+      `/api/threads/${encodeURIComponent(threadId)}/uploads`,
+      { method: 'POST', body: fd },
+    );
+  },
+  uploadThreadFiles: (threadId: string, files: File[]) => {
+    const fd = new FormData();
+    for (const file of files) {
+      fd.append('files', file);
+    }
+    return apiRequest<{
+      success: boolean;
+      files: UploadFileInfo[];
+      message: string;
+      skipped_files?: string[];
+    }>(
       `/api/threads/${encodeURIComponent(threadId)}/uploads`,
       { method: 'POST', body: fd },
     );
@@ -333,6 +529,29 @@ export const wakerApi = {
   deleteThreadUpload: (threadId: string, filename: string) =>
     apiRequest<{ success: boolean }>(
       `/api/threads/${encodeURIComponent(threadId)}/uploads/${encodeURIComponent(filename)}`,
+      { method: 'DELETE' },
+    ),
+
+  // 线程列表跨端持久化（/api/threads）
+  listThreads: (params?: { project_id?: string; q?: string; limit?: number; offset?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.project_id) q.set('project_id', params.project_id);
+    if (params?.q) q.set('q', params.q);
+    if (params?.limit !== undefined) q.set('limit', String(params.limit));
+    if (params?.offset !== undefined) q.set('offset', String(params.offset));
+    const qs = q.toString();
+    return apiRequest<{ threads: RemoteThreadItem[]; count: number }>(
+      `/api/threads${qs ? `?${qs}` : ''}`,
+    ).then((r) => r.threads ?? []);
+  },
+  upsertThread: (threadId: string, payload: UpsertThreadPayload) =>
+    apiRequest<RemoteThreadItem>(`/api/threads/${encodeURIComponent(threadId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteThread: (threadId: string) =>
+    apiRequest<{ deleted: boolean; thread_id: string }>(
+      `/api/threads/${encodeURIComponent(threadId)}`,
       { method: 'DELETE' },
     ),
 
@@ -345,21 +564,77 @@ export const wakerApi = {
       `/api/threads/${encodeURIComponent(threadId)}/artifacts/${relPath.split('/').map(encodeURIComponent).join('/')}`,
       {
         method: 'PUT',
-        body: JSON.stringify({ content, expected_sha256: expectedSha256 }),
+        body: JSON.stringify(
+          expectedSha256 && expectedSha256.trim()
+            ? { content, expected_sha256: expectedSha256.trim() }
+            : { content },
+        ),
       },
     ),
 
-  createThreadShare: (threadId: string) =>
+  createThreadShare: (
+    threadId: string,
+    payload?: { checkpoint_id?: string; expires_in_seconds?: number },
+  ) =>
     apiRequest<ShareRecord>(`/api/threads/${encodeURIComponent(threadId)}/shares`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(payload ?? {}),
     }),
   listThreadShares: (threadId: string) =>
     apiRequest<ShareRecord[]>(`/api/threads/${encodeURIComponent(threadId)}/shares`),
+  revokeThreadShare: (threadId: string, shareId: string) =>
+    apiRequest<void>(
+      `/api/threads/${encodeURIComponent(threadId)}/shares/${encodeURIComponent(shareId)}`,
+      { method: 'DELETE' },
+    ),
+  getPublicShare: async (shareToken: string): Promise<PublicShareSnapshot> => {
+    const resp = await fetch(`/api/shares/${encodeURIComponent(shareToken)}`, {
+      method: 'GET',
+      credentials: 'omit',
+      headers: { Accept: 'application/json' },
+    });
+    const text = await resp.text();
+    let data: unknown = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      data = { message: text };
+    }
+    if (!resp.ok) {
+      const obj = (typeof data === 'object' && data !== null ? data : {}) as Record<string, unknown>;
+      const msg =
+        (typeof obj.message === 'string' && obj.message) ||
+        (typeof obj.detail === 'string' && obj.detail) ||
+        (typeof obj.error === 'string' && obj.error) ||
+        `HTTP ${resp.status}`;
+      const errCode = typeof obj.error === 'string' ? obj.error : undefined;
+      const traceId = typeof obj.trace_id === 'string' ? obj.trace_id : undefined;
+      throw new ApiError(msg, resp.status, errCode, traceId);
+    }
+    return data as PublicShareSnapshot;
+  },
+  forkPublicShare: (shareToken: string) =>
+    apiRequest<{ thread_id: string; title: string; created_at: string }>(
+      `/api/shares/${encodeURIComponent(shareToken)}/fork`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+  getRunFeedback: (threadId: string, runId: string) =>
+    apiRequest<RunFeedbackListResponse>(
+      `/api/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/feedback`,
+    ),
   upsertRunFeedback: (threadId: string, runId: string, rating: number, comment?: string) =>
-    apiRequest<Record<string, unknown>>(
+    apiRequest<RunFeedbackRecord>(
       `/api/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/feedback`,
       { method: 'PUT', body: JSON.stringify({ rating, comment }) },
+    ),
+  deleteRunFeedback: (threadId: string, runId: string) =>
+    apiRequest<void>(
+      `/api/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/feedback`,
+      { method: 'DELETE' },
+    ),
+  getRunFeedbackStats: (threadId: string, runId: string) =>
+    apiRequest<RunFeedbackStats>(
+      `/api/threads/${encodeURIComponent(threadId)}/runs/${encodeURIComponent(runId)}/feedback/stats`,
     ),
 
   // 主动信号源、事件、简报与定时任务
@@ -453,8 +728,10 @@ export const wakerApi = {
     apiRequest<ScheduledTaskRun>(`/api/scheduled-tasks/${encodeURIComponent(taskId)}/trigger`, {
       method: 'POST',
     }),
-  listScheduledTaskRuns: (taskId: string) =>
-    apiRequest<ScheduledTaskRun[]>(`/api/scheduled-tasks/${encodeURIComponent(taskId)}/runs`),
+  listScheduledTaskRuns: (taskId: string, limit = 20) =>
+    apiRequest<ScheduledTaskRun[]>(
+      `/api/scheduled-tasks/${encodeURIComponent(taskId)}/runs?limit=${encodeURIComponent(String(limit))}`,
+    ),
   deleteScheduledTask: (taskId: string) =>
     apiRequest<{ status: string; task_id: string }>(
       `/api/scheduled-tasks/${encodeURIComponent(taskId)}`,
@@ -569,12 +846,16 @@ export const wakerApi = {
       { method: 'POST' },
     ),
   startWechatQrLogin: () =>
-    apiRequest<Record<string, unknown>>('/api/channels/wechat/qr-login', { method: 'POST' }),
+    apiRequest<WechatQrSession>('/api/channels/wechat/qr-login', { method: 'POST' }),
   pollWechatQrLogin: (sessionId: string, verifyCode?: string) =>
-    apiRequest<Record<string, unknown>>(
+    apiRequest<WechatQrSession>(
       `/api/channels/wechat/qr-login/${encodeURIComponent(sessionId)}/poll`,
       { method: 'POST', body: JSON.stringify(verifyCode ? { verify_code: verifyCode } : {}) },
     ),
+  cancelWechatQrLogin: (sessionId: string) =>
+    apiRequest<void>(`/api/channels/wechat/qr-login/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    }),
 
   // 能力中心：Skills, MCP & DeerMem 长期记忆
   listSkills: () =>
@@ -586,8 +867,10 @@ export const wakerApi = {
       `/api/skills/search?q=${encodeURIComponent(q)}&top_k=10`,
     ).then((r) => r.results ?? []),
   describeSkill: (name: string) =>
-    apiRequest<{ metadata: SkillMetadata; body_markdown: string; auxiliary_files: string[] }>(
-      `/api/skills/${encodeURIComponent(name)}?include_disabled=true`,
+    apiRequest<SkillDocument>(`/api/skills/${encodeURIComponent(name)}?include_disabled=true`),
+  getCustomSkillDiagnostics: () =>
+    apiRequest<{ diagnostics: CustomSkillDiagnostic[] }>('/api/skills/diagnostics/custom').then(
+      (r) => r.diagnostics ?? [],
     ),
   installSkillArchive: (file: File, overwrite = true) => {
     const fd = new FormData();
@@ -622,21 +905,58 @@ export const wakerApi = {
     apiRequest<{ agent_name: string; items: MemoryItem[] }>(
       `/api/memory?agent_name=${encodeURIComponent(agentName)}`,
     ).then((r) => r.items ?? []),
-  createGlobalMemory: (payload: { agent_name: string; fact_text: string; confidence?: number }) =>
+  createGlobalMemory: (payload: {
+    agent_name: string;
+    fact_text: string;
+    confidence?: number;
+    correction_boost?: number;
+  }) =>
     apiRequest<MemoryItem>('/api/memory', { method: 'POST', body: JSON.stringify(payload) }),
+  updateGlobalMemory: (
+    memoryId: string,
+    payload: { fact_text?: string; confidence?: number; correction_boost?: number },
+  ) =>
+    apiRequest<MemoryItem>(`/api/memory/${encodeURIComponent(memoryId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   deleteGlobalMemory: (memoryId: string) =>
     apiRequest<{ status: string; id: string }>(`/api/memory/${encodeURIComponent(memoryId)}`, {
       method: 'DELETE',
     }),
+  getMemoryMarkdown: (params?: {
+    agent_name?: string;
+    project_id?: string;
+    max_items?: number;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.agent_name) q.set('agent_name', params.agent_name);
+    if (params?.project_id) q.set('project_id', params.project_id);
+    if (params?.max_items !== undefined) q.set('max_items', String(params.max_items));
+    const qs = q.toString();
+    return apiRequest<MemoryMarkdownResponse>(`/api/memory/markdown${qs ? `?${qs}` : ''}`);
+  },
   listProjectMemories: (projectId: string) =>
     apiRequest<{ project_id: string; items: MemoryItem[] }>(
       `/api/projects/${encodeURIComponent(projectId)}/memory`,
     ).then((r) => r.items ?? []),
-  createProjectMemory: (projectId: string, payload: { fact_text: string; confidence?: number }) =>
+  createProjectMemory: (
+    projectId: string,
+    payload: { fact_text: string; confidence?: number; correction_boost?: number },
+  ) =>
     apiRequest<MemoryItem>(`/api/projects/${encodeURIComponent(projectId)}/memory`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  updateProjectMemory: (
+    projectId: string,
+    memoryId: string,
+    payload: { fact_text?: string; confidence?: number; correction_boost?: number },
+  ) =>
+    apiRequest<MemoryItem>(
+      `/api/projects/${encodeURIComponent(projectId)}/memory/${encodeURIComponent(memoryId)}`,
+      { method: 'PATCH', body: JSON.stringify(payload) },
+    ),
   deleteProjectMemory: (projectId: string, memoryId: string) =>
     apiRequest<{ status: string }>(
       `/api/projects/${encodeURIComponent(projectId)}/memory/${encodeURIComponent(memoryId)}`,

@@ -263,13 +263,26 @@ class JdbcRepositoriesIntegrationTest {
         assertEquals(1, threadMetaRepository.incrementMessageSeq("th-1", 2));
         assertEquals(1, threadMetaRepository.updateTitle("th-1", "u-1", "Renamed Chat"));
         assertEquals(1, threadMetaRepository.updateStatus("th-1", "running"));
+        assertEquals(
+                1,
+                threadMetaRepository.updateMetadata(
+                        "th-1",
+                        "u-1",
+                        "Deep Research Notes",
+                        "research-analyst",
+                        "proj-1",
+                        "{\"employee_id\":\"research-analyst\",\"last_message_preview\":\"Q4 architecture benchmark\"}"));
         ThreadMetaRecord loadedThread =
                 threadMetaRepository.findByIdAndUser("th-1", "u-1").orElseThrow();
         assertEquals(2L, loadedThread.messageSeq());
-        assertEquals("Renamed Chat", loadedThread.title());
+        assertEquals("Deep Research Notes", loadedThread.title());
+        assertEquals("research-analyst", loadedThread.agentName());
         assertEquals("running", loadedThread.status());
+        assertEquals(1, threadMetaRepository.listByUserFiltered("u-1", "proj-1", "architecture", 20, 0).size());
+        assertEquals(0, threadMetaRepository.listByUserFiltered("u-1", "proj-1", "nonexistent", 20, 0).size());
         assertEquals(1, threadMetaRepository.softDelete("th-1", "u-1"));
         assertTrue(threadMetaRepository.findById("th-1").isEmpty());
+        assertTrue(threadMetaRepository.listByUserFiltered("u-1", null, null, 20, 0).isEmpty());
     }
 
     @Test

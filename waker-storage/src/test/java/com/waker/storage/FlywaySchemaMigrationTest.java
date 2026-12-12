@@ -56,8 +56,8 @@ class FlywaySchemaMigrationTest {
                 .load();
         MigrateResult result = flyway.migrate();
 
-        assertEquals(2, result.migrationsExecuted);
-        assertEquals("002", result.targetSchemaVersion);
+        assertEquals(3, result.migrationsExecuted);
+        assertEquals("003", result.targetSchemaVersion);
 
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
         List<String> actualTables = jdbc.queryForList(
@@ -89,6 +89,17 @@ class FlywaySchemaMigrationTest {
                 () -> jdbc.update(
                         "INSERT INTO signal_sources (id, user_id, project_id, name, source_type, endpoint_url) "
                                 + "VALUES ('s-bad', 'u1', 'missing-project', 'Bad', 'rss', 'https://example.com')"));
+
+        // Verify widened VARCHAR(128) thread_id supports proactive:{uuid}:{uuid} session IDs (> 64 chars)
+        String longProactiveThreadId = "proactive:" + UUID.randomUUID() + ":" + UUID.randomUUID();
+        assertTrue(longProactiveThreadId.length() > 64);
+        jdbc.update(
+                "INSERT INTO threads_meta (thread_id, user_id, title, agent_name) VALUES (?, 'u1', 'Briefing', 'ops-oncall')",
+                longProactiveThreadId);
+        assertEquals(
+                1,
+                jdbc.queryForObject(
+                        "SELECT COUNT(*) FROM threads_meta WHERE thread_id = ?", Integer.class, longProactiveThreadId));
 
         // Deleting project cascades to signal_sources and signal_events
         jdbc.update("DELETE FROM projects WHERE id = 'p1'");

@@ -5,8 +5,6 @@ import {
   Check,
   Clock,
   MessageSquare,
-  Pause,
-  Play,
   Plus,
   Radio,
   RefreshCw,
@@ -15,6 +13,7 @@ import {
 } from 'lucide-react';
 import { wakerApi } from '../api/client';
 import { MarkdownView } from '../components/MarkdownView';
+import { ScheduledTasksPanel } from '../components/ScheduledTasksPanel';
 import { StatusBadge, formatTime } from '../components/StatusBadge';
 import { useToast } from '../components/ToastProvider';
 
@@ -25,9 +24,13 @@ interface ProactiveSignalsPageProps {
     title: string;
     summaryMarkdown: string;
   }) => void;
+  onOpenThread?: (threadId: string) => void;
 }
 
-export function ProactiveSignalsPage({ onWakeDigestSession }: ProactiveSignalsPageProps) {
+export function ProactiveSignalsPage({
+  onWakeDigestSession,
+  onOpenThread,
+}: ProactiveSignalsPageProps) {
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -43,15 +46,6 @@ export function ProactiveSignalsPage({ onWakeDigestSession }: ProactiveSignalsPa
   const [srcCron, setSrcCron] = useState('0 */30 * * * *');
   const [srcSecret, setSrcSecret] = useState('');
   const [pollingId, setPollingId] = useState('');
-
-  // 新建定时任务表单
-  const [taskName, setTaskName] = useState('');
-  const [taskType, setTaskType] = useState<'cron' | 'once'>('cron');
-  const [taskCron, setTaskCron] = useState('0 0 9 * * *');
-  const [taskPrompt, setTaskPrompt] = useState('');
-  const [taskStopCond, setTaskStopCond] = useState('');
-  const [cronPreview, setCronPreview] = useState<string[]>([]);
-  const [selectedTaskId, setSelectedTaskId] = useState('');
 
   const { data: projects = [] } = useQuery({
     queryKey: ['projects', 'active'],
@@ -80,19 +74,6 @@ export function ProactiveSignalsPage({ onWakeDigestSession }: ProactiveSignalsPa
     queryKey: ['signal-events'],
     queryFn: () => wakerApi.listSignalEvents({ limit: 50 }),
     enabled: tab === 'sources',
-  });
-
-  const { data: tasks = [] } = useQuery({
-    queryKey: ['scheduled-tasks'],
-    queryFn: wakerApi.listScheduledTasks,
-    enabled: tab === 'scheduler',
-  });
-
-  const activeTaskId = selectedTaskId || tasks[0]?.id || '';
-  const { data: taskRuns = [] } = useQuery({
-    queryKey: ['scheduled-task-runs', activeTaskId],
-    queryFn: () => wakerApi.listScheduledTaskRuns(activeTaskId),
-    enabled: tab === 'scheduler' && Boolean(activeTaskId),
   });
 
   const handleCreateSource = async () => {
@@ -139,39 +120,6 @@ export function ProactiveSignalsPage({ onWakeDigestSession }: ProactiveSignalsPa
       notify(err instanceof Error ? err.message : '轮询失败', 'error');
     } finally {
       setPollingId('');
-    }
-  };
-
-  const handlePreviewCron = async () => {
-    try {
-      const res = await wakerApi.previewCron(taskCron.trim());
-      setCronPreview(res.next_runs ?? []);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Cron 解析失败', 'error');
-    }
-  };
-
-  const handleCreateTask = async () => {
-    if (!taskName.trim() || !taskPrompt.trim()) {
-      notify('请填写任务名称与执行提示词', 'error');
-      return;
-    }
-    try {
-      const created = await wakerApi.createScheduledTask({
-        name: taskName.trim(),
-        schedule_type: taskType,
-        cron_expression: taskCron.trim(),
-        prompt: taskPrompt.trim(),
-        stop_condition: taskStopCond.trim() || undefined,
-      });
-      setTaskName('');
-      setTaskPrompt('');
-      setTaskStopCond('');
-      setSelectedTaskId(created.id);
-      notify(`定时任务已创建：${created.name}`);
-      void queryClient.invalidateQueries({ queryKey: ['scheduled-tasks'] });
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '创建定时任务失败', 'error');
     }
   };
 
@@ -498,187 +446,7 @@ export function ProactiveSignalsPage({ onWakeDigestSession }: ProactiveSignalsPa
         </div>
       )}
 
-      {tab === 'scheduler' && (
-        <div className="space-y-6">
-          <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-3 text-xs">
-            <h3 className="text-sm font-semibold">创建定时巡检任务（支持 [STOP_SCHEDULE] 自动终止与 Outbox 防重投）</h3>
-            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
-              <input
-                type="text"
-                value={taskName}
-                onChange={(e) => setTaskName(e.target.value)}
-                placeholder="任务名称（如：每日晨会健康巡检）"
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-[var(--brand)]"
-              />
-              <select
-                value={taskType}
-                onChange={(e) => setTaskType(e.target.value as 'cron' | 'once')}
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none"
-              >
-                <option value="cron">Cron 周期调度</option>
-                <option value="once">Once 单次延迟</option>
-              </select>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={taskCron}
-                  onChange={(e) => setTaskCron(e.target.value)}
-                  placeholder="0 0 9 * * *"
-                  className="font-mono-num flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => void handlePreviewCron()}
-                  className="rounded-lg border border-[var(--border-subtle)] px-2.5 hover:bg-[var(--bg-subtle)]"
-                >
-                  预览
-                </button>
-              </div>
-              <input
-                type="text"
-                value={taskStopCond}
-                onChange={(e) => setTaskStopCond(e.target.value)}
-                placeholder="自动终止条件（可选）"
-                className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none"
-              />
-            </div>
-            <textarea
-              rows={2}
-              value={taskPrompt}
-              onChange={(e) => setTaskPrompt(e.target.value)}
-              placeholder="调度触发时下发给数字员工的执行提示词..."
-              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 outline-none focus:border-[var(--brand)]"
-            />
-            {cronPreview.length > 0 && (
-              <div className="rounded-lg bg-[var(--bg-subtle)] p-2.5 font-mono-num text-[11px]">
-                未来 5 次执行窗口：{cronPreview.map((t) => formatTime(t)).join('  |  ')}
-              </div>
-            )}
-            <button
-              type="button"
-              onClick={() => void handleCreateTask()}
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand)] px-4 py-2 font-medium text-white hover:bg-[var(--brand-hover)]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              创建定时任务
-            </button>
-          </section>
-
-          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-            <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-2.5 text-xs">
-              <h3 className="text-sm font-semibold">任务列表 ({tasks.length})</h3>
-              {tasks.map((t) => (
-                <div
-                  key={t.id}
-                  onClick={() => setSelectedTaskId(t.id)}
-                  className={`cursor-pointer rounded-xl border p-3.5 transition ${
-                    activeTaskId === t.id
-                      ? 'border-[var(--brand)] bg-[var(--brand-soft)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold">{t.name}</span>
-                    <StatusBadge status={t.status} />
-                  </div>
-                  <div className="font-mono-num mt-1 text-[11px] text-[var(--text-muted)]">
-                    {t.schedule_type} · {t.cron_expression} · 下次: {formatTime(t.next_run_at)}
-                  </div>
-                  <div className="mt-2 flex gap-2">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void wakerApi.triggerScheduledTask(t.id).then(() => {
-                          notify('已手动触发一次运行');
-                          void queryClient.invalidateQueries({
-                            queryKey: ['scheduled-task-runs', t.id],
-                          });
-                        });
-                      }}
-                      className="inline-flex items-center gap-1 rounded bg-[var(--brand)] px-2.5 py-1 text-white"
-                    >
-                      <Play className="h-3 w-3" />
-                      立即运行
-                    </button>
-                    {t.status === 'active' ? (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void wakerApi.pauseScheduledTask(t.id).then(() => {
-                            notify('任务已暂停');
-                            void queryClient.invalidateQueries({ queryKey: ['scheduled-tasks'] });
-                          });
-                        }}
-                        className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2.5 py-1"
-                      >
-                        <Pause className="h-3 w-3" />
-                        暂停
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void wakerApi.resumeScheduledTask(t.id).then(() => {
-                            notify('任务已恢复');
-                            void queryClient.invalidateQueries({ queryKey: ['scheduled-tasks'] });
-                          });
-                        }}
-                        className="rounded border border-[var(--border-subtle)] px-2.5 py-1"
-                      >
-                        恢复
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void wakerApi.deleteScheduledTask(t.id).then(() => {
-                          notify('任务已删除');
-                          void queryClient.invalidateQueries({ queryKey: ['scheduled-tasks'] });
-                        });
-                      }}
-                      className="rounded border border-rose-500/30 px-2 py-1 text-rose-600"
-                    >
-                      删除
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </section>
-
-            <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-2.5 text-xs">
-              <h3 className="text-sm font-semibold">最近执行流水 ({taskRuns.length})</h3>
-              {taskRuns.length === 0 ? (
-                <div className="text-[var(--text-muted)]">选择任务查看执行历史</div>
-              ) : (
-                taskRuns.map((r) => (
-                  <div
-                    key={r.id}
-                    className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono-num font-semibold">{r.trigger_type}</span>
-                      <div className="flex items-center gap-1.5">
-                        {r.stop_triggered && <StatusBadge status="stopped" label="触发 STOP_SCHEDULE" />}
-                        <StatusBadge status={r.status} />
-                      </div>
-                    </div>
-                    <p className="mt-1.5 text-[var(--text-secondary)]">
-                      {r.output_summary || r.error_message || '-'}
-                    </p>
-                    <div className="mt-1 text-[10px] text-[var(--text-muted)]">
-                      {formatTime(r.started_at)}
-                    </div>
-                  </div>
-                ))
-              )}
-            </section>
-          </div>
-        </div>
-      )}
+      {tab === 'scheduler' && <ScheduledTasksPanel onOpenThread={onOpenThread} />}
     </div>
   );
 }

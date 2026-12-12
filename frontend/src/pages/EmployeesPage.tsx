@@ -105,7 +105,7 @@ export function EmployeesPage({ onChatWithEmployee }: EmployeesPageProps) {
         name: currentView.name,
         role: currentView.role,
         department: currentView.department,
-        model: currentView.model || null,
+        model: currentView.model ? currentView.model.trim() : '',
         max_steps: currentView.max_steps,
         system_prompt: currentView.system_prompt,
         allowed_tools: currentView.allowed_tools,

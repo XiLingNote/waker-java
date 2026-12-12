@@ -383,9 +383,16 @@ public class RelevanceGate {
                     if (agentFactory != null) {
                         try {
                             HarnessAgent agent = agentFactory.getOrCreateAgent(employeeId);
-                            RuntimeContext ctx = RuntimeContext.builder()
-                                    .sessionId(sessionId)
-                                    .build();
+                            RuntimeContext.Builder ctxBuilder =
+                                    RuntimeContext.builder().sessionId(sessionId);
+                            if (source.userId() != null && !source.userId().isBlank()) {
+                                ctxBuilder.userId(source.userId());
+                            }
+                            if (source.projectId() != null
+                                    && !source.projectId().isBlank()) {
+                                ctxBuilder.put("projectId", source.projectId());
+                            }
+                            RuntimeContext ctx = ctxBuilder.build();
                             Msg reply = agent.call(prompt, ctx)
                                     .contextWrite(
                                             LlmPriorityContext.reactorContext(PriorityLlmLimiter.Priority.BACKGROUND))

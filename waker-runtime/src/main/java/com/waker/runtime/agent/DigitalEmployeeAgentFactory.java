@@ -55,6 +55,8 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
     private final WakerSandboxToolkitFactory sandboxToolkitFactory;
     private final KnowledgeToolFactory knowledgeToolFactory;
     private final HitlToolApprovalHook hitlToolApprovalHook;
+    private final ProjectContextProvider projectContextProvider;
+    private final ThreadWorkspaceBridge threadWorkspaceBridge;
 
     private final ConcurrentHashMap<String, ManagedAgent> managedAgents = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ReentrantLock> employeeLocks = new ConcurrentHashMap<>();
@@ -122,6 +124,34 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             WakerSandboxToolkitFactory sandboxToolkitFactory,
             KnowledgeToolFactory knowledgeToolFactory,
             HitlToolApprovalHook hitlToolApprovalHook) {
+        this(
+                employeeRegistry,
+                modelFactory,
+                properties,
+                stateStore,
+                studioLifecycle,
+                mcpClientManager,
+                skillCatalog,
+                sandboxToolkitFactory,
+                knowledgeToolFactory,
+                hitlToolApprovalHook,
+                null,
+                null);
+    }
+
+    public DigitalEmployeeAgentFactory(
+            DigitalEmployeeRegistry employeeRegistry,
+            WakerLlmModelFactory modelFactory,
+            WakerRuntimeProperties properties,
+            AgentStateStore stateStore,
+            AgentScopeStudioLifecycle studioLifecycle,
+            McpClientManager mcpClientManager,
+            SkillCatalog skillCatalog,
+            WakerSandboxToolkitFactory sandboxToolkitFactory,
+            KnowledgeToolFactory knowledgeToolFactory,
+            HitlToolApprovalHook hitlToolApprovalHook,
+            ProjectContextProvider projectContextProvider,
+            ThreadWorkspaceBridge threadWorkspaceBridge) {
         this.employeeRegistry = Objects.requireNonNull(employeeRegistry, "employeeRegistry must not be null");
         this.modelFactory = Objects.requireNonNull(modelFactory, "modelFactory must not be null");
         this.properties = Objects.requireNonNull(properties, "properties must not be null");
@@ -132,6 +162,8 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
         this.sandboxToolkitFactory = sandboxToolkitFactory;
         this.knowledgeToolFactory = knowledgeToolFactory;
         this.hitlToolApprovalHook = hitlToolApprovalHook;
+        this.projectContextProvider = projectContextProvider;
+        this.threadWorkspaceBridge = threadWorkspaceBridge;
     }
 
     /**
@@ -281,6 +313,9 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
                 }
             }
 
+            int effectiveMaxIters = profile.maxSteps() > 0
+                    ? profile.maxSteps()
+                    : properties.llm().maxIters();
             HarnessAgent.Builder builder = HarnessAgent.builder()
                     .agentId(profile.employeeId())
                     .name(profile.name())
@@ -289,7 +324,7 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
                     .model(model)
                     .workspace(workspacePath)
                     .stateStore(stateStore)
-                    .maxIters(properties.llm().maxIters())
+                    .maxIters(effectiveMaxIters)
                     .disableSubagents()
                     .disableDynamicSubagents()
                     .disableDynamicSkills()
@@ -326,6 +361,20 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             if (hitlToolApprovalHook != null) {
                 builder.hook(hitlToolApprovalHook.boundToEmployee(profile.employeeId()));
             }
+            if (projectContextProvider != null || threadWorkspaceBridge != null) {
+                Path effectiveSandboxWorkspace = resolveSandboxWorkspace(profile, workspacePath);
+                boolean hasSandboxTools = useWakerSandboxFs
+                        || useWakerSandboxShell
+                        || normalizedTools.contains("filesystem")
+                        || normalizedTools.contains("shell")
+                        || normalizedTools.contains("bash");
+                builder.hook(new WakerSessionContextHook(
+                        profile.employeeId(),
+                        effectiveSandboxWorkspace,
+                        hasSandboxTools,
+                        projectContextProvider,
+                        threadWorkspaceBridge));
+            }
 
             HarnessAgent agent = builder.build();
             log.info(
@@ -338,6 +387,13 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
             releaseBindingsQuietly(acquiredMcpBindings, profile.employeeId());
             throw ex;
         }
+    }
+
+    private Path resolveSandboxWorkspace(DigitalEmployeeProfile profile, Path fallbackWorkspace) {
+        if (sandboxToolkitFactory != null && sandboxToolkitFactory.sandboxManager() != null) {
+            return sandboxToolkitFactory.sandboxManager().resolveWorkspaceDir(profile.employeeId());
+        }
+        return fallbackWorkspace;
     }
 
     public Path resolveWorkspace(DigitalEmployeeProfile profile) {
