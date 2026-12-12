@@ -236,11 +236,12 @@ class JdbcFlywayPersistenceIntegrationTest {
         assertTrue(sseBody.contains("RUN_FINISHED"), "Expected RUN_FINISHED in SSE: " + sseBody);
 
         // 6. Verify /api/threads JDBC persistence (upsert, list, filter, rename, delete)
-        mockMvc.perform(put("/api/threads/thr-jdbc-sync")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(
-                                "{\"title\":\"JDBC Sync Thread\",\"employee_id\":\"research-analyst\",\"last_message_preview\":\"Cross-device sync check\"}"))
+        mockMvc.perform(
+                        put("/api/threads/thr-jdbc-sync")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"title\":\"JDBC Sync Thread\",\"employee_id\":\"research-analyst\",\"last_message_preview\":\"Cross-device sync check\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.thread_id").value("thr-jdbc-sync"))
                 .andExpect(jsonPath("$.title").value("JDBC Sync Thread"))

@@ -278,11 +278,21 @@ class JdbcRepositoriesIntegrationTest {
         assertEquals("Deep Research Notes", loadedThread.title());
         assertEquals("research-analyst", loadedThread.agentName());
         assertEquals("running", loadedThread.status());
-        assertEquals(1, threadMetaRepository.listByUserFiltered("u-1", "proj-1", "architecture", 20, 0).size());
-        assertEquals(0, threadMetaRepository.listByUserFiltered("u-1", "proj-1", "nonexistent", 20, 0).size());
+        assertEquals(
+                1,
+                threadMetaRepository
+                        .listByUserFiltered("u-1", "proj-1", "architecture", 20, 0)
+                        .size());
+        assertEquals(
+                0,
+                threadMetaRepository
+                        .listByUserFiltered("u-1", "proj-1", "nonexistent", 20, 0)
+                        .size());
         assertEquals(1, threadMetaRepository.softDelete("th-1", "u-1"));
         assertTrue(threadMetaRepository.findById("th-1").isEmpty());
-        assertTrue(threadMetaRepository.listByUserFiltered("u-1", null, null, 20, 0).isEmpty());
+        assertTrue(threadMetaRepository
+                .listByUserFiltered("u-1", null, null, 20, 0)
+                .isEmpty());
     }
 
     @Test

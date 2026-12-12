@@ -18,8 +18,7 @@ public interface ThreadMetaRepository {
 
     List<ThreadMetaRecord> listByProjectAndUser(String projectId, String userId, int limit, int offset);
 
-    List<ThreadMetaRecord> listByUserFiltered(
-            String userId, String projectId, String query, int limit, int offset);
+    List<ThreadMetaRecord> listByUserFiltered(String userId, String projectId, String query, int limit, int offset);
 
     int updateProjectId(String threadId, String userId, String projectId);
 

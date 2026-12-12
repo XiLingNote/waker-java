@@ -109,7 +109,10 @@ public final class ThreadController {
                 if (payload.containsKey("last_message_preview") && payload.get("last_message_preview") != null) {
                     meta.put(
                             "last_message_preview",
-                            truncate(asString(payload.get("last_message_preview")).trim(), MAX_PREVIEW_LENGTH));
+                            truncate(
+                                    asString(payload.get("last_message_preview"))
+                                            .trim(),
+                                    MAX_PREVIEW_LENGTH));
                 }
                 String nextMetadataJson = JsonUtils.toJson(meta);
 
@@ -191,9 +194,7 @@ public final class ThreadController {
     private static Map<String, Object> toThreadResponse(ThreadMetaRecord record) {
         Map<String, Object> meta = parseMetadata(record.metadataJson());
         String employeeId = resolveEmployeeId(record, meta);
-        String preview = meta.get("last_message_preview") == null
-                ? ""
-                : asString(meta.get("last_message_preview"));
+        String preview = meta.get("last_message_preview") == null ? "" : asString(meta.get("last_message_preview"));
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("thread_id", record.threadId());
@@ -201,8 +202,12 @@ public final class ThreadController {
         out.put("employee_id", employeeId);
         out.put("project_id", record.projectId());
         out.put("last_message_preview", preview);
-        out.put("created_at", record.createdAt() == null ? "" : record.createdAt().toString());
-        out.put("updated_at", record.updatedAt() == null ? "" : record.updatedAt().toString());
+        out.put(
+                "created_at",
+                record.createdAt() == null ? "" : record.createdAt().toString());
+        out.put(
+                "updated_at",
+                record.updatedAt() == null ? "" : record.updatedAt().toString());
         return out;
     }
 
