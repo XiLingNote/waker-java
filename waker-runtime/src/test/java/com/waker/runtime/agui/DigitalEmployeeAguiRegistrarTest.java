@@ -65,7 +65,7 @@ class DigitalEmployeeAguiRegistrarTest {
             assertTrue(aguiRegistry.hasAgent("default"));
             assertFalse(aguiRegistry.hasAgent("inactive-worker"));
             assertEquals(
-                    "Research Analyst",
+                    "研究分析师",
                     aguiRegistry.getAgent("research-analyst").orElseThrow().getName());
 
             // Dynamically add a new employee and disable ops-oncall

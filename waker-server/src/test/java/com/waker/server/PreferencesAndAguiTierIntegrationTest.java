@@ -73,8 +73,10 @@ class PreferencesAndAguiTierIntegrationTest {
 
     @DynamicPropertySource
     static void registerProps(DynamicPropertyRegistry registry) {
-        registry.add("waker.workspace.data-dir", () -> tempDir.resolve("workspace-data").toString());
-        registry.add("waker.runtime.workspace-root", () -> tempDir.resolve("runtime-ws").toString());
+        registry.add("waker.workspace.data-dir", () -> tempDir.resolve("workspace-data")
+                .toString());
+        registry.add("waker.runtime.workspace-root", () -> tempDir.resolve("runtime-ws")
+                .toString());
     }
 
     @Autowired
@@ -109,12 +111,13 @@ class PreferencesAndAguiTierIntegrationTest {
         String auth = "Bearer " + token;
 
         // 2. Patch and read decoupled preferences (backed by UserRepository)
-        mockMvc.perform(patch("/api/auth/preferences")
-                        .header(HttpHeaders.AUTHORIZATION, auth)
-                        .header("X-Expected-User-Id", userId)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(
-                                """
+        mockMvc.perform(
+                        patch("/api/auth/preferences")
+                                .header(HttpHeaders.AUTHORIZATION, auth)
+                                .header("X-Expected-User-Id", userId)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
                                 {
                                   "workspace_mode": "research",
                                   "mode": "pro",
@@ -156,11 +159,12 @@ class PreferencesAndAguiTierIntegrationTest {
                 .andExpect(jsonPath("$.mode").value("pro"));
 
         // 3. Create an employee with filesystem & shell tools
-        mockMvc.perform(post("/api/employees")
-                        .header(HttpHeaders.AUTHORIZATION, auth)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(
-                                """
+        mockMvc.perform(
+                        post("/api/employees")
+                                .header(HttpHeaders.AUTHORIZATION, auth)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
                                 {
                                   "id": "tier-researcher",
                                   "name": "Tier Researcher",

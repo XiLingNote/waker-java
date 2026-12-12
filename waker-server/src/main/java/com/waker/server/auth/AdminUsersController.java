@@ -28,8 +28,9 @@ public final class AdminUsersController {
     @GetMapping
     public Map<String, Object> listUsers() {
         AuthenticatedUser current = AuthContext.requireCurrent();
-        List<AdminUserResponse> users =
-                authService.listAllUsers(current).stream().map(AdminUserResponse::from).toList();
+        List<AdminUserResponse> users = authService.listAllUsers(current).stream()
+                .map(AdminUserResponse::from)
+                .toList();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("users", users);
         body.put("items", users);

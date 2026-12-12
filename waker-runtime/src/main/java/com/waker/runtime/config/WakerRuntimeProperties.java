@@ -154,8 +154,17 @@ public record WakerRuntimeProperties(
             Boolean stripReasoningEffort,
             long acquireTimeoutMillis,
             Boolean stream,
-            int maxIters) {
+            int maxIters,
+            int maxAttempts,
+            long retryInitialBackoffMillis,
+            long retryMaxBackoffMillis,
+            List<String> fallbackModels) {
 
+        public static final int DEFAULT_MAX_ATTEMPTS = 4;
+        public static final long DEFAULT_RETRY_INITIAL_BACKOFF_MILLIS = 1_500L;
+        public static final long DEFAULT_RETRY_MAX_BACKOFF_MILLIS = 15_000L;
+
+        @ConstructorBinding
         public LlmProperties {
             if (baseUrl == null || baseUrl.isBlank()) {
                 baseUrl = "http://127.0.0.1:4000/v1";
@@ -178,6 +187,41 @@ public record WakerRuntimeProperties(
             if (maxIters < 1) {
                 maxIters = 12;
             }
+            if (maxAttempts < 1) {
+                maxAttempts = DEFAULT_MAX_ATTEMPTS;
+            }
+            if (retryInitialBackoffMillis < 1L) {
+                retryInitialBackoffMillis = DEFAULT_RETRY_INITIAL_BACKOFF_MILLIS;
+            }
+            if (retryMaxBackoffMillis < 1L) {
+                retryMaxBackoffMillis = DEFAULT_RETRY_MAX_BACKOFF_MILLIS;
+            }
+            if (retryMaxBackoffMillis < retryInitialBackoffMillis) {
+                retryMaxBackoffMillis = retryInitialBackoffMillis;
+            }
+            fallbackModels = normalizeModelList(fallbackModels);
+        }
+
+        public LlmProperties(
+                String baseUrl,
+                String apiKey,
+                String endpointPath,
+                Boolean stripReasoningEffort,
+                long acquireTimeoutMillis,
+                Boolean stream,
+                int maxIters) {
+            this(
+                    baseUrl,
+                    apiKey,
+                    endpointPath,
+                    stripReasoningEffort,
+                    acquireTimeoutMillis,
+                    stream,
+                    maxIters,
+                    DEFAULT_MAX_ATTEMPTS,
+                    DEFAULT_RETRY_INITIAL_BACKOFF_MILLIS,
+                    DEFAULT_RETRY_MAX_BACKOFF_MILLIS,
+                    List.of());
         }
 
         public boolean isStripReasoningEffort() {
@@ -189,7 +233,37 @@ public record WakerRuntimeProperties(
         }
 
         public static LlmProperties defaults() {
-            return new LlmProperties("http://127.0.0.1:4000/v1", "", null, true, 60_000L, true, 12);
+            return new LlmProperties(
+                    "http://127.0.0.1:4000/v1",
+                    "",
+                    null,
+                    true,
+                    60_000L,
+                    true,
+                    12,
+                    DEFAULT_MAX_ATTEMPTS,
+                    DEFAULT_RETRY_INITIAL_BACKOFF_MILLIS,
+                    DEFAULT_RETRY_MAX_BACKOFF_MILLIS,
+                    List.of());
+        }
+
+        private static List<String> normalizeModelList(List<String> raw) {
+            if (raw == null || raw.isEmpty()) {
+                return List.of();
+            }
+            LinkedHashSet<String> cleaned = new LinkedHashSet<>();
+            for (String item : raw) {
+                if (item == null || item.isBlank()) {
+                    continue;
+                }
+                for (String token : item.split(",")) {
+                    String trimmed = token.trim();
+                    if (!trimmed.isEmpty()) {
+                        cleaned.add(trimmed);
+                    }
+                }
+            }
+            return cleaned.isEmpty() ? List.of() : List.copyOf(cleaned);
         }
     }
 

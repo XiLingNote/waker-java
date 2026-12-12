@@ -314,11 +314,10 @@ class JdbcRepositoriesIntegrationTest {
                         "th-1", "u-1", "{\"active\":true,\"objective\":\"Finish JDBC verification\"}"));
         assertEquals(
                 "Finish JDBC verification",
-                com.waker.storage.thread.ThreadMetaJsonHelper.extractActiveGoalObjective(
-                                threadMetaRepository
-                                        .findByIdAndUser("th-1", "u-1")
-                                        .orElseThrow()
-                                        .goalStateJson())
+                com.waker.storage.thread.ThreadMetaJsonHelper.extractActiveGoalObjective(threadMetaRepository
+                                .findByIdAndUser("th-1", "u-1")
+                                .orElseThrow()
+                                .goalStateJson())
                         .orElse(""));
         threadMetaRepository.create(new ThreadMetaRecord(
                 "th-2",

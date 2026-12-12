@@ -190,21 +190,20 @@ public final class WakerAguiRuntimeContextResolver implements AguiRuntimeContext
         String rawMode = scopeMap.get("mode") == null ? null : normalizeNullable(String.valueOf(scopeMap.get("mode")));
         String mode = rawMode == null ? "all" : rawMode.toLowerCase(Locale.ROOT);
         if (!ALLOWED_KNOWLEDGE_SCOPE_MODES.contains(mode)) {
-            log.debug("Ignoring unsupported forwardedProps.knowledgeScope.mode '{}' for threadId={}", rawMode, threadId);
+            log.debug(
+                    "Ignoring unsupported forwardedProps.knowledgeScope.mode '{}' for threadId={}", rawMode, threadId);
             return;
         }
 
         List<String> datasetIds = List.of();
         List<String> ownedProjectIds = List.of();
         if ("selected".equals(mode)) {
-            Object rawDatasets = scopeMap.containsKey("datasetIds")
-                    ? scopeMap.get("datasetIds")
-                    : scopeMap.get("dataset_ids");
+            Object rawDatasets =
+                    scopeMap.containsKey("datasetIds") ? scopeMap.get("datasetIds") : scopeMap.get("dataset_ids");
             datasetIds = extractSafeIdList(rawDatasets);
 
-            Object rawProjects = scopeMap.containsKey("projectIds")
-                    ? scopeMap.get("projectIds")
-                    : scopeMap.get("project_ids");
+            Object rawProjects =
+                    scopeMap.containsKey("projectIds") ? scopeMap.get("projectIds") : scopeMap.get("project_ids");
             List<String> candidateProjects = extractSafeIdList(rawProjects);
             if (!candidateProjects.isEmpty()) {
                 Set<String> validProjects = new LinkedHashSet<>();

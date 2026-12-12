@@ -106,9 +106,8 @@ public final class ScheduledTaskController {
         String name = body.containsKey("name") ? asString(body.get("name"), "name") : null;
         boolean hasThreadId = body.containsKey("thread_id");
         String threadId = hasThreadId ? asNullableString(body.get("thread_id"), "thread_id") : null;
-        String scheduleType = body.containsKey("schedule_type")
-                ? asString(body.get("schedule_type"), "schedule_type")
-                : null;
+        String scheduleType =
+                body.containsKey("schedule_type") ? asString(body.get("schedule_type"), "schedule_type") : null;
         String cronExpression = body.containsKey("cron_expression")
                 ? asNullableString(body.get("cron_expression"), "cron_expression")
                 : null;
@@ -134,8 +133,7 @@ public final class ScheduledTaskController {
         String prompt = body.containsKey("prompt") ? asString(body.get("prompt"), "prompt") : null;
 
         boolean hasStopCondition = body.containsKey("stop_condition");
-        String stopCondition =
-                hasStopCondition ? asNullableString(body.get("stop_condition"), "stop_condition") : null;
+        String stopCondition = hasStopCondition ? asNullableString(body.get("stop_condition"), "stop_condition") : null;
 
         boolean hasMaxRuns = body.containsKey("max_runs");
         Integer maxRuns = hasMaxRuns ? parseOptionalInteger(body.get("max_runs"), "max_runs") : null;
@@ -223,13 +221,14 @@ public final class ScheduledTaskController {
         String unit = (intervalUnit == null || intervalUnit.isBlank())
                 ? "seconds"
                 : intervalUnit.trim().toLowerCase(Locale.ROOT);
-        long multiplier = switch (unit) {
-            case "s", "sec", "second", "seconds" -> 1L;
-            case "m", "min", "minute", "minutes" -> 60L;
-            case "h", "hr", "hour", "hours" -> 3600L;
-            default -> throw new WakerException(
-                    ErrorCode.INVALID_ARGUMENT, "Unsupported interval_unit: " + intervalUnit);
-        };
+        long multiplier =
+                switch (unit) {
+                    case "s", "sec", "second", "seconds" -> 1L;
+                    case "m", "min", "minute", "minutes" -> 60L;
+                    case "h", "hr", "hour", "hours" -> 3600L;
+                    default -> throw new WakerException(
+                            ErrorCode.INVALID_ARGUMENT, "Unsupported interval_unit: " + intervalUnit);
+                };
         try {
             return Math.multiplyExact(intervalValue, multiplier);
         } catch (ArithmeticException ex) {

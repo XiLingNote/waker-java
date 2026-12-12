@@ -22,6 +22,9 @@ public final class ChannelCommands {
             "/memory",
             "/employees",
             "/employee",
+            "/approvals",
+            "/approve",
+            "/reject",
             "/help");
 
     private static final Pattern DIGEST_MARKER_PATTERN = Pattern.compile("\\[digest:([A-Za-z0-9._-]+)]");

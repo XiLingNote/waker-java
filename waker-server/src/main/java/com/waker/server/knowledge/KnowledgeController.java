@@ -47,13 +47,10 @@ public final class KnowledgeController {
             ObjectProvider<ProjectDocumentRepository> projectDocumentRepositoryProvider,
             ObjectProvider<CompositeKnowledgeGateway> knowledgeGatewayProvider,
             ObjectProvider<WakerKnowledgeProperties> knowledgePropertiesProvider) {
-        this.projectRepository =
-                projectRepositoryProvider == null ? null : projectRepositoryProvider.getIfAvailable();
-        this.projectDocumentRepository = projectDocumentRepositoryProvider == null
-                ? null
-                : projectDocumentRepositoryProvider.getIfAvailable();
-        this.knowledgeGateway =
-                knowledgeGatewayProvider == null ? null : knowledgeGatewayProvider.getIfAvailable();
+        this.projectRepository = projectRepositoryProvider == null ? null : projectRepositoryProvider.getIfAvailable();
+        this.projectDocumentRepository =
+                projectDocumentRepositoryProvider == null ? null : projectDocumentRepositoryProvider.getIfAvailable();
+        this.knowledgeGateway = knowledgeGatewayProvider == null ? null : knowledgeGatewayProvider.getIfAvailable();
         this.knowledgeProperties =
                 knowledgePropertiesProvider == null ? null : knowledgePropertiesProvider.getIfAvailable();
     }
@@ -71,8 +68,7 @@ public final class KnowledgeController {
             for (ProjectRecord project : userProjects) {
                 List<ProjectDocumentRecord> docs = projectDocumentRepository == null
                         ? List.of()
-                        : projectDocumentRepository.listActiveByProject(
-                                project.id(), userId, MAX_DOCS_PER_PROJECT, 0);
+                        : projectDocumentRepository.listActiveByProject(project.id(), userId, MAX_DOCS_PER_PROJECT, 0);
                 int docCount = projectDocumentRepository == null
                         ? docs.size()
                         : projectDocumentRepository.countActiveByProject(project.id(), userId);
@@ -89,7 +85,9 @@ public final class KnowledgeController {
                     docMap.put("size_bytes", doc.sizeBytes());
                     docMap.put("mime_type", doc.mimeType());
                     docMap.put("summary", doc.summary());
-                    docMap.put("updated_at", doc.updatedAt() != null ? doc.updatedAt().toString() : null);
+                    docMap.put(
+                            "updated_at",
+                            doc.updatedAt() != null ? doc.updatedAt().toString() : null);
                     docItems.add(docMap);
                 }
 
@@ -106,7 +104,9 @@ public final class KnowledgeController {
                 projMap.put("description", project.description());
                 projMap.put("document_count", docCount);
                 projMap.put("documents", docItems);
-                projMap.put("updated_at", project.updatedAt() != null ? project.updatedAt().toString() : null);
+                projMap.put(
+                        "updated_at",
+                        project.updatedAt() != null ? project.updatedAt().toString() : null);
                 projectEntries.add(projMap);
             }
         }
@@ -126,9 +126,8 @@ public final class KnowledgeController {
             String typeKey = provider.providerType() == null
                     ? "custom"
                     : provider.providerType().layerKey();
-            List<String> caps = provider.capabilities().operations().stream()
-                    .sorted()
-                    .toList();
+            List<String> caps =
+                    provider.capabilities().operations().stream().sorted().toList();
 
             Map<String, Object> provMap = new LinkedHashMap<>();
             provMap.put("name", provider.providerName());
@@ -148,7 +147,9 @@ public final class KnowledgeController {
                                 KnowledgeContracts.KnowledgeScope.ofUser(userId), 1, DEFAULT_CATALOG_PAGE_SIZE, search);
                         if (page != null && page.items() != null) {
                             for (KnowledgeContracts.RetrievalCatalogItem item : page.items()) {
-                                if (item == null || item.id() == null || item.id().isBlank()) {
+                                if (item == null
+                                        || item.id() == null
+                                        || item.id().isBlank()) {
                                     continue;
                                 }
                                 Map<String, Object> ds = toDatasetMap(

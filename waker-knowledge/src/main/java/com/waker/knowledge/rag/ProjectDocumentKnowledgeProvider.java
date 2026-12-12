@@ -85,8 +85,7 @@ public final class ProjectDocumentKnowledgeProvider implements KnowledgeProvider
             if (projectRepository != null) {
                 ProjectRecord project = projectRepository
                         .findById(projectId)
-                        .orElseThrow(
-                                () -> new WakerException(ErrorCode.NOT_FOUND, "Project not found: " + projectId));
+                        .orElseThrow(() -> new WakerException(ErrorCode.NOT_FOUND, "Project not found: " + projectId));
                 if (!Objects.equals(userId, project.userId())) {
                     throw new WakerException(
                             ErrorCode.FORBIDDEN, "Cross-project document access denied for projectId=" + projectId);

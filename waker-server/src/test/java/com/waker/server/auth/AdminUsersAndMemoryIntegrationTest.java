@@ -74,16 +74,19 @@ class AdminUsersAndMemoryIntegrationTest {
         // 1. Initialize admin & register regular user
         MvcResult initRes = mockMvc.perform(post("/api/auth/initialize")
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"rootadmin\",\"email\":\"root@local\",\"password\":\"AdminPass123!\"}"))
+                        .content(
+                                "{\"username\":\"rootadmin\",\"email\":\"root@local\",\"password\":\"AdminPass123!\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
         JsonNode initJson = objectMapper.readTree(initRes.getResponse().getContentAsString());
         String adminToken = initJson.get("access_token").asText();
         String adminId = initJson.get("user").get("id").asText();
 
-        MvcResult regRes = mockMvc.perform(post("/api/auth/register")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"member1\",\"email\":\"member1@local\",\"password\":\"MemberPass123!\"}"))
+        MvcResult regRes = mockMvc.perform(
+                        post("/api/auth/register")
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"username\":\"member1\",\"email\":\"member1@local\",\"password\":\"MemberPass123!\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
         JsonNode regJson = objectMapper.readTree(regRes.getResponse().getContentAsString());
@@ -165,31 +168,42 @@ class AdminUsersAndMemoryIntegrationTest {
                 .asText();
 
         // 7. Memory export / import (merge & replace + validation) / clear
-        mockMvc.perform(post("/api/memory")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"agent_name\":\"default\",\"fact_text\":\"Use Simplified Chinese in replies\",\"confidence\":0.92}"))
+        mockMvc.perform(
+                        post("/api/memory")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"agent_name\":\"default\",\"fact_text\":\"Use Simplified Chinese in replies\",\"confidence\":0.92}"))
                 .andExpect(status().isOk());
-        mockMvc.perform(post("/api/memory")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"agent_name\":\"coder\",\"fact_text\":\"Never use synchronized with virtual threads\",\"confidence\":0.95}"))
+        mockMvc.perform(
+                        post("/api/memory")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"agent_name\":\"coder\",\"fact_text\":\"Never use synchronized with virtual threads\",\"confidence\":0.95}"))
                 .andExpect(status().isOk());
-        mockMvc.perform(post("/api/memory")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + freshMemberToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"agent_name\":\"default\",\"fact_text\":\"Member private memory\",\"confidence\":0.88}"))
+        mockMvc.perform(
+                        post("/api/memory")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + freshMemberToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"agent_name\":\"default\",\"fact_text\":\"Member private memory\",\"confidence\":0.88}"))
                 .andExpect(status().isOk());
 
         // Export admin global memories across all agents
-        MvcResult exportRes = mockMvc.perform(get("/api/memory/export")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
+        MvcResult exportRes = mockMvc.perform(
+                        get("/api/memory/export").header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.version").value(1))
                 .andExpect(jsonPath("$.count").value(2))
                 .andExpect(jsonPath("$.items", hasSize(2)))
                 .andReturn();
-        assertEquals(2, objectMapper.readTree(exportRes.getResponse().getContentAsString()).get("count").asInt());
+        assertEquals(
+                2,
+                objectMapper
+                        .readTree(exportRes.getResponse().getContentAsString())
+                        .get("count")
+                        .asInt());
 
         // Validation error (secret & invalid mode) fails without deleting existing items
         mockMvc.perform(post("/api/memory/import")
@@ -197,21 +211,24 @@ class AdminUsersAndMemoryIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"mode\":\"invalid\",\"items\":[{\"fact_text\":\"ok\"}]}"))
                 .andExpect(status().isBadRequest());
-        mockMvc.perform(post("/api/memory/import")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"mode\":\"replace\",\"items\":[{\"fact_text\":\"API key sk-live-secret123456789\"}]}"))
+        mockMvc.perform(
+                        post("/api/memory/import")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        "{\"mode\":\"replace\",\"items\":[{\"fact_text\":\"API key sk-live-secret123456789\"}]}"))
                 .andExpect(status().isBadRequest());
         mockMvc.perform(get("/api/memory/export").header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.count").value(2));
 
         // Merge import
-        mockMvc.perform(post("/api/memory/import")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(
-                                """
+        mockMvc.perform(
+                        post("/api/memory/import")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
                                 {
                                   "mode": "merge",
                                   "items": [
@@ -226,11 +243,12 @@ class AdminUsersAndMemoryIntegrationTest {
                 .andExpect(jsonPath("$.total_count").value(3));
 
         // Replace import
-        mockMvc.perform(post("/api/memory/import")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(
-                                """
+        mockMvc.perform(
+                        post("/api/memory/import")
+                                .header(HttpHeaders.AUTHORIZATION, "Bearer " + adminToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
                                 {
                                   "mode": "replace",
                                   "items": [

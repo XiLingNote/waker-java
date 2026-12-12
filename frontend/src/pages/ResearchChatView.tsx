@@ -70,6 +70,7 @@ import { StatusBadge, formatBytes, formatTime } from '../components/StatusBadge'
 import { SubagentBatchDrawer } from '../components/SubagentBatchDrawer';
 import { ThreadShareModal } from '../components/ThreadShareModal';
 import { useToast } from '../components/ToastProvider';
+import { formatAguiExecutionError } from '../utils/llmErrorFormatting';
 import {
   DEFAULT_KNOWLEDGE_SCOPE,
   buildPromptForQueuedMessage,
@@ -1264,7 +1265,7 @@ export function ResearchChatView({
           appendMessage({
             id: `err-${Date.now()}`,
             role: 'system',
-            content: `执行异常：${finalState.error}`,
+            content: formatAguiExecutionError(finalState.error),
             runId: finalState.runId,
             durationMs: elapsedMs,
             ts: new Date().toISOString(),

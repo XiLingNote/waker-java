@@ -58,7 +58,8 @@ public final class WakerSessionContextHook implements Hook {
     static final String CTX_KEY_RUN_INPUT_ESTIMATED_TOKENS = "waker.run.inputEstimatedTokens";
     static final String PRE_OUTPUTS_SNAPSHOT_KEY = "waker.workspace.preOutputsSnapshot";
     private static final int MAX_ERROR_MESSAGE_CHARS = 2000;
-    private static final Set<String> OUTPUT_PRODUCING_TOOLS = Set.of("write_file", "edit_file", "bash");
+    private static final Set<String> OUTPUT_PRODUCING_TOOLS =
+            Set.of("write_file", "edit_file", "bash", "generate_image");
     private static final Set<String> ALLOWED_MODES = Set.of("flash", "thinking", "pro", "ultra");
     private static final Set<String> ALLOWED_REASONING_EFFORTS = Set.of("minimal", "low", "medium", "high");
     private static final Set<String> ALLOWED_KNOWLEDGE_SCOPE_MODES = Set.of("all", "disabled", "selected");
@@ -345,7 +346,8 @@ public final class WakerSessionContextHook implements Hook {
             runtimeContext.put(CTX_KEY_RUN_USAGE_ACCUMULATOR, new RunUsageAccumulator());
             runtimeContext.put(CTX_KEY_RUN_STARTED_AT, Instant.now());
             if (reusingAfterCompleted || !hasText(resolveRunId(runtimeContext))) {
-                String generated = "run-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+                String generated =
+                        "run-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
                 runtimeContext.put(CTX_KEY_RUN_ID, generated);
             }
         } else {
@@ -353,7 +355,8 @@ public final class WakerSessionContextHook implements Hook {
                 runtimeContext.put(CTX_KEY_RUN_STARTED_AT, Instant.now());
             }
             if (!hasText(resolveRunId(runtimeContext))) {
-                String generated = "run-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+                String generated =
+                        "run-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
                 runtimeContext.put(CTX_KEY_RUN_ID, generated);
             }
         }
@@ -431,7 +434,8 @@ public final class WakerSessionContextHook implements Hook {
                 long estIn = runtimeContext.get(CTX_KEY_RUN_INPUT_ESTIMATED_TOKENS) instanceof Number n
                         ? Math.max(0L, n.longValue())
                         : 0L;
-                long estOut = finalMsg != null ? RunUsageAccumulator.estimateTokensForBlocks(finalMsg.getContent()) : 0L;
+                long estOut =
+                        finalMsg != null ? RunUsageAccumulator.estimateTokensForBlocks(finalMsg.getContent()) : 0L;
                 if (estIn > 0L || estOut > 0L) {
                     acc.recordLlmCall(resolveModelName(runtimeContext, acc), estIn, estOut, 0L, estIn + estOut, true);
                 }
@@ -547,8 +551,7 @@ public final class WakerSessionContextHook implements Hook {
         return Optional.of(sb.toString());
     }
 
-    private Optional<String> resolveActiveGoalObjective(
-            String threadId, String userId, RuntimeContext runtimeContext) {
+    private Optional<String> resolveActiveGoalObjective(String threadId, String userId, RuntimeContext runtimeContext) {
         if (threadGoalProvider != null) {
             try {
                 Optional<String> fromProvider = threadGoalProvider.resolveActiveGoalObjective(threadId, userId);
@@ -587,8 +590,7 @@ public final class WakerSessionContextHook implements Hook {
         if (mode != null) {
             sb.append("<execution_mode mode=\"").append(mode).append("\">\n");
             switch (mode) {
-                case "flash" -> sb.append(
-                        "Execution Tier: Flash（闪速模式）。直接高效响应用户核心问题，保持结论简洁明了，避免冗长铺垫与不必要的工具往返。");
+                case "flash" -> sb.append("Execution Tier: Flash（闪速模式）。直接高效响应用户核心问题，保持结论简洁明了，避免冗长铺垫与不必要的工具往返。");
                 case "thinking" -> sb.append(
                         "Execution Tier: Thinking（深度思考模式）。先系统分析问题背景、关键逻辑与边界条件，再给出严谨清晰的解答，在响应效率与准确性之间取得平衡。");
                 case "pro" -> sb.append(
@@ -604,13 +606,14 @@ public final class WakerSessionContextHook implements Hook {
             if (mode != null) {
                 sb.append("\n");
             }
-            String effortHint = switch (effort) {
-                case "minimal" -> "minimal（最低：检索 + 直接输出）";
-                case "low" -> "low（低：简单逻辑校验 + 浅层推演）";
-                case "medium" -> "medium（中：多层逻辑分析 + 基础验证）";
-                case "high" -> "high（高：全维度逻辑推演 + 多路径验证 + 反推校验）";
-                default -> effort;
-            };
+            String effortHint =
+                    switch (effort) {
+                        case "minimal" -> "minimal（最低：检索 + 直接输出）";
+                        case "low" -> "low（低：简单逻辑校验 + 浅层推演）";
+                        case "medium" -> "medium（中：多层逻辑分析 + 基础验证）";
+                        case "high" -> "high（高：全维度逻辑推演 + 多路径验证 + 反推校验）";
+                        default -> effort;
+                    };
             sb.append("Reasoning Depth Guidance (local prompt context only): ")
                     .append(effortHint)
                     .append("。");
@@ -648,14 +651,16 @@ public final class WakerSessionContextHook implements Hook {
         sb.append("<knowledge_scope mode=\"").append(mode).append("\">\n");
         if ("disabled".equals(mode)) {
             sb.append("Knowledge Retrieval Policy: DISABLED for this conversation turn.\n");
-            sb.append("Do NOT call knowledge_search or retrieve from enterprise knowledge bases or project document libraries. ");
+            sb.append(
+                    "Do NOT call knowledge_search or retrieve from enterprise knowledge bases or project document libraries. ");
             sb.append("Answer using only the current conversation context and your general knowledge.");
         } else {
             List<String> cleanProjects = sanitizeIds(projectIds);
             List<String> cleanDatasets = sanitizeIds(datasetIds);
             sb.append("Knowledge Retrieval Policy: SELECTED scope only.\n");
             if (cleanProjects.isEmpty() && cleanDatasets.isEmpty()) {
-                sb.append("No project libraries or external datasets are selected; do not retrieve from outside sources.");
+                sb.append(
+                        "No project libraries or external datasets are selected; do not retrieve from outside sources.");
             } else {
                 sb.append("Restrict any knowledge_search retrieval strictly to the authorized sources below:\n");
                 if (!cleanProjects.isEmpty()) {
@@ -693,15 +698,13 @@ public final class WakerSessionContextHook implements Hook {
                 mode = String.valueOf(scopeMap.get("mode"));
             }
             if (datasetIds.isEmpty()) {
-                Object ds = scopeMap.containsKey("datasetIds")
-                        ? scopeMap.get("datasetIds")
-                        : scopeMap.get("dataset_ids");
+                Object ds =
+                        scopeMap.containsKey("datasetIds") ? scopeMap.get("datasetIds") : scopeMap.get("dataset_ids");
                 datasetIds = extractStringList(ds);
             }
             if (projectIds.isEmpty()) {
-                Object ps = scopeMap.containsKey("projectIds")
-                        ? scopeMap.get("projectIds")
-                        : scopeMap.get("project_ids");
+                Object ps =
+                        scopeMap.containsKey("projectIds") ? scopeMap.get("projectIds") : scopeMap.get("project_ids");
                 projectIds = extractStringList(ps);
             }
         }

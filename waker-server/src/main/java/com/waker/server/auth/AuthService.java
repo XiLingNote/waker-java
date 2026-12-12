@@ -34,13 +34,7 @@ public final class AuthService {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     public static final Set<String> ALLOWED_PREFERENCE_KEYS = Set.of(
-            "notification_enabled",
-            "model_name",
-            "mode",
-            "reasoning_effort",
-            "locale",
-            "workspace_mode",
-            "theme");
+            "notification_enabled", "model_name", "mode", "reasoning_effort", "locale", "workspace_mode", "theme");
 
     private static final Set<String> ALLOWED_AGENT_MODES = Set.of("flash", "thinking", "pro", "ultra");
     private static final Set<String> ALLOWED_WORKSPACE_MODES = Set.of("console", "research");
@@ -188,7 +182,8 @@ public final class AuthService {
         try {
             UserRecord target = userRepository
                     .findById(normalizedTargetId)
-                    .orElseThrow(() -> new WakerException(ErrorCode.NOT_FOUND, "User not found: " + normalizedTargetId));
+                    .orElseThrow(
+                            () -> new WakerException(ErrorCode.NOT_FOUND, "User not found: " + normalizedTargetId));
             if (!active) {
                 if (Objects.equals(actor.userId(), target.id())) {
                     throw new WakerException(ErrorCode.CONFLICT, "Cannot disable your own account");

@@ -56,11 +56,10 @@ public final class SubagentBatchController {
         String validThreadId = threadWorkspaceAccessService.validateThreadId(threadId);
         threadWorkspaceAccessService.checkReadableIfExists(validThreadId, user.userId());
 
-        List<Map<String, Object>> batches = batchService
-                .listBatches(user.userId(), validThreadId, limit, offset)
-                .stream()
-                .map(view -> toBatchMap(view, false))
-                .toList();
+        List<Map<String, Object>> batches =
+                batchService.listBatches(user.userId(), validThreadId, limit, offset).stream()
+                        .map(view -> toBatchMap(view, false))
+                        .toList();
         return Map.of("batches", batches, "total", batches.size());
     }
 
@@ -152,8 +151,9 @@ public final class SubagentBatchController {
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MEDIA_TYPE_NDJSON);
-        headers.setContentDisposition(
-                ContentDisposition.attachment().filename(safeFile, StandardCharsets.UTF_8).build());
+        headers.setContentDisposition(ContentDisposition.attachment()
+                .filename(safeFile, StandardCharsets.UTF_8)
+                .build());
         return ResponseEntity.ok().headers(headers).body(jsonl.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -175,7 +175,11 @@ public final class SubagentBatchController {
         map.put("created_at", view.batch().createdAt());
         map.put("updated_at", view.batch().updatedAt());
         if (includeItems) {
-            map.put("items", view.items().stream().map(SubagentBatchController::toItemMap).toList());
+            map.put(
+                    "items",
+                    view.items().stream()
+                            .map(SubagentBatchController::toItemMap)
+                            .toList());
         }
         return map;
     }

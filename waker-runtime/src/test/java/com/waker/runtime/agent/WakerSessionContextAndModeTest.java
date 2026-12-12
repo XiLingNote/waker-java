@@ -102,8 +102,7 @@ class WakerSessionContextAndModeTest {
             return new PriorityGuardedModel(delegate, limiter, 2000L, true, LlmMetricsRecorder.noop(limiter));
         };
 
-        WakerRuntimeProperties properties =
-                new WakerRuntimeProperties(tempDir.toString(), "default-base-model", 4);
+        WakerRuntimeProperties properties = new WakerRuntimeProperties(tempDir.toString(), "default-base-model", 4);
 
         try (DigitalEmployeeAgentFactory factory = new DigitalEmployeeAgentFactory(
                 registry,
@@ -148,8 +147,7 @@ class WakerSessionContextAndModeTest {
         InMemoryDigitalEmployeeRegistry registry = new InMemoryDigitalEmployeeRegistry();
         PriorityLlmLimiter limiter = new PriorityLlmLimiter(4);
         CopyOnWriteArrayList<String> capturedSystemPrompts = new CopyOnWriteArrayList<>();
-        AtomicReference<String> activeGoalRef =
-                new AtomicReference<>("完成 Q4 竞品功能矩阵，并附带引用来源与可执行建议");
+        AtomicReference<String> activeGoalRef = new AtomicReference<>("完成 Q4 竞品功能矩阵，并附带引用来源与可执行建议");
 
         WakerLlmModelFactory modelFactory = modelName -> {
             Model delegate = new Model() {
@@ -162,7 +160,8 @@ class WakerSessionContextAndModeTest {
                             .orElse("");
                     capturedSystemPrompts.add(sys);
                     return Flux.just(ChatResponse.builder()
-                            .content(List.of(TextBlock.builder().text("goal-turn-ok").build()))
+                            .content(List.of(
+                                    TextBlock.builder().text("goal-turn-ok").build()))
                             .finishReason("stop")
                             .build());
                 }
@@ -175,8 +174,7 @@ class WakerSessionContextAndModeTest {
             return new PriorityGuardedModel(delegate, limiter, 2000L, true, LlmMetricsRecorder.noop(limiter));
         };
 
-        WakerRuntimeProperties properties =
-                new WakerRuntimeProperties(tempDir.toString(), "goal-test-model", 4);
+        WakerRuntimeProperties properties = new WakerRuntimeProperties(tempDir.toString(), "goal-test-model", 4);
         ThreadGoalProvider goalProvider =
                 (threadId, userId) -> Optional.ofNullable(activeGoalRef.get()).filter(s -> !s.isBlank());
 
@@ -231,7 +229,9 @@ class WakerSessionContextAndModeTest {
                 public Flux<ChatResponse> stream(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
                     if (Boolean.TRUE.equals(emitProviderUsage.get())) {
                         return Flux.just(ChatResponse.builder()
-                                .content(List.of(TextBlock.builder().text("provider-reported-ok").build()))
+                                .content(List.of(TextBlock.builder()
+                                        .text("provider-reported-ok")
+                                        .build()))
                                 .usage(new ChatUsage(320, 80, 100, 0.25))
                                 .finishReason("stop")
                                 .build());
@@ -252,8 +252,7 @@ class WakerSessionContextAndModeTest {
             return new PriorityGuardedModel(delegate, limiter, 2000L, true, LlmMetricsRecorder.noop(limiter));
         };
 
-        WakerRuntimeProperties properties =
-                new WakerRuntimeProperties(tempDir.toString(), "gemini-3.5-flash-lite", 4);
+        WakerRuntimeProperties properties = new WakerRuntimeProperties(tempDir.toString(), "gemini-3.5-flash-lite", 4);
 
         try (DigitalEmployeeAgentFactory factory = new DigitalEmployeeAgentFactory(
                 registry,

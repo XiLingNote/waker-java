@@ -116,11 +116,7 @@ public class JdbcSubagentBatchRepository implements SubagentBatchRepository {
             return Optional.empty();
         }
         return jdbcTemplate
-                .query(
-                        "SELECT * FROM subagent_batches WHERE id = ? AND user_id = ?",
-                        BATCH_MAPPER,
-                        batchId,
-                        userId)
+                .query("SELECT * FROM subagent_batches WHERE id = ? AND user_id = ?", BATCH_MAPPER, batchId, userId)
                 .stream()
                 .findFirst();
     }

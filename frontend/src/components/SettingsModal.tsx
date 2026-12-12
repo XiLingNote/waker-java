@@ -19,6 +19,7 @@ import {
   LayoutGrid,
   Monitor,
   Moon,
+  MessageSquareReply,
   Palette,
   Plus,
   QrCode,
@@ -62,6 +63,7 @@ import {
   readStoredThemePreference,
   type LocalePreference,
 } from '../utils/settingsHelpers';
+import { DwsPersonalAssistantPanel } from './DwsPersonalAssistantPanel';
 import { StatusBadge, formatTime } from './StatusBadge';
 import { useToast } from './ToastProvider';
 
@@ -78,6 +80,7 @@ export type SettingsTabKey =
   | 'appearance'
   | 'notification'
   | 'channels'
+  | 'dws'
   | 'memory'
   | 'subagents'
   | 'about'
@@ -121,6 +124,12 @@ const ALL_TABS: SettingsNavDef[] = [
   { key: 'appearance', label: '外观', desc: '主题模式、语言与默认启动台', icon: Palette },
   { key: 'notification', label: '通知', desc: '浏览器桌面完成通知与测试', icon: Bell },
   { key: 'channels', label: 'IM 渠道', desc: '钉钉 / 微信 Stream 与 /connect 绑定', icon: Radio },
+  {
+    key: 'dws',
+    label: '个人钉钉 (DWS)',
+    desc: '个人 DWS 授权、消息接管与自动回复',
+    icon: MessageSquareReply,
+  },
   { key: 'memory', label: '记忆管理', desc: '统计摘要、JSON 备份导入导出与清空', icon: Brain },
   { key: 'subagents', label: '子智能体', desc: '数字员工目录、工具策略与快捷编辑', icon: Users },
   { key: 'about', label: '关于', desc: 'Waker Java 版本、AgentScope 与健康状态', icon: Info },
@@ -344,7 +353,7 @@ export function SettingsModal({
   } = useQuery({
     queryKey: ['employees'],
     queryFn: () => wakerApi.listEmployees(),
-    enabled: open && activeTab === 'subagents',
+    enabled: open && (activeTab === 'subagents' || activeTab === 'dws'),
   });
 
   // 同步钉钉凭据回显
@@ -1928,6 +1937,8 @@ export function SettingsModal({
             )}
 
             {/* 7. 记忆管理 */}
+            {activeTab === 'dws' && <DwsPersonalAssistantPanel employees={employees} />}
+
             {activeTab === 'memory' && (
               <div className="space-y-5 text-xs">
                 <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">

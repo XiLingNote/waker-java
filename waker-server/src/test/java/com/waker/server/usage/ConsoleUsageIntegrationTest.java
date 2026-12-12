@@ -97,7 +97,8 @@ class ConsoleUsageIntegrationTest {
                         .content("{\"username\":\"usage_bob\",\"email\":\"ub@local\",\"password\":\"StrongPass1!\"}"))
                 .andExpect(status().isOk())
                 .andReturn();
-        String bobToken = objectMapper.readTree(bobRes.getResponse().getContentAsString())
+        String bobToken = objectMapper
+                .readTree(bobRes.getResponse().getContentAsString())
                 .get("access_token")
                 .asText();
 
@@ -233,8 +234,7 @@ class ConsoleUsageIntegrationTest {
                 .andExpect(jsonPath("$.totals.total_tokens").value(3250))
                 .andExpect(jsonPath("$.context_tokens").value(greaterThan(0)));
 
-        mockMvc.perform(get("/api/threads/thr-usage-1/usage")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
+        mockMvc.perform(get("/api/threads/thr-usage-1/usage").header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
                 .andExpect(status().isNotFound());
 
         // 6. Verify GET /api/threads/{threadId}/changes: added, modified diff, sensitive ignored, large skipped
@@ -289,11 +289,9 @@ class ConsoleUsageIntegrationTest {
         assertEquals("file_too_large", hugeChange.get("skipped_reason").asText());
 
         // Cross-user isolation & invalid threadId traversal guard
-        mockMvc.perform(get("/api/threads/thr-usage-1/changes")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
+        mockMvc.perform(get("/api/threads/thr-usage-1/changes").header(HttpHeaders.AUTHORIZATION, "Bearer " + bobToken))
                 .andExpect(status().isNotFound());
-        mockMvc.perform(get("/api/threads/..bad..id/changes")
-                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+        mockMvc.perform(get("/api/threads/..bad..id/changes").header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", containsString("Invalid threadId")));
     }

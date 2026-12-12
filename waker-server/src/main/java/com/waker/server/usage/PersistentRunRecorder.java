@@ -117,7 +117,9 @@ public final class PersistentRunRecorder implements RunRecorder {
         }
         ModelCatalogService catalog =
                 modelCatalogServiceProvider == null ? null : modelCatalogServiceProvider.getIfAvailable();
-        if (catalog != null && catalog.defaultModel() != null && !catalog.defaultModel().isBlank()) {
+        if (catalog != null
+                && catalog.defaultModel() != null
+                && !catalog.defaultModel().isBlank()) {
             return catalog.defaultModel().trim();
         }
         return "default";

@@ -180,11 +180,10 @@ class ToolApprovalRepositoryTest {
         repo.create(approvedForRevoke);
         assertEquals(0, repo.revokeApprovedBySession("sess-empty", "user-1", "user-1", "reset", now.plusSeconds(30)));
         assertEquals(
-                0, repo.revokeApprovedBySession("sess-revoke", "other-user", "other-user", "reset", now.plusSeconds(30)));
-        assertEquals(
-                1, repo.revokeApprovedBySession("sess-revoke", "user-1", "user-1", "reset", now.plusSeconds(31)));
+                0,
+                repo.revokeApprovedBySession("sess-revoke", "other-user", "other-user", "reset", now.plusSeconds(30)));
+        assertEquals(1, repo.revokeApprovedBySession("sess-revoke", "user-1", "user-1", "reset", now.plusSeconds(31)));
         assertEquals("revoked", repo.findById("apr-grant-1").orElseThrow().status());
-        assertEquals(
-                0, repo.revokeApprovedBySession("sess-revoke", "user-1", "user-1", "reset", now.plusSeconds(32)));
+        assertEquals(0, repo.revokeApprovedBySession("sess-revoke", "user-1", "user-1", "reset", now.plusSeconds(32)));
     }
 }

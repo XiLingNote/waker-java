@@ -79,8 +79,10 @@ class KnowledgeAndSubagentBatchIntegrationTest {
 
     @DynamicPropertySource
     static void registerProps(DynamicPropertyRegistry registry) {
-        registry.add("waker.workspace.data-dir", () -> tempDir.resolve("workspace-data").toString());
-        registry.add("waker.runtime.workspace-root", () -> tempDir.resolve("runtime-ws").toString());
+        registry.add("waker.workspace.data-dir", () -> tempDir.resolve("workspace-data")
+                .toString());
+        registry.add("waker.runtime.workspace-root", () -> tempDir.resolve("runtime-ws")
+                .toString());
     }
 
     @Autowired
@@ -98,7 +100,10 @@ class KnowledgeAndSubagentBatchIntegrationTest {
                 .andExpect(status().isOk())
                 .andReturn();
         String ownerAuth = "Bearer "
-                + objectMapper.readTree(init.getResponse().getContentAsString()).get("access_token").asText();
+                + objectMapper
+                        .readTree(init.getResponse().getContentAsString())
+                        .get("access_token")
+                        .asText();
 
         MvcResult regOther = mockMvc.perform(post("/api/auth/register")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -106,7 +111,10 @@ class KnowledgeAndSubagentBatchIntegrationTest {
                 .andExpect(status().isOk())
                 .andReturn();
         String otherAuth = "Bearer "
-                + objectMapper.readTree(regOther.getResponse().getContentAsString()).get("access_token").asText();
+                + objectMapper
+                        .readTree(regOther.getResponse().getContentAsString())
+                        .get("access_token")
+                        .asText();
 
         // 2. Create two projects for owner and one private project for other user
         String projAId = createProject(ownerAuth, "Alpha Research", "Alpha docs");
@@ -131,11 +139,12 @@ class KnowledgeAndSubagentBatchIntegrationTest {
 
         // 4. Create an employee with knowledge tool enabled
         String empId = "kb-scope-researcher";
-        mockMvc.perform(post("/api/employees")
-                        .header(HttpHeaders.AUTHORIZATION, ownerAuth)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(
-                                """
+        mockMvc.perform(
+                        post("/api/employees")
+                                .header(HttpHeaders.AUTHORIZATION, ownerAuth)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
                                 {
                                   "id": "kb-scope-researcher",
                                   "name": "KB Scope Researcher",
@@ -148,7 +157,8 @@ class KnowledgeAndSubagentBatchIntegrationTest {
                                 """))
                 .andExpect(status().isCreated());
 
-        // 5a. AG-UI with forwardedProps.knowledgeScope.mode=disabled injects disabled guardrail & blocks knowledge_search
+        // 5a. AG-UI with forwardedProps.knowledgeScope.mode=disabled injects disabled guardrail & blocks
+        // knowledge_search
         String disabledBody =
                 """
                 {
@@ -196,17 +206,19 @@ class KnowledgeAndSubagentBatchIntegrationTest {
         String selectedSse = executeAguiSsePost("/agui/run/" + empId, ownerAuth, selectedBody);
         assertTrue(selectedSse.contains("SCOPE_SYS_SELECTED"), "Expected selected prompt constraint: " + selectedSse);
         assertTrue(selectedSse.contains("alpha-latency-spec.md"), "Expected Alpha doc hit: " + selectedSse);
-        assertTrue(!selectedSse.contains("beta-latency-spec.md"), "Unselected Beta doc must not appear: " + selectedSse);
+        assertTrue(
+                !selectedSse.contains("beta-latency-spec.md"), "Unselected Beta doc must not appear: " + selectedSse);
         assertTrue(!selectedSse.contains("foreign-spec.md"), "Non-owned project doc must not appear: " + selectedSse);
 
         // 6. Subagent Batch full lifecycle via REST endpoints
         String batchThreadId = "thr-batch-e2e";
         FLAKY_SUBAGENT_ATTEMPTS.set(0);
-        MvcResult createBatchRes = mockMvc.perform(post("/api/threads/" + batchThreadId + "/subagent-batches")
-                        .header(HttpHeaders.AUTHORIZATION, ownerAuth)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(
-                                """
+        MvcResult createBatchRes = mockMvc.perform(
+                        post("/api/threads/" + batchThreadId + "/subagent-batches")
+                                .header(HttpHeaders.AUTHORIZATION, ownerAuth)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content(
+                                        """
                                 {
                                   "title": "Q4 Multi-Angle Research",
                                   "max_concurrency": 2,
@@ -259,8 +271,9 @@ class KnowledgeAndSubagentBatchIntegrationTest {
                 .andExpect(jsonPath("$.batches[0].status").value("completed"));
 
         // Export JSONL
-        MvcResult exportRes = mockMvc.perform(get("/api/threads/" + batchThreadId + "/subagent-batches/" + batchId + "/export")
-                        .header(HttpHeaders.AUTHORIZATION, ownerAuth))
+        MvcResult exportRes = mockMvc.perform(
+                        get("/api/threads/" + batchThreadId + "/subagent-batches/" + batchId + "/export")
+                                .header(HttpHeaders.AUTHORIZATION, ownerAuth))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.CONTENT_DISPOSITION, containsString(".jsonl")))
                 .andReturn();
@@ -280,11 +293,14 @@ class KnowledgeAndSubagentBatchIntegrationTest {
         MvcResult res = mockMvc.perform(post("/api/projects")
                         .header(HttpHeaders.AUTHORIZATION, auth)
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content(objectMapper.writeValueAsString(Map.of(
-                                "name", name, "description", description, "instructions", ""))))
+                        .content(objectMapper.writeValueAsString(
+                                Map.of("name", name, "description", description, "instructions", ""))))
                 .andExpect(status().isCreated())
                 .andReturn();
-        return objectMapper.readTree(res.getResponse().getContentAsString()).get("id").asText();
+        return objectMapper
+                .readTree(res.getResponse().getContentAsString())
+                .get("id")
+                .asText();
     }
 
     private void uploadProjectDoc(String auth, String projectId, String filename, String text) throws Exception {
@@ -311,7 +327,8 @@ class KnowledgeAndSubagentBatchIntegrationTest {
             }
             Thread.sleep(40);
         }
-        assertEquals(expectedStatus, latest == null ? null : latest.get("status").asText());
+        assertEquals(
+                expectedStatus, latest == null ? null : latest.get("status").asText());
         return latest;
     }
 
@@ -339,9 +356,8 @@ class KnowledgeAndSubagentBatchIntegrationTest {
         WakerLlmModelFactory stubWave5LlmModelFactory(
                 PriorityLlmLimiter limiter, WakerRuntimeProperties runtimeProperties) {
             return modelName -> {
-                String resolved = (modelName == null || modelName.isBlank())
-                        ? runtimeProperties.defaultModel()
-                        : modelName;
+                String resolved =
+                        (modelName == null || modelName.isBlank()) ? runtimeProperties.defaultModel() : modelName;
                 Model delegate = new Model() {
                     @Override
                     public Flux<ChatResponse> stream(
@@ -357,10 +373,11 @@ class KnowledgeAndSubagentBatchIntegrationTest {
                         String toolResult = messages.stream()
                                 .flatMap(m -> m.getContent().stream())
                                 .filter(ToolResultBlock.class::isInstance)
-                                .map(b -> ((ToolResultBlock) b).getOutput().stream()
-                                        .filter(TextBlock.class::isInstance)
-                                        .map(tb -> ((TextBlock) tb).getText())
-                                        .reduce("", (x, y) -> x + y))
+                                .map(b -> ((ToolResultBlock) b)
+                                        .getOutput().stream()
+                                                .filter(TextBlock.class::isInstance)
+                                                .map(tb -> ((TextBlock) tb).getText())
+                                                .reduce("", (x, y) -> x + y))
                                 .reduce("", (a, b) -> a + "\n" + b);
 
                         if (userText.contains("BATCH_TASK_FLAKY")) {
@@ -404,7 +421,9 @@ class KnowledgeAndSubagentBatchIntegrationTest {
                         }
                         reply.append("KB_RESULT:").append(toolResult.trim());
                         return Flux.just(ChatResponse.builder()
-                                .content(List.of(TextBlock.builder().text(reply.toString()).build()))
+                                .content(List.of(TextBlock.builder()
+                                        .text(reply.toString())
+                                        .build()))
                                 .finishReason("stop")
                                 .build());
                     }

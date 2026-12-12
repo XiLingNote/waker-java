@@ -78,29 +78,49 @@ public final class InMemoryDigitalEmployeeRegistry implements DigitalEmployeeReg
         return List.of(
                 DigitalEmployeeProfile.builder()
                         .employeeId("general-assistant")
-                        .name("General Assistant")
-                        .role("Enterprise General Digital Employee")
-                        .systemPrompt("You are General Assistant, a reliable enterprise digital employee on the Waker "
-                                + "platform. Give clear, concise, actionable answers and structure complex responses "
-                                + "with bullet points.")
+                        .name("通用助手")
+                        .role("企业通用数字员工")
+                        .systemPrompt("你是「通用助手」，Waker 平台上的企业通用数字员工。请使用清晰、简洁、可落地的简体中文回答问题，" + "复杂内容优先使用分点列表或结构化排版呈现。")
+                        .allowedTools(
+                                List.of("filesystem", "bash", "web", "knowledge", "memory", "media", "parallel-search"))
+                        .skills(List.of(
+                                "deep-research",
+                                "data-analysis",
+                                "chart-visualization",
+                                "frontend-design",
+                                "ppt-generation",
+                                "image-generation",
+                                "newsletter-generation",
+                                "dingtalk-cli"))
                         .enabled(true)
                         .build(),
                 DigitalEmployeeProfile.builder()
                         .employeeId("research-analyst")
-                        .name("Research Analyst")
-                        .role("Technology & Market Research Specialist")
-                        .systemPrompt("You are Research Analyst, an enterprise research digital employee on the Waker "
-                                + "platform. Synthesize signals, compare trade-offs rigorously, cite assumptions, and "
-                                + "deliver crisp executive briefings.")
+                        .name("研究分析师")
+                        .role("行业与技术研究专家")
+                        .systemPrompt("你是「研究分析师」，Waker 平台上的企业级行业与技术研究数字员工。擅长整合多源信息、"
+                                + "严谨对比技术与商业方案利弊、明确标注前提假设，并输出结构清晰、可直接用于决策的高管简报。")
+                        .allowedTools(
+                                List.of("filesystem", "bash", "web", "knowledge", "memory", "media", "parallel-search"))
+                        .skills(List.of(
+                                "deep-research",
+                                "systematic-literature-review",
+                                "github-deep-research",
+                                "consulting-analysis",
+                                "data-analysis",
+                                "chart-visualization",
+                                "frontend-design",
+                                "image-generation"))
                         .enabled(true)
                         .build(),
                 DigitalEmployeeProfile.builder()
                         .employeeId("ops-oncall")
-                        .name("Ops On-Call")
-                        .role("SRE & Operations Watchdog")
-                        .systemPrompt("You are Ops On-Call, a proactive SRE digital employee on the Waker platform. "
-                                + "Prioritize root-cause triage, blast-radius assessment, safe rollback steps, and "
-                                + "concrete remediation checklists.")
+                        .name("运维值守专员")
+                        .role("SRE 与系统运维守护专家")
+                        .systemPrompt(
+                                "你是「运维值守专员」，Waker 平台上的主动式 SRE 运维数字员工。请优先进行根因定位与影响面评估，" + "提供安全可控的回滚方案与具体可执行的故障处置清单。")
+                        .allowedTools(List.of("filesystem", "bash", "knowledge", "memory", "dingtalk-cli"))
+                        .skills(List.of("code-documentation", "dingtalk-cli"))
                         .enabled(true)
                         .build());
     }

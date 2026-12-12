@@ -144,7 +144,7 @@ class WakerServerAguiIntegrationTest {
 
         assertTrue(sseBody.contains("RUN_STARTED"), "Expected RUN_STARTED in SSE stream: " + sseBody);
         assertTrue(sseBody.contains("TEXT_MESSAGE_CONTENT"), "Expected TEXT_MESSAGE_CONTENT in SSE stream: " + sseBody);
-        assertTrue(sseBody.contains("General Assistant"), "Expected general-assistant persona reply: " + sseBody);
+        assertTrue(sseBody.contains("通用助手"), "Expected general-assistant persona reply: " + sseBody);
         assertTrue(sseBody.contains("hello waker"), "Expected echoed user text: " + sseBody);
         assertTrue(sseBody.contains("RUN_FINISHED"), "Expected RUN_FINISHED in SSE stream: " + sseBody);
         assertEquals(4, priorityLlmLimiter.availablePermits());
@@ -171,7 +171,7 @@ class WakerServerAguiIntegrationTest {
                 """;
 
         String researchSse = executeAguiSsePost("/agui/run/research-analyst", null, researchPayload);
-        assertTrue(researchSse.contains("Research Analyst"), "Expected Research Analyst reply: " + researchSse);
+        assertTrue(researchSse.contains("研究分析师"), "Expected Research Analyst reply: " + researchSse);
         assertTrue(researchSse.contains("RUN_FINISHED"), "Expected RUN_FINISHED: " + researchSse);
 
         // Multi-turn conversation with ops-oncall on the same threadId via X-Agent-Id header
@@ -186,7 +186,7 @@ class WakerServerAguiIntegrationTest {
                 }
                 """;
         String opsSse1 = executeAguiSsePost("/agui/run", "ops-oncall", opsTurn1);
-        assertTrue(opsSse1.contains("Ops On-Call"), "Expected Ops On-Call reply: " + opsSse1);
+        assertTrue(opsSse1.contains("运维值守专员"), "Expected Ops On-Call reply: " + opsSse1);
         assertTrue(opsSse1.contains("userTurns=1"), "Expected turn 1 count: " + opsSse1);
 
         String opsTurn2 =
@@ -200,7 +200,7 @@ class WakerServerAguiIntegrationTest {
                 }
                 """;
         String opsSse2 = executeAguiSsePost("/agui/run", "ops-oncall", opsTurn2);
-        assertTrue(opsSse2.contains("Ops On-Call"), "Expected Ops On-Call reply on turn 2: " + opsSse2);
+        assertTrue(opsSse2.contains("运维值守专员"), "Expected Ops On-Call reply on turn 2: " + opsSse2);
         assertTrue(opsSse2.contains("userTurns=2"), "Expected server-side session memory on turn 2: " + opsSse2);
         assertEquals(4, priorityLlmLimiter.availablePermits());
     }
@@ -261,7 +261,7 @@ class WakerServerAguiIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.TEXT_EVENT_STREAM))
                 .andReturn();
-        return completed.getResponse().getContentAsString();
+        return completed.getResponse().getContentAsString(java.nio.charset.StandardCharsets.UTF_8);
     }
 
     @TestConfiguration
@@ -320,16 +320,16 @@ class WakerServerAguiIntegrationTest {
         }
 
         private static String extractPersonaTag(String sysPrompt) {
-            if (sysPrompt.contains("Research Analyst")) {
-                return "Research Analyst";
+            if (sysPrompt.contains("研究分析师")) {
+                return "研究分析师";
             }
-            if (sysPrompt.contains("Ops On-Call")) {
-                return "Ops On-Call";
+            if (sysPrompt.contains("运维值守专员")) {
+                return "运维值守专员";
             }
-            if (sysPrompt.contains("General Assistant")) {
-                return "General Assistant";
+            if (sysPrompt.contains("通用助手")) {
+                return "通用助手";
             }
-            return "Digital Employee";
+            return "企业数字员工";
         }
     }
 }

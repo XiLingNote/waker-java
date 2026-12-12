@@ -21,7 +21,11 @@ class RunRepositoryTest {
         String dbName = "waker_runs_" + UUID.randomUUID().toString().replace("-", "");
         DriverManagerDataSource ds = new DriverManagerDataSource(
                 "jdbc:h2:mem:" + dbName + ";MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1", "sa", "");
-        Flyway.configure().dataSource(ds).locations("classpath:db/migration").load().migrate();
+        Flyway.configure()
+                .dataSource(ds)
+                .locations("classpath:db/migration")
+                .load()
+                .migrate();
         JdbcTemplate jdbc = new JdbcTemplate(ds);
 
         JdbcThreadMetaRepository threadMetaRepo = new JdbcThreadMetaRepository(jdbc);

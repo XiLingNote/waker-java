@@ -43,7 +43,7 @@ class PersistentDigitalEmployeeRegistryTest {
         assertEquals(List.of("shell", "web"), loadedOps.allowedTools());
         // Original employeeNo & department are preserved across updates
         assertEquals("EMP-003", repo.findById("ops-oncall").orElseThrow().employeeNo());
-        assertEquals("Platform", repo.findById("ops-oncall").orElseThrow().department());
+        assertEquals("运维保障部", repo.findById("ops-oncall").orElseThrow().department());
 
         // Create new employee and disable/delete
         DigitalEmployeeProfile finance = DigitalEmployeeProfile.builder()

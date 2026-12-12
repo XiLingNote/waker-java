@@ -84,11 +84,12 @@ public final class ThreadController {
             @RequestParam(name = "limit", defaultValue = "100") int limit,
             @RequestParam(name = "offset", defaultValue = "0") int offset) {
         String userId = AuthContext.requireCurrentUser().userId();
-        List<Map<String, Object>> threads = threadMetaRepository
-                .listByUserFiltered(userId, projectId, query, includeArchived, archivedOnly, limit, offset)
-                .stream()
-                .map(ThreadController::toThreadResponse)
-                .toList();
+        List<Map<String, Object>> threads =
+                threadMetaRepository
+                        .listByUserFiltered(userId, projectId, query, includeArchived, archivedOnly, limit, offset)
+                        .stream()
+                        .map(ThreadController::toThreadResponse)
+                        .toList();
         return Map.of("threads", threads, "count", threads.size());
     }
 
@@ -201,7 +202,8 @@ public final class ThreadController {
     @PostMapping("/{threadId}/pin")
     public Map<String, Object> pin(
             @PathVariable("threadId") String threadId, @RequestBody(required = false) Map<String, Object> body) {
-        boolean pinned = body == null || !body.containsKey("pinned") || ThreadMetaJsonHelper.asBoolean(body.get("pinned"));
+        boolean pinned =
+                body == null || !body.containsKey("pinned") || ThreadMetaJsonHelper.asBoolean(body.get("pinned"));
         return updateLifecycleFlag(threadId, "pinned", pinned);
     }
 
@@ -228,7 +230,8 @@ public final class ThreadController {
         String userId = AuthContext.requireCurrentUser().userId();
         String validThreadId = workspaceAccessService.validateThreadId(threadId);
         Optional<ThreadMetaRecord> existing = workspaceAccessService.checkReadableIfExists(validThreadId, userId);
-        return toGoalResponse(validThreadId, existing.map(ThreadMetaRecord::goalStateJson).orElse(null));
+        return toGoalResponse(
+                validThreadId, existing.map(ThreadMetaRecord::goalStateJson).orElse(null));
     }
 
     @PutMapping("/{threadId}/goal")
@@ -333,7 +336,8 @@ public final class ThreadController {
             compactionMeta.put("retained_messages", compaction.retainedMessages());
             compactionMeta.put("removed_messages", compaction.removedMessages());
             if (!compaction.summary().isBlank()) {
-                compactionMeta.put("summary_preview", truncate(compaction.summary(), MAX_COMPACT_SUMMARY_PREVIEW_CHARS));
+                compactionMeta.put(
+                        "summary_preview", truncate(compaction.summary(), MAX_COMPACT_SUMMARY_PREVIEW_CHARS));
             }
             if (!focus.isBlank()) {
                 compactionMeta.put("focus", focus);
@@ -399,8 +403,7 @@ public final class ThreadController {
         }
     }
 
-    private CompactionResult compactAgentStateIfPresent(
-            String userId, String threadId, int keepRecent, String focus) {
+    private CompactionResult compactAgentStateIfPresent(String userId, String threadId, int keepRecent, String focus) {
         AgentStateStore stateStore = agentStateStoreProvider == null ? null : agentStateStoreProvider.getIfAvailable();
         if (stateStore == null) {
             return new CompactionResult(
@@ -415,8 +418,7 @@ public final class ThreadController {
 
         for (String candidateUser : List.of(userId, "")) {
             String effectiveUser = (candidateUser == null || candidateUser.isBlank()) ? null : candidateUser;
-            Optional<AgentState> stateOpt =
-                    stateStore.get(effectiveUser, threadId, AGENT_STATE_KEY, AgentState.class);
+            Optional<AgentState> stateOpt = stateStore.get(effectiveUser, threadId, AGENT_STATE_KEY, AgentState.class);
             if (stateOpt.isPresent()) {
                 AgentState state = stateOpt.get();
                 List<Msg> messages = state.getContext() == null ? List.of() : state.getContext();
@@ -525,7 +527,9 @@ public final class ThreadController {
     private static int findSafeSplitIndex(List<Msg> messages, int keepRecent) {
         int total = messages.size();
         int splitIndex = Math.max(0, total - keepRecent);
-        while (splitIndex > 0 && messages.get(splitIndex) != null && messages.get(splitIndex).getRole() == MsgRole.TOOL) {
+        while (splitIndex > 0
+                && messages.get(splitIndex) != null
+                && messages.get(splitIndex).getRole() == MsgRole.TOOL) {
             splitIndex--;
         }
         return splitIndex;
@@ -599,7 +603,8 @@ public final class ThreadController {
             boolean pinned = ThreadMetaJsonHelper.asBoolean(payload.get("pinned"));
             meta.put("pinned", pinned);
             if (pinned) {
-                if (meta.get("pinned_at") == null || asString(meta.get("pinned_at")).isBlank()) {
+                if (meta.get("pinned_at") == null
+                        || asString(meta.get("pinned_at")).isBlank()) {
                     meta.put("pinned_at", now.toString());
                 }
             } else {
@@ -610,7 +615,8 @@ public final class ThreadController {
             boolean archived = ThreadMetaJsonHelper.asBoolean(payload.get("archived"));
             meta.put("archived", archived);
             if (archived) {
-                if (meta.get("archived_at") == null || asString(meta.get("archived_at")).isBlank()) {
+                if (meta.get("archived_at") == null
+                        || asString(meta.get("archived_at")).isBlank()) {
                     meta.put("archived_at", now.toString());
                 }
             } else {
@@ -635,7 +641,8 @@ public final class ThreadController {
         boolean archived = ThreadMetaJsonHelper.asBoolean(meta.get("archived"));
         String pinnedAt = pinned && meta.get("pinned_at") != null ? asString(meta.get("pinned_at")) : null;
         String archivedAt = archived && meta.get("archived_at") != null ? asString(meta.get("archived_at")) : null;
-        String compactedAt = meta.get("compacted_at") != null && !asString(meta.get("compacted_at")).isBlank()
+        String compactedAt = meta.get("compacted_at") != null
+                        && !asString(meta.get("compacted_at")).isBlank()
                 ? asString(meta.get("compacted_at"))
                 : null;
         int compactCount = parseInt(meta.get("compact_count"), 0);

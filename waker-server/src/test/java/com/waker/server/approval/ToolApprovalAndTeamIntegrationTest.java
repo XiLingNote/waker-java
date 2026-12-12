@@ -220,8 +220,7 @@ class ToolApprovalAndTeamIntegrationTest {
                 .andExpect(jsonPath("$.revoked_count").value(1))
                 .andExpect(jsonPath("$.status").value("revoked"));
         assertEquals(
-                "revoked",
-                approvalRepository.findById(approvalId).orElseThrow().status());
+                "revoked", approvalRepository.findById(approvalId).orElseThrow().status());
 
         mockMvc.perform(post("/api/approvals/session/ses-empty-no-grants/revoke-grants")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))

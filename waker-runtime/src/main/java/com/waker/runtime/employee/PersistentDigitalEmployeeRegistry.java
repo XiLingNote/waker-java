@@ -57,12 +57,13 @@ public final class PersistentDigitalEmployeeRegistry implements DigitalEmployeeR
                     DigitalEmployeeProfile profile = defaults.get(i);
                     String employeeNo = String.format(Locale.ROOT, "EMP-%03d", i + 1);
                     boolean isDefault = DEFAULT_EMPLOYEE_ID.equals(profile.employeeId());
+                    String department = defaultDepartmentFor(profile.employeeId());
                     DigitalEmployeeRecord record = new DigitalEmployeeRecord(
                             profile.employeeId(),
                             employeeNo,
                             profile.name(),
                             profile.role(),
-                            "Platform",
+                            department,
                             profile.systemPrompt(),
                             profile.model(),
                             JsonUtils.toJson(profile.skills()),
@@ -205,5 +206,17 @@ public final class PersistentDigitalEmployeeRegistry implements DigitalEmployeeR
         String normalized = employeeId.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9_-]", "_");
         String candidate = "EMP-" + normalized;
         return candidate.length() <= 64 ? candidate : candidate.substring(0, 64);
+    }
+
+    private static String defaultDepartmentFor(String employeeId) {
+        if (employeeId == null) {
+            return "综合平台部";
+        }
+        return switch (employeeId) {
+            case "general-assistant" -> "综合平台部";
+            case "research-analyst" -> "战略研究部";
+            case "ops-oncall" -> "运维保障部";
+            default -> "综合平台部";
+        };
     }
 }

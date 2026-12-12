@@ -40,11 +40,29 @@ class SubagentBatchRepositoryDualModeTest {
         Instant t2 = Instant.parse("2026-12-12T04:05:00Z");
 
         SubagentBatchRecord batch1 = new SubagentBatchRecord(
-                "batch-1", "user-a", "thread-1", "run-1", "running", "0/2 completed", "{}", "{\"title\":\"B1\"}", t1, t1);
+                "batch-1",
+                "user-a",
+                "thread-1",
+                "run-1",
+                "running",
+                "0/2 completed",
+                "{}",
+                "{\"title\":\"B1\"}",
+                t1,
+                t1);
         SubagentBatchRecord batch2 = new SubagentBatchRecord(
-                "batch-2", "user-a", "thread-1", "run-2", "pending", "0/1 completed", "{}", "{\"title\":\"B2\"}", t2, t2);
-        SubagentBatchRecord otherUserBatch = new SubagentBatchRecord(
-                "batch-3", "user-b", "thread-1", "run-3", "running", "", "{}", "{}", t2, t2);
+                "batch-2",
+                "user-a",
+                "thread-1",
+                "run-2",
+                "pending",
+                "0/1 completed",
+                "{}",
+                "{\"title\":\"B2\"}",
+                t2,
+                t2);
+        SubagentBatchRecord otherUserBatch =
+                new SubagentBatchRecord("batch-3", "user-b", "thread-1", "run-3", "running", "", "{}", "{}", t2, t2);
 
         repo.createBatch(batch1);
         repo.createBatch(batch2);
@@ -147,7 +165,10 @@ class SubagentBatchRepositoryDualModeTest {
         assertEquals(1, repo.markItemCancelled("item-2", "Cancelled by test"));
         assertEquals("cancelled", repo.findItem("item-2").orElseThrow().status());
 
-        assertEquals(1, repo.updateBatchStatus("batch-1", "cancelled", "Cancelled (1/2 completed)", "{}", "{\"title\":\"B1\"}"));
+        assertEquals(
+                1,
+                repo.updateBatchStatus(
+                        "batch-1", "cancelled", "Cancelled (1/2 completed)", "{}", "{\"title\":\"B1\"}"));
         assertEquals("cancelled", repo.findBatch("batch-1").orElseThrow().status());
     }
 }

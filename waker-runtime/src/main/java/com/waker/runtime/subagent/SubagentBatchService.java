@@ -94,7 +94,11 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
             int cancelledItems) {}
 
     public record BatchView(
-            SubagentBatchRecord batch, String title, int maxConcurrency, BatchStats stats, List<SubagentBatchItemRecord> items) {}
+            SubagentBatchRecord batch,
+            String title,
+            int maxConcurrency,
+            BatchStats stats,
+            List<SubagentBatchItemRecord> items) {}
 
     private static final class BatchControl {
         final ReentrantLock stateLock = new ReentrantLock();
@@ -142,7 +146,8 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
         validateDagAcyclic(normalizedItems);
 
         Instant now = Instant.now();
-        String batchId = "batch-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        String batchId =
+                "batch-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         String runId = "run-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("title", title);
@@ -200,7 +205,8 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
     public List<BatchView> listBatches(String userId, String threadId, int limit, int offset) {
         requireNonBlank(userId, "userId");
         requireNonBlank(threadId, "threadId");
-        List<SubagentBatchRecord> batches = repository.listBatchesByThread(threadId.trim(), userId.trim(), limit, offset);
+        List<SubagentBatchRecord> batches =
+                repository.listBatchesByThread(threadId.trim(), userId.trim(), limit, offset);
         List<BatchView> views = new ArrayList<>(batches.size());
         for (SubagentBatchRecord batch : batches) {
             List<SubagentBatchItemRecord> items = repository.listItems(batch.id());
@@ -228,7 +234,11 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
             control.paused.set(true);
             List<SubagentBatchItemRecord> items = repository.listItems(latest.id());
             repository.updateBatchStatus(
-                    latest.id(), "paused", buildSummaryText(items, "paused"), latest.artifactsJson(), latest.acceptanceJson());
+                    latest.id(),
+                    "paused",
+                    buildSummaryText(items, "paused"),
+                    latest.artifactsJson(),
+                    latest.acceptanceJson());
             SubagentBatchRecord updated = repository.findBatch(latest.id()).orElse(latest);
             return buildView(updated, repository.listItems(latest.id()));
         } finally {
@@ -246,8 +256,8 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
                 throw new WakerException(ErrorCode.CONFLICT, "Cannot resume a cancelled batch");
             }
             List<SubagentBatchItemRecord> items = repository.listItems(latest.id());
-            boolean hasWork = items.stream()
-                    .anyMatch(item -> "pending".equals(item.status()) || "running".equals(item.status()));
+            boolean hasWork =
+                    items.stream().anyMatch(item -> "pending".equals(item.status()) || "running".equals(item.status()));
             if (!hasWork && "completed".equals(latest.status())) {
                 return buildView(latest, items);
             }
@@ -378,10 +388,18 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
             line.put("depends_on", parseDependsOn(item.dependsOnJson()));
             line.put("result_summary", item.resultSummary() == null ? "" : item.resultSummary());
             line.put("error_message", item.errorMessage());
-            line.put("started_at", item.startedAt() == null ? null : item.startedAt().toString());
-            line.put("finished_at", item.finishedAt() == null ? null : item.finishedAt().toString());
-            line.put("created_at", item.createdAt() == null ? null : item.createdAt().toString());
-            line.put("updated_at", item.updatedAt() == null ? null : item.updatedAt().toString());
+            line.put(
+                    "started_at",
+                    item.startedAt() == null ? null : item.startedAt().toString());
+            line.put(
+                    "finished_at",
+                    item.finishedAt() == null ? null : item.finishedAt().toString());
+            line.put(
+                    "created_at",
+                    item.createdAt() == null ? null : item.createdAt().toString());
+            line.put(
+                    "updated_at",
+                    item.updatedAt() == null ? null : item.updatedAt().toString());
             sb.append(JsonUtils.toJson(line)).append('\n');
         }
         return sb.toString();
@@ -487,7 +505,8 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
                 }
                 Map<String, String> depOutputs = collectDependencyOutputs(item, byKey);
                 CompletableFuture<Void> future = CompletableFuture.runAsync(
-                        () -> executeSingleItem(currentBatch, item, depOutputs, control, concurrencyLimiter, parentTrace),
+                        () -> executeSingleItem(
+                                currentBatch, item, depOutputs, control, concurrencyLimiter, parentTrace),
                         virtualExecutor);
                 waveFutures.add(future);
                 control.activeFutures.add(future);
@@ -536,7 +555,8 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
             }
 
             String leaseOwner = "vt-" + Thread.currentThread().threadId();
-            int leased = repository.acquireLease(item.id(), leaseOwner, Instant.now().plusSeconds(ITEM_LEASE_SECONDS));
+            int leased =
+                    repository.acquireLease(item.id(), leaseOwner, Instant.now().plusSeconds(ITEM_LEASE_SECONDS));
             if (leased == 0) {
                 return;
             }
@@ -547,7 +567,8 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
                 return;
             }
             String summary = output == null || output.resultSummary() == null ? "" : output.resultSummary();
-            String sourcesJson = (output == null || output.sources() == null) ? "[]" : JsonUtils.toJson(output.sources());
+            String sourcesJson =
+                    (output == null || output.sources() == null) ? "[]" : JsonUtils.toJson(output.sources());
             String artifactsJson =
                     (output == null || output.artifacts() == null) ? "{}" : JsonUtils.toJson(output.artifacts());
             repository.markItemCompleted(item.id(), summary, sourcesJson, artifactsJson);
@@ -667,7 +688,9 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
         Map<String, String> out = new LinkedHashMap<>();
         for (String depKey : deps) {
             SubagentBatchItemRecord dep = byKey.get(depKey);
-            if (dep != null && dep.resultSummary() != null && !dep.resultSummary().isBlank()) {
+            if (dep != null
+                    && dep.resultSummary() != null
+                    && !dep.resultSummary().isBlank()) {
                 out.put(depKey, dep.resultSummary());
             }
         }
@@ -708,8 +731,8 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
             case "completed" -> "Completed " + stats.completedItems() + "/" + stats.totalItems() + " items";
             case "paused" -> "Paused (" + stats.completedItems() + "/" + stats.totalItems() + " completed)";
             case "cancelled" -> "Cancelled (" + stats.completedItems() + "/" + stats.totalItems() + " completed)";
-            case "partial_failed" -> "Completed " + stats.completedItems() + "/" + stats.totalItems()
-                    + " items (" + stats.failedItems() + " failed)";
+            case "partial_failed" -> "Completed " + stats.completedItems() + "/" + stats.totalItems() + " items ("
+                    + stats.failedItems() + " failed)";
             case "failed" -> "Failed (" + stats.failedItems() + "/" + stats.totalItems() + " failed)";
             default -> "Running (" + stats.completedItems() + "/" + stats.totalItems() + " completed)";
         };
@@ -767,8 +790,9 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
             if (role.length() > 64) {
                 role = role.substring(0, 64);
             }
-            String modelName =
-                    (spec.modelName() == null || spec.modelName().isBlank()) ? null : spec.modelName().trim();
+            String modelName = (spec.modelName() == null || spec.modelName().isBlank())
+                    ? null
+                    : spec.modelName().trim();
             Set<String> deps = new LinkedHashSet<>();
             if (spec.dependsOn() != null) {
                 for (String dep : spec.dependsOn()) {
@@ -888,8 +912,9 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
             WakerLlmModelFactory modelFactory,
             String defaultEmployeeId,
             String defaultModel) {
-        String fallbackEmployee =
-                (defaultEmployeeId == null || defaultEmployeeId.isBlank()) ? DEFAULT_ROLE_NAME : defaultEmployeeId.trim();
+        String fallbackEmployee = (defaultEmployeeId == null || defaultEmployeeId.isBlank())
+                ? DEFAULT_ROLE_NAME
+                : defaultEmployeeId.trim();
         return (batch, item, dependencyOutputs) ->
                 LlmPriorityContext.withPriority(PriorityLlmLimiter.Priority.BACKGROUND, () -> {
                     String effectivePrompt = composeItemPrompt(item, dependencyOutputs);
@@ -901,7 +926,9 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
                                     .sessionId(subSessionId)
                                     .userId(batch.userId());
                             if (item.modelName() != null && !item.modelName().isBlank()) {
-                                ctxBuilder.put(WakerSessionContextHook.CTX_KEY_MODEL_NAME, item.modelName().trim());
+                                ctxBuilder.put(
+                                        WakerSessionContextHook.CTX_KEY_MODEL_NAME,
+                                        item.modelName().trim());
                             }
                             Msg reply = agent.call(effectivePrompt, ctxBuilder.build())
                                     .contextWrite(
@@ -914,9 +941,10 @@ public final class SubagentBatchService implements AutoCloseable, DisposableBean
                     }
 
                     if (modelFactory != null) {
-                        String effectiveModel = (item.modelName() != null && !item.modelName().isBlank())
-                                ? item.modelName().trim()
-                                : defaultModel;
+                        String effectiveModel =
+                                (item.modelName() != null && !item.modelName().isBlank())
+                                        ? item.modelName().trim()
+                                        : defaultModel;
                         Model model = modelFactory.createModel(effectiveModel);
                         List<Msg> messages = List.of(
                                 Msg.builder()

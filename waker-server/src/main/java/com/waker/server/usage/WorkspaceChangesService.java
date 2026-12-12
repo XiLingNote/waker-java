@@ -136,7 +136,8 @@ public final class WorkspaceChangesService {
         Path normalizedBase = dir.toAbsolutePath().normalize();
         try (Stream<Path> walk = Files.walk(normalizedBase)) {
             List<Path> candidates = walk.filter(p -> !p.equals(normalizedBase))
-                    .sorted(Comparator.comparing(p -> normalizedBase.relativize(p).toString()))
+                    .sorted(Comparator.comparing(
+                            p -> normalizedBase.relativize(p).toString()))
                     .toList();
             for (Path candidate : candidates) {
                 if (!Files.isRegularFile(candidate)
@@ -230,7 +231,8 @@ public final class WorkspaceChangesService {
 
                 if (baselineText != null) {
                     DiffResult diffResult = buildUnifiedDiff(fullVirtualPath, baselineText, currentText);
-                    String status = diffResult.additions() == 0 && diffResult.deletions() == 0 ? "unchanged" : "modified";
+                    String status =
+                            diffResult.additions() == 0 && diffResult.deletions() == 0 ? "unchanged" : "modified";
                     if ("modified".equals(status)) {
                         counters.modified++;
                     } else {
@@ -493,8 +495,7 @@ public final class WorkspaceChangesService {
             prefix++;
         }
         int suffix = 0;
-        while (suffix < (minLen - prefix)
-                && a.get(a.size() - 1 - suffix).equals(b.get(b.size() - 1 - suffix))) {
+        while (suffix < (minLen - prefix) && a.get(a.size() - 1 - suffix).equals(b.get(b.size() - 1 - suffix))) {
             suffix++;
         }
         List<DiffOp> ops = new ArrayList<>();

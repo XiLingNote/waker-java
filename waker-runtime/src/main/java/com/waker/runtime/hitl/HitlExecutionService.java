@@ -10,6 +10,7 @@ import com.waker.runtime.agent.RunRecorder;
 import com.waker.runtime.agent.RunUsageAccumulator;
 import com.waker.runtime.agent.WakerSessionContextHook;
 import com.waker.runtime.llm.LlmPriorityContext;
+import com.waker.sandbox.SandboxExecutionContext;
 import com.waker.storage.approval.ToolApprovalRecord;
 import com.waker.storage.approval.ToolApprovalRepository;
 import io.agentscope.core.agent.RuntimeContext;
@@ -104,12 +105,14 @@ public class HitlExecutionService {
 
         Msg reply;
         try {
-            reply = LlmPriorityContext.withPriority(
-                    effectivePriority,
-                    () -> HitlApprovalContext.withContext(hitlCtx, () -> agent.call(prompt, runtimeContext)
-                            .contextWrite(HitlApprovalContext.reactorContext(hitlCtx))
-                            .contextWrite(LlmPriorityContext.reactorContext(effectivePriority))
-                            .block()));
+            reply = SandboxExecutionContext.withUser(
+                    resolvedUserId,
+                    () -> LlmPriorityContext.withPriority(
+                            effectivePriority,
+                            () -> HitlApprovalContext.withContext(hitlCtx, () -> agent.call(prompt, runtimeContext)
+                                    .contextWrite(HitlApprovalContext.reactorContext(hitlCtx))
+                                    .contextWrite(LlmPriorityContext.reactorContext(effectivePriority))
+                                    .block())));
         } catch (RuntimeException ex) {
             recordFallbackRunIfNeeded(
                     usageAcc,
@@ -290,7 +293,8 @@ public class HitlExecutionService {
                 .build();
 
         ToolResultBlock toolResultBlock = approve
-                ? executeApprovedTool(agent, decidedRecord, runtimeContext)
+                ? SandboxExecutionContext.withUser(
+                        decidedRecord.userId(), () -> executeApprovedTool(agent, decidedRecord, runtimeContext))
                 : buildRejectedToolResult(decidedRecord, note);
 
         Msg toolResultMsg = Msg.builder()
@@ -362,13 +366,15 @@ public class HitlExecutionService {
 
         Msg reply;
         try {
-            reply = LlmPriorityContext.withPriority(
-                    effectivePriority,
-                    () -> HitlApprovalContext.withContext(
-                            resumeCtx, () -> agent.call(messagesToResume, resumeRuntimeContext)
-                                    .contextWrite(HitlApprovalContext.reactorContext(resumeCtx))
-                                    .contextWrite(LlmPriorityContext.reactorContext(effectivePriority))
-                                    .block()));
+            reply = SandboxExecutionContext.withUser(
+                    decidedRecord.userId(),
+                    () -> LlmPriorityContext.withPriority(
+                            effectivePriority,
+                            () -> HitlApprovalContext.withContext(
+                                    resumeCtx, () -> agent.call(messagesToResume, resumeRuntimeContext)
+                                            .contextWrite(HitlApprovalContext.reactorContext(resumeCtx))
+                                            .contextWrite(LlmPriorityContext.reactorContext(effectivePriority))
+                                            .block())));
         } catch (RuntimeException ex) {
             recordFallbackRunIfNeeded(
                     resumeAcc,

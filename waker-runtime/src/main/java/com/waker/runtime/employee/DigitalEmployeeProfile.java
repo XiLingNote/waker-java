@@ -58,7 +58,7 @@ public record DigitalEmployeeProfile(
         }
         employeeId = employeeId.trim();
         name = (name == null || name.isBlank()) ? employeeId : name.trim();
-        role = (role == null || role.isBlank()) ? "Digital Employee" : role.trim();
+        role = (role == null || role.isBlank()) ? "企业数字员工" : role.trim();
         systemPrompt = systemPrompt == null ? "" : systemPrompt.trim();
         model = (model == null || model.isBlank()) ? null : model.trim();
         skills = sanitizeList(skills);

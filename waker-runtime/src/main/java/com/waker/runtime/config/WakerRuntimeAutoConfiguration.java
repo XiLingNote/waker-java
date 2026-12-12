@@ -24,6 +24,9 @@ import com.waker.runtime.mcp.McpClientManager;
 import com.waker.runtime.mcp.McpOAuthTokenStore;
 import com.waker.runtime.mcp.McpServerConfig;
 import com.waker.runtime.mcp.McpTaskLeaseManager;
+import com.waker.runtime.media.HttpImageGenerationClient;
+import com.waker.runtime.media.ImageGenerationClient;
+import com.waker.runtime.media.ImageGenerationProperties;
 import com.waker.runtime.skills.SkillCatalog;
 import com.waker.runtime.skills.SkillInstaller;
 import com.waker.runtime.skills.SkillMutationService;
@@ -32,9 +35,14 @@ import com.waker.runtime.state.SpringDataRedisStateClient;
 import com.waker.runtime.studio.AgentScopeStudioLifecycle;
 import com.waker.runtime.team.EmployeeTeamOrchestrator;
 import com.waker.runtime.team.IndependentReviewerSelector;
+import com.waker.sandbox.DwsUserProfileEnvProvider;
+import com.waker.sandbox.SandboxEnvProvider;
 import com.waker.sandbox.SandboxManager;
 import com.waker.sandbox.SandboxProperties;
 import com.waker.sandbox.adapter.WakerSandboxToolkitFactory;
+import com.waker.sandbox.tools.UrlSafetyValidator;
+import com.waker.sandbox.tools.WebTools;
+import com.waker.sandbox.tools.WorkspaceChangeTracker;
 import com.waker.storage.approval.InMemoryToolApprovalRepository;
 import com.waker.storage.approval.ToolApprovalRepository;
 import com.waker.storage.config.WakerStorageAutoConfiguration;
@@ -61,6 +69,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.data.redis.core.StringRedisTemplate;
 
 /**
@@ -251,14 +260,32 @@ public class WakerRuntimeAutoConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean(DwsUserProfileEnvProvider.class)
+    public DwsUserProfileEnvProvider dwsUserProfileEnvProvider(WakerRuntimeProperties properties) {
+        String configured = System.getenv("WAKER_DWS_PROFILES_ROOT");
+        Path profilesRoot = (configured != null && !configured.isBlank())
+                ? Path.of(configured.trim()).toAbsolutePath().normalize()
+                : Path.of(properties.workspaceRoot())
+                        .toAbsolutePath()
+                        .normalize()
+                        .resolve("dws-profiles");
+        return new DwsUserProfileEnvProvider(profilesRoot);
+    }
+
+    @Bean
     @ConditionalOnProperty(
             prefix = "waker.runtime.sandbox",
             name = "enabled",
             havingValue = "true",
             matchIfMissing = true)
     @ConditionalOnMissingBean
-    public WakerSandboxToolkitFactory wakerSandboxToolkitFactory(SandboxManager sandboxManager) {
-        return new WakerSandboxToolkitFactory(sandboxManager);
+    public WakerSandboxToolkitFactory wakerSandboxToolkitFactory(
+            SandboxManager sandboxManager, ObjectProvider<SandboxEnvProvider> envProvider) {
+        return new WakerSandboxToolkitFactory(
+                sandboxManager,
+                new WebTools(new UrlSafetyValidator()),
+                new WorkspaceChangeTracker(),
+                envProvider.getIfAvailable(() -> SandboxEnvProvider.NOOP));
     }
 
     @Bean
@@ -289,6 +316,32 @@ public class WakerRuntimeAutoConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean(ImageGenerationProperties.class)
+    public ImageGenerationProperties imageGenerationProperties(Environment environment) {
+        boolean enabled =
+                environment.getProperty("waker.runtime.image-generation.enabled", Boolean.class, Boolean.TRUE);
+        String provider = environment.getProperty(
+                "waker.runtime.image-generation.provider", ImageGenerationProperties.DEFAULT_PROVIDER);
+        String baseUrl = environment.getProperty("waker.runtime.image-generation.base-url", "");
+        String apiKey = environment.getProperty("waker.runtime.image-generation.api-key", "");
+        String model = environment.getProperty(
+                "waker.runtime.image-generation.model", ImageGenerationProperties.DEFAULT_MODEL);
+        String defaultSize = environment.getProperty(
+                "waker.runtime.image-generation.default-size", ImageGenerationProperties.DEFAULT_SIZE);
+        int timeoutSeconds = environment.getProperty(
+                "waker.runtime.image-generation.timeout-seconds",
+                Integer.class,
+                ImageGenerationProperties.DEFAULT_TIMEOUT_SECONDS);
+        return new ImageGenerationProperties(enabled, provider, baseUrl, apiKey, model, defaultSize, timeoutSeconds);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ImageGenerationClient.class)
+    public ImageGenerationClient imageGenerationClient() {
+        return new HttpImageGenerationClient();
+    }
+
+    @Bean
     @ConditionalOnMissingBean
     public DigitalEmployeeAgentFactory digitalEmployeeAgentFactory(
             DigitalEmployeeRegistry employeeRegistry,
@@ -304,7 +357,9 @@ public class WakerRuntimeAutoConfiguration {
             ObjectProvider<ProjectContextProvider> projectContextProvider,
             ObjectProvider<ThreadWorkspaceBridge> threadWorkspaceBridgeProvider,
             ObjectProvider<ThreadGoalProvider> threadGoalProvider,
-            ObjectProvider<RunRecorder> runRecorderProvider) {
+            ObjectProvider<RunRecorder> runRecorderProvider,
+            ObjectProvider<ImageGenerationProperties> imageGenerationPropertiesProvider,
+            ObjectProvider<ImageGenerationClient> imageGenerationClientProvider) {
         return new DigitalEmployeeAgentFactory(
                 employeeRegistry,
                 modelFactory,
@@ -319,7 +374,9 @@ public class WakerRuntimeAutoConfiguration {
                 projectContextProvider.getIfAvailable(),
                 threadWorkspaceBridgeProvider.getIfAvailable(),
                 threadGoalProvider.getIfAvailable(),
-                runRecorderProvider.getIfAvailable());
+                runRecorderProvider.getIfAvailable(),
+                imageGenerationPropertiesProvider.getIfAvailable(),
+                imageGenerationClientProvider.getIfAvailable());
     }
 
     @Bean

@@ -3,6 +3,7 @@ package com.waker.server.channel;
 import com.waker.common.trace.TraceContext;
 import com.waker.runtime.agent.DigitalEmployeeAgentFactory;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
+import com.waker.runtime.hitl.HitlExecutionService;
 import com.waker.server.auth.AuthProperties;
 import com.waker.server.channel.bus.ChannelMessageBus;
 import com.waker.server.channel.core.ChannelService;
@@ -19,6 +20,7 @@ import com.waker.server.channel.wechat.WechatApiClient;
 import com.waker.server.channel.wechat.WechatQrLoginManager;
 import com.waker.server.channel.wechat.WechatStreamChannel;
 import com.waker.server.model.ModelCatalogService;
+import com.waker.storage.approval.ToolApprovalRepository;
 import com.waker.storage.channel.ChannelConnectCodeRepository;
 import com.waker.storage.channel.ChannelConnectionRepository;
 import com.waker.storage.channel.ChannelRuntimeConfigRepository;
@@ -182,14 +184,18 @@ public class ChannelsConfiguration {
             ObjectProvider<ThreadMetaRepository> threadMetaRepositoryProvider,
             ObjectProvider<ProactiveDigestRepository> digestRepositoryProvider,
             ObjectProvider<AgentStateStore> stateStoreProvider,
-            ObjectProvider<ModelCatalogService> modelCatalogServiceProvider) {
+            ObjectProvider<ModelCatalogService> modelCatalogServiceProvider,
+            ObjectProvider<HitlExecutionService> hitlExecutionServiceProvider,
+            ObjectProvider<ToolApprovalRepository> approvalRepositoryProvider) {
         return new WakerChannelAgentBridge(
                 employeeRegistry,
                 agentFactory,
                 threadMetaRepositoryProvider.getIfAvailable(),
                 digestRepositoryProvider.getIfAvailable(),
                 stateStoreProvider.getIfAvailable(),
-                modelCatalogServiceProvider.getIfAvailable());
+                modelCatalogServiceProvider.getIfAvailable(),
+                hitlExecutionServiceProvider.getIfAvailable(),
+                approvalRepositoryProvider.getIfAvailable());
     }
 
     @Bean

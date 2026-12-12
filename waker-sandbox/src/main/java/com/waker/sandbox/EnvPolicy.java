@@ -51,6 +51,8 @@ public final class EnvPolicy {
             "DINGTALK_",
             "WECHAT_");
 
+    public static final String DEFAULT_SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
     private EnvPolicy() {}
 
     public static boolean isSensitiveKey(String key) {
@@ -70,8 +72,13 @@ public final class EnvPolicy {
     }
 
     public static Map<String, String> sanitize(Map<String, String> hostEnv, Map<String, String> requestedEnv) {
+        return sanitize(hostEnv, requestedEnv, List.of());
+    }
+
+    public static Map<String, String> sanitize(
+            Map<String, String> hostEnv, Map<String, String> requestedEnv, List<String> trustedExtraPathDirs) {
         Map<String, String> result = new LinkedHashMap<>();
-        result.put("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+        result.put("PATH", buildSafePath(trustedExtraPathDirs));
         result.put("LANG", "C.UTF-8");
         result.put("WAKER_SANDBOX", "1");
 
@@ -95,5 +102,30 @@ public final class EnvPolicy {
             }
         }
         return Collections.unmodifiableMap(result);
+    }
+
+    private static String buildSafePath(List<String> trustedExtraPathDirs) {
+        if (trustedExtraPathDirs == null || trustedExtraPathDirs.isEmpty()) {
+            return DEFAULT_SAFE_PATH;
+        }
+        StringBuilder path = new StringBuilder(DEFAULT_SAFE_PATH);
+        for (String dir : trustedExtraPathDirs) {
+            if (dir == null || dir.isBlank()) {
+                continue;
+            }
+            String trimmed = dir.trim();
+            if (!trimmed.startsWith("/")
+                    || trimmed.contains(":")
+                    || trimmed.contains("..")
+                    || trimmed.indexOf('\n') >= 0
+                    || trimmed.indexOf('\r') >= 0
+                    || trimmed.indexOf('\0') >= 0) {
+                continue;
+            }
+            if (!path.toString().contains(trimmed)) {
+                path.append(':').append(trimmed);
+            }
+        }
+        return path.toString();
     }
 }

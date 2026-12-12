@@ -155,7 +155,11 @@ class JdbcSchedulerRepositoriesTest {
                         now.plusSeconds(300),
                         now.plusSeconds(600),
                         "{\"interval_seconds\":300,\"max_runs\":5,\"run_count\":1}"));
-        assertTrue(taskRepository.findById("task-2").orElseThrow().notificationConfigJson().contains("\"run_count\":1"));
+        assertTrue(taskRepository
+                .findById("task-2")
+                .orElseThrow()
+                .notificationConfigJson()
+                .contains("\"run_count\":1"));
 
         assertEquals(0, taskRepository.deleteById("task-2", "wrong-user"));
         assertEquals(1, taskRepository.deleteById("task-2", "user-1"));

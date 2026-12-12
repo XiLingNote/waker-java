@@ -78,7 +78,7 @@ export function EmployeesPage({ onChatWithEmployee }: EmployeesPageProps) {
       const created = await wakerApi.createEmployee({
         employee_id: newId.trim(),
         name: newName.trim(),
-        role: newRole.trim() || 'Enterprise Digital Employee',
+        role: newRole.trim() || '企业数字员工',
         department: newDept.trim(),
         system_prompt: newPrompt.trim(),
         allowed_tools: newTools,

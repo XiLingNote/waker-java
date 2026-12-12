@@ -7,9 +7,14 @@ import com.waker.common.limiter.PriorityLlmLimiter;
 import com.waker.runtime.agent.DigitalEmployeeAgentFactory;
 import com.waker.runtime.employee.DigitalEmployeeProfile;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
+import com.waker.runtime.hitl.HitlExecutionResult;
+import com.waker.runtime.hitl.HitlExecutionService;
 import com.waker.runtime.llm.LlmPriorityContext;
+import com.waker.sandbox.SandboxExecutionContext;
 import com.waker.server.channel.bus.ChannelAttachment;
 import com.waker.server.model.ModelCatalogService;
+import com.waker.storage.approval.ToolApprovalRecord;
+import com.waker.storage.approval.ToolApprovalRepository;
 import com.waker.storage.signal.ProactiveDigestRecord;
 import com.waker.storage.signal.ProactiveDigestRepository;
 import com.waker.storage.thread.ThreadMetaRecord;
@@ -42,6 +47,8 @@ public final class WakerChannelAgentBridge implements ChannelAgentBridge {
     private final ProactiveDigestRepository digestRepository;
     private final AgentStateStore stateStore;
     private final ModelCatalogService modelCatalogService;
+    private final HitlExecutionService hitlExecutionService;
+    private final ToolApprovalRepository approvalRepository;
 
     public WakerChannelAgentBridge(
             DigitalEmployeeRegistry employeeRegistry,
@@ -50,12 +57,34 @@ public final class WakerChannelAgentBridge implements ChannelAgentBridge {
             ProactiveDigestRepository digestRepository,
             AgentStateStore stateStore,
             ModelCatalogService modelCatalogService) {
+        this(
+                employeeRegistry,
+                agentFactory,
+                threadMetaRepository,
+                digestRepository,
+                stateStore,
+                modelCatalogService,
+                null,
+                null);
+    }
+
+    public WakerChannelAgentBridge(
+            DigitalEmployeeRegistry employeeRegistry,
+            DigitalEmployeeAgentFactory agentFactory,
+            ThreadMetaRepository threadMetaRepository,
+            ProactiveDigestRepository digestRepository,
+            AgentStateStore stateStore,
+            ModelCatalogService modelCatalogService,
+            HitlExecutionService hitlExecutionService,
+            ToolApprovalRepository approvalRepository) {
         this.employeeRegistry = Objects.requireNonNull(employeeRegistry, "employeeRegistry must not be null");
         this.agentFactory = Objects.requireNonNull(agentFactory, "agentFactory must not be null");
         this.threadMetaRepository = threadMetaRepository;
         this.digestRepository = digestRepository;
         this.stateStore = stateStore;
         this.modelCatalogService = modelCatalogService;
+        this.hitlExecutionService = hitlExecutionService;
+        this.approvalRepository = approvalRepository;
     }
 
     @Override
@@ -108,6 +137,15 @@ public final class WakerChannelAgentBridge implements ChannelAgentBridge {
         ensureProactiveSessionSeeded(userId, effectiveSessionId);
 
         String enrichedPrompt = enrichPromptWithAttachments(prompt, attachments);
+        if (hitlExecutionService != null) {
+            HitlExecutionResult outcome = hitlExecutionService.executeWithHitl(
+                    profile.employeeId(), effectiveSessionId, userId, enrichedPrompt);
+            if (threadMetaRepository != null && threadId != null && !threadId.isBlank()) {
+                threadMetaRepository.incrementMessageSeq(threadId, 2L);
+            }
+            return new AgentTurnResult(outcome.replyText().trim(), profile, List.of(), outcome.pendingApprovals());
+        }
+
         HarnessAgent agent = agentFactory.getOrCreateAgent(profile.employeeId());
         Msg userMsg = Msg.builder()
                 .name(userId)
@@ -119,10 +157,12 @@ public final class WakerChannelAgentBridge implements ChannelAgentBridge {
                 .userId(userId)
                 .build();
 
-        Msg reply = LlmPriorityContext.withPriority(
-                PriorityLlmLimiter.Priority.FOREGROUND, () -> agent.call(List.of(userMsg), ctx)
-                        .contextWrite(LlmPriorityContext.reactorContext(PriorityLlmLimiter.Priority.FOREGROUND))
-                        .block());
+        Msg reply = SandboxExecutionContext.withUser(
+                userId,
+                () -> LlmPriorityContext.withPriority(
+                        PriorityLlmLimiter.Priority.FOREGROUND, () -> agent.call(List.of(userMsg), ctx)
+                                .contextWrite(LlmPriorityContext.reactorContext(PriorityLlmLimiter.Priority.FOREGROUND))
+                                .block()));
 
         if (threadMetaRepository != null && threadId != null && !threadId.isBlank()) {
             threadMetaRepository.incrementMessageSeq(threadId, 2L);
@@ -157,6 +197,57 @@ public final class WakerChannelAgentBridge implements ChannelAgentBridge {
         return modelCatalogService.listModels().stream()
                 .map(ModelCatalogService.ModelInfo::name)
                 .toList();
+    }
+
+    @Override
+    public List<ToolApprovalRecord> listPendingApprovals(String userId) {
+        if (approvalRepository == null || userId == null || userId.isBlank()) {
+            return List.of();
+        }
+        Instant now = Instant.now();
+        return approvalRepository.listPendingByUser(userId.trim()).stream()
+                .filter(r -> r.expiresAt() == null || !r.expiresAt().isBefore(now))
+                .toList();
+    }
+
+    @Override
+    public Optional<ApprovalDecisionOutcome> decideApproval(
+            String userId, String approvalId, boolean approve, String note) {
+        if (hitlExecutionService == null || approvalRepository == null || userId == null || userId.isBlank()) {
+            return Optional.empty();
+        }
+        String normalizedUserId = userId.trim();
+        ToolApprovalRecord target;
+        if (approvalId == null || approvalId.isBlank()) {
+            List<ToolApprovalRecord> pending = listPendingApprovals(normalizedUserId);
+            if (pending.isEmpty()) {
+                return Optional.empty();
+            }
+            target = pending.get(pending.size() - 1);
+        } else {
+            Optional<ToolApprovalRecord> found = approvalRepository.findById(approvalId.trim());
+            if (found.isEmpty()) {
+                return Optional.empty();
+            }
+            target = found.get();
+            if (!Objects.equals(normalizedUserId, target.userId())) {
+                throw new WakerException(
+                        ErrorCode.FORBIDDEN, "Tool approval request belongs to another user: " + target.id());
+            }
+        }
+        HitlExecutionResult outcome = approve
+                ? hitlExecutionService.approveAndResume(target.id(), normalizedUserId, note)
+                : hitlExecutionService.rejectAndResume(target.id(), normalizedUserId, note);
+        DigitalEmployeeProfile emp =
+                employeeRegistry.findById(outcome.employeeId()).orElse(null);
+        String statusStr =
+                switch (outcome.status()) {
+                    case COMPLETED -> "completed";
+                    case APPROVAL_REQUIRED -> "approval_required";
+                    case REJECTED -> "rejected";
+                };
+        return Optional.of(new ApprovalDecisionOutcome(
+                statusStr, emp, outcome.replyText().trim(), outcome.pendingApprovals(), outcome.decidedApproval()));
     }
 
     /**

@@ -83,6 +83,7 @@ services:
       JAVA_OPTS: "-XX:MaxRAMPercentage=70.0 -XX:InitialRAMPercentage=25.0 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError -Djava.security.egd=file:/dev/./urandom"
     volumes:
       - waker_server_data:/app/data
+      # Optional personal DingTalk (dws) CLI mount lives in deploy/docker-compose.dws.yml
     ports:
       - "127.0.0.1:${SERVER_PORT:-8010}:8010"
     depends_on:

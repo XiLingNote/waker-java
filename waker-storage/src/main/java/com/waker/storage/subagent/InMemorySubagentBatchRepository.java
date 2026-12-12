@@ -322,8 +322,7 @@ public final class InMemorySubagentBatchRepository implements SubagentBatchRepos
         lock.lock();
         try {
             SubagentBatchItemRecord existing = items.get(itemId);
-            if (existing == null
-                    || (!"pending".equals(existing.status()) && !"running".equals(existing.status()))) {
+            if (existing == null || (!"pending".equals(existing.status()) && !"running".equals(existing.status()))) {
                 return 0;
             }
             Instant now = Instant.now();
@@ -362,8 +361,7 @@ public final class InMemorySubagentBatchRepository implements SubagentBatchRepos
         lock.lock();
         try {
             SubagentBatchItemRecord existing = items.get(itemId);
-            if (existing == null
-                    || (!"failed".equals(existing.status()) && !"cancelled".equals(existing.status()))) {
+            if (existing == null || (!"failed".equals(existing.status()) && !"cancelled".equals(existing.status()))) {
                 return 0;
             }
             Instant now = Instant.now();
