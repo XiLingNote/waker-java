@@ -793,6 +793,55 @@ export function ResearchChatView({
   }, [initialPrompt, onConsumeInitialPrompt]);
 
   const messages = useMemo(() => activeThread?.messages ?? [], [activeThread?.messages]);
+
+  // 当切换到本地尚无消息缓存的远程会话（例如钉钉/飞书/微信机器人同步的会话或跨设备会话）时，
+  // 自动从后端 AgentStateStore 拉取历史消息并回填到线程时间线。
+  const hydratedThreadsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!activeThreadId || !activeThread) return;
+    if ((activeThread.messages?.length ?? 0) > 0) return;
+    if (hydratedThreadsRef.current.has(activeThreadId)) return;
+    hydratedThreadsRef.current.add(activeThreadId);
+
+    let cancelled = false;
+    void wakerApi
+      .getThreadMessages(activeThreadId)
+      .then((res) => {
+        if (cancelled) return;
+        const remoteMsgs = res.messages ?? [];
+        if (remoteMsgs.length === 0) return;
+        const mapped: ChatTimelineMessage[] = remoteMsgs.map((m) => ({
+          id: m.id,
+          role: m.role,
+          content: m.content,
+          ts: activeThread.updatedAt || new Date().toISOString(),
+        }));
+        onUpdateThread(activeThreadId, (existing) => {
+          if (!existing) {
+            return {
+              ...activeThread,
+              messages: mapped,
+            };
+          }
+          if (existing.messages.length > 0) {
+            return existing;
+          }
+          return {
+            ...existing,
+            messages: mapped,
+          };
+        });
+      })
+      .catch(() => {
+        // 允许后续重试
+        hydratedThreadsRef.current.delete(activeThreadId);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeThreadId, activeThread, onUpdateThread]);
+
   const outlineChapters = useMemo(() => buildConversationOutline(messages), [messages]);
 
   const lastAssistantMsgIndex = useMemo(() => {

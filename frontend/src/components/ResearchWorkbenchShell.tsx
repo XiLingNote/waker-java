@@ -39,6 +39,7 @@ import { ResearchChatView } from '../pages/ResearchChatView';
 import { TokenUsagePage } from '../pages/TokenUsagePage';
 import { WorkspacePage } from '../pages/WorkspacePage';
 import { ArtifactInspectorPane } from './ArtifactInspectorPane';
+import { PlatformIcon } from './PlatformIcon';
 import { ResearchCommandPalette } from './ResearchCommandPalette';
 import { ScheduledTasksPanel } from './ScheduledTasksPanel';
 import { useToast } from './ToastProvider';
@@ -861,6 +862,9 @@ export function ResearchWorkbenchShell({
                               title="点击切换，双击重命名"
                             >
                               <div className="flex items-center gap-1">
+                                {thread.channelType && (
+                                  <PlatformIcon platform={thread.channelType} size={14} />
+                                )}
                                 {thread.pinned && (
                                   <Pin className="h-3 w-3 shrink-0 fill-current text-amber-500" />
                                 )}

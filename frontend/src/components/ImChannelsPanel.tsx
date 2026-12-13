@@ -9,7 +9,6 @@ import {
   Copy,
   Eye,
   EyeOff,
-  KeyRound,
   Link2,
   QrCode,
   Radio,
@@ -31,6 +30,7 @@ import {
   isMaskedSecretValue,
   prepareChannelFormSubmission,
 } from '../utils/channelFormHelpers';
+import { PlatformIcon } from './PlatformIcon';
 import { StatusBadge } from './StatusBadge';
 import { useToast } from './ToastProvider';
 
@@ -395,12 +395,8 @@ export function ImChannelsPanel({ isAdmin }: ImChannelsPanelProps) {
                   <div className="space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={`inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-semibold uppercase ${meta.accentClass}`}
-                          >
-                            {p.provider}
-                          </span>
+                        <div className="flex items-center gap-2">
+                          <PlatformIcon platform={p.provider} size={22} />
                           <span className="truncate font-semibold text-[var(--text-primary)]">
                             {meta.title}
                           </span>
@@ -520,7 +516,7 @@ export function ImChannelsPanel({ isAdmin }: ImChannelsPanelProps) {
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
-                <KeyRound className="h-4 w-4 text-[var(--brand)]" />
+                <PlatformIcon platform={selectedProvider.provider} size={20} />
                 <h4 className="text-sm font-semibold">{selectedMeta.title} 运行时凭据配置</h4>
                 <StatusBadge
                   status={getProviderRunBadge(selectedProvider).status}
@@ -898,6 +894,7 @@ export function ImChannelsPanel({ isAdmin }: ImChannelsPanelProps) {
                   className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3.5 py-2.5 text-xs"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
+                    <PlatformIcon platform={c.provider} size={20} />
                     <span
                       className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold ${meta.accentClass}`}
                     >
@@ -965,7 +962,10 @@ export function ImChannelsPanel({ isAdmin }: ImChannelsPanelProps) {
                   className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs space-y-1.5"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold">{meta.title}</span>
+                    <span className="flex items-center gap-1.5 font-semibold">
+                      <PlatformIcon platform={row.name} size={16} />
+                      <span>{meta.title}</span>
+                    </span>
                     {row.status ? (
                       <StatusBadge status={row.status} />
                     ) : (
