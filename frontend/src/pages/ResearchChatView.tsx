@@ -794,14 +794,12 @@ export function ResearchChatView({
 
   const messages = useMemo(() => activeThread?.messages ?? [], [activeThread?.messages]);
 
-  // 当切换到本地尚无消息缓存的远程会话（例如钉钉/飞书/微信机器人同步的会话或跨设备会话）时，
-  // 自动从后端 AgentStateStore 拉取历史消息并回填到线程时间线。
-  const hydratedThreadsRef = useRef<Set<string>>(new Set());
+  // 当切换到远程会话（特别是钉钉/飞书/微信机器人同步的会话）时，
+  // 从后端 AgentStateStore 同步完整历史消息；若本地为空或少于后端消息数，则回填完整时间线。
   useEffect(() => {
-    if (!activeThreadId || !activeThread) return;
-    if ((activeThread.messages?.length ?? 0) > 0) return;
-    if (hydratedThreadsRef.current.has(activeThreadId)) return;
-    hydratedThreadsRef.current.add(activeThreadId);
+    if (!activeThreadId || !activeThread || streaming) return;
+    const isChannelThread =
+      Boolean(activeThread.channelType) || activeThread.source === 'channel';
 
     let cancelled = false;
     void wakerApi
@@ -810,6 +808,18 @@ export function ResearchChatView({
         if (cancelled) return;
         const remoteMsgs = res.messages ?? [];
         if (remoteMsgs.length === 0) return;
+        const localMsgs = activeThread.messages ?? [];
+        if (!isChannelThread && localMsgs.length >= remoteMsgs.length) {
+          return;
+        }
+        if (
+          isChannelThread &&
+          localMsgs.length === remoteMsgs.length &&
+          localMsgs[localMsgs.length - 1]?.content ===
+            remoteMsgs[remoteMsgs.length - 1]?.content
+        ) {
+          return;
+        }
         const mapped: ChatTimelineMessage[] = remoteMsgs.map((m) => ({
           id: m.id,
           role: m.role,
@@ -823,7 +833,7 @@ export function ResearchChatView({
               messages: mapped,
             };
           }
-          if (existing.messages.length > 0) {
+          if (!isChannelThread && existing.messages.length >= remoteMsgs.length) {
             return existing;
           }
           return {
@@ -833,14 +843,13 @@ export function ResearchChatView({
         });
       })
       .catch(() => {
-        // 允许后续重试
-        hydratedThreadsRef.current.delete(activeThreadId);
+        // 离线或尚无持久化上下文时保留本地消息
       });
 
     return () => {
       cancelled = true;
     };
-  }, [activeThreadId, activeThread, onUpdateThread]);
+  }, [activeThreadId, activeThread?.channelType, activeThread?.source, streaming, onUpdateThread]);
 
   const outlineChapters = useMemo(() => buildConversationOutline(messages), [messages]);
 

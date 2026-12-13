@@ -28,6 +28,7 @@ import {
   wakerApi,
 } from '../api/client';
 import { MarkdownView } from '../components/MarkdownView';
+import { PlatformIcon } from '../components/PlatformIcon';
 import { StatusBadge, formatBytes, formatTime } from '../components/StatusBadge';
 import { useToast } from '../components/ToastProvider';
 import { formatAguiExecutionError } from '../utils/llmErrorFormatting';
@@ -155,6 +156,59 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
       cancelled = true;
     };
   }, []);
+
+  // 打开或切换线程时，从后端 AgentStateStore 同步完整历史消息：
+  // 解决钉钉/飞书/微信机器人同步的会话在本地只缓存了部分消息（或为空）导致聊天记录缺失的问题。
+  useEffect(() => {
+    if (!activeThreadId || streaming) return;
+    let cancelled = false;
+    void wakerApi
+      .getThreadMessages(activeThreadId)
+      .then((res) => {
+        if (cancelled) return;
+        const remoteMsgs = res.messages ?? [];
+        if (remoteMsgs.length === 0) return;
+        setThreads((prev) => {
+          const idx = prev.findIndex((t) => t.threadId === activeThreadId);
+          if (idx < 0) return prev;
+          const existing = prev[idx];
+          const isChannelThread =
+            Boolean(existing.channelType) || existing.source === 'channel';
+          if (
+            !isChannelThread &&
+            existing.messages.length >= remoteMsgs.length
+          ) {
+            return prev;
+          }
+          if (
+            isChannelThread &&
+            existing.messages.length === remoteMsgs.length &&
+            existing.messages[existing.messages.length - 1]?.content ===
+              remoteMsgs[remoteMsgs.length - 1]?.content
+          ) {
+            return prev;
+          }
+          const mapped: ChatTimelineMessage[] = remoteMsgs.map((m) => ({
+            id: m.id,
+            role: m.role,
+            content: m.content,
+            ts: existing.updatedAt || new Date().toISOString(),
+          }));
+          const next = [...prev];
+          next[idx] = {
+            ...existing,
+            messages: mapped,
+          };
+          return next;
+        });
+      })
+      .catch(() => {
+        // 网络异常或尚无持久化上下文时保留本地消息
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeThreadId, activeThread?.channelType, activeThread?.source, streaming]);
 
   useEffect(() => {
     if (!launchDraft) return;
@@ -584,7 +638,12 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
                     }}
                     className="min-w-0 flex-1 text-left"
                   >
-                    <div className="truncate font-medium">{t.title}</div>
+                    <div className="flex items-center gap-1.5">
+                      {t.channelType && (
+                        <PlatformIcon platform={t.channelType} size={14} />
+                      )}
+                      <div className="truncate font-medium">{t.title}</div>
+                    </div>
                     <div className="font-mono-num truncate text-[10px] text-[var(--text-muted)]">
                       {t.employeeId} · {t.messages.length} 条
                     </div>
