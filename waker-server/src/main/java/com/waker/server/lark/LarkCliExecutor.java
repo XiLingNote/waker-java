@@ -11,6 +11,7 @@ import com.waker.storage.channel.ChannelRuntimeConfigRepository;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -44,6 +45,14 @@ public interface LarkCliExecutor {
     boolean detectBinaryInstalled();
 
     boolean isFeishuAppConfigured();
+
+    default boolean isProfileAppConfigured(String userId) {
+        return isFeishuAppConfigured();
+    }
+
+    default String getProfileConfiguredAppId(String userId) {
+        return "";
+    }
 
     Path resolveUserProfileDir(String userId);
 
@@ -114,6 +123,20 @@ public interface LarkCliExecutor {
             return resolveFeishuAppCredentials().isConfigured();
         }
 
+        @Override
+        public boolean isProfileAppConfigured(String userId) {
+            return !getProfileConfiguredAppId(userId).isEmpty();
+        }
+
+        @Override
+        public String getProfileConfiguredAppId(String userId) {
+            if (!isPersonalUserId(userId)) {
+                return "";
+            }
+            Path configFile = peekUserProfileDir(userId).resolve(".lark-cli").resolve("config.json");
+            return readConfiguredAppId(configFile);
+        }
+
         public FeishuAppCredentials resolveFeishuAppCredentials() {
             String appId = "";
             String appSecret = "";
@@ -158,7 +181,7 @@ public interface LarkCliExecutor {
             ensureOwnerOnlyDirectory(userDir);
             Path configDir = userDir.resolve(".lark-cli");
             ensureOwnerOnlyDirectory(configDir);
-            syncFeishuAppConfig(configDir);
+            syncFeishuAppConfig(userDir, configDir);
             return userDir;
         }
 
@@ -249,7 +272,11 @@ public interface LarkCliExecutor {
                             ErrorCode.SERVICE_UNAVAILABLE, "未检测到 lark-cli 命令行工具，请先安装并配置 WAKER_LARK_BIN"));
             Path userDir = resolveUserProfileDir(userId);
             Path configDir = userDir.resolve(".lark-cli");
+            return startRawProcess(binary, userDir, configDir, args, resolveFeishuAppCredentials());
+        }
 
+        private Process startRawProcess(
+                Path binary, Path userDir, Path configDir, List<String> args, FeishuAppCredentials creds) {
             List<String> command = new ArrayList<>(1 + (args == null ? 0 : args.size()));
             command.add(binary.toString());
             if (args != null) {
@@ -260,8 +287,7 @@ public interface LarkCliExecutor {
             userEnv.put("HOME", userDir.toString());
             userEnv.put(ENV_LARK_CLI_CONFIG_DIR, configDir.toString());
             userEnv.put("XDG_CONFIG_HOME", userDir.resolve(".config").toString());
-            FeishuAppCredentials creds = resolveFeishuAppCredentials();
-            if (creds.isConfigured()) {
+            if (creds != null && creds.isConfigured()) {
                 userEnv.put("LARK_APP_ID", creds.appId());
                 userEnv.put("LARK_APP_SECRET", creds.appSecret());
                 userEnv.put("FEISHU_APP_ID", creds.appId());
@@ -281,7 +307,7 @@ public interface LarkCliExecutor {
             }
         }
 
-        private void syncFeishuAppConfig(Path configDir) {
+        private void syncFeishuAppConfig(Path userDir, Path configDir) {
             FeishuAppCredentials creds = resolveFeishuAppCredentials();
             if (!creds.isConfigured()) {
                 return;
@@ -289,6 +315,51 @@ public interface LarkCliExecutor {
             Path configFile = configDir.resolve("config.json");
             profileConfigLock.lock();
             try {
+                String existingAppId = readConfiguredAppId(configFile);
+                if (creds.appId().equals(existingAppId) && Files.isRegularFile(configFile)) {
+                    // Already configured with the same appId via official lark-cli config init
+                    return;
+                }
+
+                Optional<Path> binaryOpt = resolveLarkBinary(configuredBinary);
+                if (binaryOpt.isPresent()) {
+                    // Use official non-interactive `lark-cli config init --app-id ... --app-secret-stdin --brand
+                    // feishu`
+                    // so lark-cli writes its native schema and encrypted secret storage cleanly.
+                    List<String> initArgs = List.of(
+                            "config", "init", "--app-id", creds.appId(), "--app-secret-stdin", "--brand", "feishu");
+                    Process proc = startRawProcess(binaryOpt.get(), userDir, configDir, initArgs, creds);
+                    try (OutputStream stdin = proc.getOutputStream()) {
+                        stdin.write((creds.appSecret() + "\n").getBytes(StandardCharsets.UTF_8));
+                        stdin.flush();
+                    } catch (IOException ignored) {
+                        // Process may exit early
+                    }
+                    ByteArrayOutputStream outBuf = new ByteArrayOutputStream();
+                    ByteArrayOutputStream errBuf = new ByteArrayOutputStream();
+                    Thread outReader = Thread.startVirtualThread(() -> drainBounded(proc.getInputStream(), outBuf));
+                    Thread errReader = Thread.startVirtualThread(() -> drainBounded(proc.getErrorStream(), errBuf));
+                    try {
+                        boolean finished = proc.waitFor(15, TimeUnit.SECONDS);
+                        if (!finished) {
+                            terminateGracefullyThenForce(proc);
+                        }
+                        outReader.join(2000);
+                        errReader.join(2000);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        terminateGracefullyThenForce(proc);
+                    }
+                    if (!readConfiguredAppId(configFile).isEmpty()) {
+                        return;
+                    }
+                    log.debug(
+                            "lark-cli config init did not produce config.json in {} (exit={}), falling back to file seed",
+                            configDir,
+                            proc.isAlive() ? -1 : proc.exitValue());
+                }
+
+                // Fallback for test / non-CLI environments: write camelCase schema matching lark-cli config.json
                 Map<String, Object> payload = new LinkedHashMap<>();
                 if (Files.isRegularFile(configFile)) {
                     try {
@@ -306,14 +377,11 @@ public interface LarkCliExecutor {
                                 ex.getMessage());
                         return;
                     }
-                    String existingAppId = stringVal(payload.get("app_id"));
-                    String existingAppSecret = stringVal(payload.get("app_secret"));
-                    if (creds.appId().equals(existingAppId) && creds.appSecret().equals(existingAppSecret)) {
-                        return;
-                    }
                 }
-                payload.put("app_id", creds.appId());
-                payload.put("app_secret", creds.appSecret());
+                payload.put("appId", creds.appId());
+                payload.put("appSecret", creds.appSecret());
+                payload.remove("app_id");
+                payload.remove("app_secret");
                 if (stringVal(payload.get("brand")).isEmpty()) {
                     payload.put("brand", "feishu");
                 }
@@ -328,6 +396,44 @@ public interface LarkCliExecutor {
                 log.debug("Failed to sync lark-cli config.json in {}: {}", configDir, ex.getMessage());
             } finally {
                 profileConfigLock.unlock();
+            }
+        }
+
+        private static String readConfiguredAppId(Path configFile) {
+            if (configFile == null || !Files.isRegularFile(configFile)) {
+                return "";
+            }
+            try {
+                String raw = Files.readString(configFile, StandardCharsets.UTF_8);
+                if (raw == null || raw.isBlank()) {
+                    return "";
+                }
+                Map<String, Object> parsed = JsonUtils.fromJson(raw, MAP_TYPE);
+                if (parsed == null) {
+                    return "";
+                }
+                String appId = stringVal(parsed.get("appId"));
+                if (!appId.isEmpty()) {
+                    return appId;
+                }
+                String legacyAppId = stringVal(parsed.get("app_id"));
+                if (!legacyAppId.isEmpty()) {
+                    return legacyAppId;
+                }
+                Object appsObj = parsed.get("apps");
+                if (appsObj instanceof List<?> list) {
+                    for (Object entry : list) {
+                        if (entry instanceof Map<?, ?> m) {
+                            String id = stringVal(m.get("appId"));
+                            if (!id.isEmpty()) {
+                                return id;
+                            }
+                        }
+                    }
+                }
+                return "";
+            } catch (Exception ex) {
+                return "";
             }
         }
 

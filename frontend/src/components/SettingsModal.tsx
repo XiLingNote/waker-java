@@ -1507,7 +1507,12 @@ export function SettingsModal({
             {activeTab === 'channels' && <ImChannelsPanel isAdmin={isAdmin} />}
 
             {/* 7. 统一个人 IM 助手（个人钉钉 DWS + 个人飞书 Lark） */}
-            {activeTab === 'dws' && <PersonalImAssistantPanel employees={employees} />}
+            {activeTab === 'dws' && (
+              <PersonalImAssistantPanel
+                employees={employees}
+                onOpenChannels={() => setTab('channels')}
+              />
+            )}
 
             {activeTab === 'memory' && (
               <div className="space-y-5 text-xs">

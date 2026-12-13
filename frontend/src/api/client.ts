@@ -1249,6 +1249,8 @@ export const wakerApi = {
     apiRequest<LarkProfileInitResult>('/api/lark/profile/init', { method: 'POST' }),
   clearLarkProfile: () =>
     apiRequest<LarkProfileClearResult>('/api/lark/profile', { method: 'DELETE' }),
+  startLarkConfigInitNew: () =>
+    apiRequest<LarkAuthSessionInfo>('/api/lark/config/init-new', { method: 'POST' }),
   startLarkAuth: () =>
     apiRequest<LarkAuthSessionInfo>('/api/lark/auth/start', { method: 'POST' }),
   getLarkAuthSession: (loginId: string) =>

@@ -1188,6 +1188,8 @@ export interface LarkStatusInfo {
   user_id: string;
   lark_installed: boolean;
   feishu_app_configured: boolean;
+  profile_app_configured?: boolean;
+  profile_app_id?: string;
   isolation_enabled: boolean;
   profile_initialized: boolean;
   credentials_present: boolean;
@@ -1222,6 +1224,7 @@ export interface LarkProfileClearResult {
 export interface LarkAuthSessionInfo {
   login_id: string;
   session_id: string;
+  kind?: 'auth_login' | 'config_init_new' | string;
   status: 'starting' | 'awaiting_user' | 'completed' | 'failed' | 'cancelled' | 'expired' | string;
   verification_url: string;
   user_code: string;

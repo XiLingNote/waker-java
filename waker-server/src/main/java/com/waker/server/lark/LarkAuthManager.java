@@ -30,6 +30,9 @@ import org.slf4j.LoggerFactory;
  */
 public final class LarkAuthManager implements AutoCloseable {
 
+    public static final String KIND_AUTH_LOGIN = "auth_login";
+    public static final String KIND_CONFIG_INIT_NEW = "config_init_new";
+
     private static final Logger log = LoggerFactory.getLogger(LarkAuthManager.class);
     private static final Duration SESSION_TTL = Duration.ofMinutes(5);
     private static final Pattern URL_PATTERN = Pattern.compile("https?://[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=%-]+");
@@ -56,7 +59,7 @@ public final class LarkAuthManager implements AutoCloseable {
         }
         try {
             LarkCliExecutor.CommandOutcome outcome =
-                    cliExecutor.runCommand(userId, List.of("auth", "status"), Duration.ofSeconds(15));
+                    cliExecutor.runCommand(userId, List.of("auth", "status", "--json"), Duration.ofSeconds(15));
             return parseAuthStatusOutput(outcome);
         } catch (Exception ex) {
             log.debug("Failed to query lark-cli auth status for userId={}: {}", userId, ex.getMessage());
@@ -69,19 +72,62 @@ public final class LarkAuthManager implements AutoCloseable {
             throw new WakerException(ErrorCode.INVALID_ARGUMENT, "userId must not be blank");
         }
         String uid = userId.trim();
+        if (!cliExecutor.detectBinaryInstalled()) {
+            throw new WakerException(ErrorCode.SERVICE_UNAVAILABLE, "未检测到 lark-cli 命令行工具，请先安装并配置 WAKER_LARK_BIN");
+        }
+        // Trigger credential sync from Feishu channel if configured
+        cliExecutor.resolveUserProfileDir(uid);
+        if (!cliExecutor.isProfileAppConfigured(uid) && !cliExecutor.isFeishuAppConfigured()) {
+            throw new WakerException(
+                    ErrorCode.INVALID_ARGUMENT,
+                    "尚未配置飞书应用凭据：请先在「IM 渠道 → 飞书」填写 App ID / App Secret，或点击「浏览器一键新建个人飞书应用」完成初始化");
+        }
         lock.lock();
         try {
             cancelExistingForUserLocked(uid);
-            List<String> args = List.of("auth", "login", "--recommend");
+            List<String> args = List.of("auth", "login", "--recommend", "--json");
             Process process = cliExecutor.startLoginProcess(uid, args);
             String loginId =
                     "lrkl_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
             Instant now = Instant.now();
-            LoginSession session = new LoginSession(loginId, uid, process, now, now.plus(SESSION_TTL));
+            LoginSession session = new LoginSession(
+                    loginId, uid, KIND_AUTH_LOGIN, process, now, now.plus(SESSION_TTL), "正在获取飞书 OAuth 授权链接...");
             sessionsById.put(loginId, session);
             activeSessionIdByUser.put(uid, loginId);
             spawnMonitors(session);
-            awaitInitialPrompt(session, 1500);
+            awaitInitialPrompt(session, 2000);
+            return session.snapshot();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Starts an interactive browser-assisted {@code lark-cli config init --new} flow for employees who want to
+     * create a dedicated personal Feishu app without pre-configuring enterprise channel credentials.
+     */
+    public LoginSnapshot startConfigInitNew(String userId) {
+        if (userId == null || userId.isBlank()) {
+            throw new WakerException(ErrorCode.INVALID_ARGUMENT, "userId must not be blank");
+        }
+        String uid = userId.trim();
+        if (!cliExecutor.detectBinaryInstalled()) {
+            throw new WakerException(ErrorCode.SERVICE_UNAVAILABLE, "未检测到 lark-cli 命令行工具，请先安装并配置 WAKER_LARK_BIN");
+        }
+        lock.lock();
+        try {
+            cancelExistingForUserLocked(uid);
+            List<String> args = List.of("config", "init", "--new", "--brand", "feishu");
+            Process process = cliExecutor.startLoginProcess(uid, args);
+            String loginId =
+                    "lrkc_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
+            Instant now = Instant.now();
+            LoginSession session = new LoginSession(
+                    loginId, uid, KIND_CONFIG_INIT_NEW, process, now, now.plus(SESSION_TTL), "正在生成飞书应用创建引导链接...");
+            sessionsById.put(loginId, session);
+            activeSessionIdByUser.put(uid, loginId);
+            spawnMonitors(session);
+            awaitInitialPrompt(session, 2500);
             return session.snapshot();
         } finally {
             lock.unlock();
@@ -170,13 +216,18 @@ public final class LarkAuthManager implements AutoCloseable {
                 boolean finished = session.process.waitFor(SESSION_TTL.toMillis(), TimeUnit.MILLISECONDS);
                 if (!finished) {
                     terminateGracefully(session.process);
-                    session.markTerminal("expired", "飞书授权登录已超时，请重新发起");
+                    session.markTerminal("expired", "飞书操作已超时，请重新发起");
                 } else if (!session.isTerminal()) {
                     int code = session.process.exitValue();
                     if (code == 0) {
-                        session.markTerminal("completed", "个人飞书授权成功");
+                        String okMsg = KIND_CONFIG_INIT_NEW.equals(session.kind)
+                                ? "个人飞书应用初始化成功，请点击「发起飞书 OAuth 授权登录」完成账号授权"
+                                : "个人飞书授权成功";
+                        session.markTerminal("completed", okMsg);
                     } else {
-                        session.markTerminal("failed", "飞书授权未完成（退出码 " + code + "）");
+                        String hint = session.lastErrorHint();
+                        String errMsg = !hint.isEmpty() ? "飞书授权未完成：" + hint : "飞书授权未完成（退出码 " + code + "）";
+                        session.markTerminal("failed", errMsg);
                     }
                 }
             } catch (InterruptedException ex) {
@@ -220,9 +271,20 @@ public final class LarkAuthManager implements AutoCloseable {
                     session.markTerminal("completed", "个人飞书授权成功");
                     return;
                 }
+                JsonNode errNode = node.get("error");
+                if (errNode != null && errNode.isObject()) {
+                    String errMsg = firstText(errNode, "message", "subtype");
+                    if (!errMsg.isEmpty()) {
+                        session.recordErrorHint(errMsg);
+                    }
+                }
             } catch (Exception ignored) {
                 // Fall through to text parsing
             }
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        if (lower.contains("not configured") || lower.contains("invalid_client") || lower.contains("does not exist")) {
+            session.recordErrorHint(trimmed.length() > 180 ? trimmed.substring(0, 180) : trimmed);
         }
         String foundUrl = "";
         Matcher urlMatcher = URL_PATTERN.matcher(trimmed);
@@ -363,6 +425,7 @@ public final class LarkAuthManager implements AutoCloseable {
 
     public record LoginSnapshot(
             String loginId,
+            String kind,
             String status,
             String verificationUrl,
             String userCode,
@@ -380,6 +443,7 @@ public final class LarkAuthManager implements AutoCloseable {
     static final class LoginSession {
         private final String loginId;
         private final String userId;
+        private final String kind;
         private final Process process;
         private final Instant createdAt;
         private final Instant expiresAt;
@@ -387,14 +451,28 @@ public final class LarkAuthManager implements AutoCloseable {
         private String status = "starting";
         private String verificationUrl = "";
         private String userCode = "";
-        private String message = "正在获取飞书 OAuth 授权链接...";
+        private String message;
+        private String errorHint = "";
 
         LoginSession(String loginId, String userId, Process process, Instant createdAt, Instant expiresAt) {
+            this(loginId, userId, KIND_AUTH_LOGIN, process, createdAt, expiresAt, "正在获取飞书 OAuth 授权链接...");
+        }
+
+        LoginSession(
+                String loginId,
+                String userId,
+                String kind,
+                Process process,
+                Instant createdAt,
+                Instant expiresAt,
+                String initialMessage) {
             this.loginId = loginId;
             this.userId = userId;
+            this.kind = (kind == null || kind.isBlank()) ? KIND_AUTH_LOGIN : kind;
             this.process = process;
             this.createdAt = createdAt;
             this.expiresAt = expiresAt;
+            this.message = initialMessage == null ? "正在获取飞书授权链接..." : initialMessage;
         }
 
         void updatePrompt(String url, String code) {
@@ -411,8 +489,29 @@ public final class LarkAuthManager implements AutoCloseable {
                 }
                 if (!this.verificationUrl.isEmpty() || !this.userCode.isEmpty()) {
                     this.status = "awaiting_user";
-                    this.message = "请打开授权链接并在飞书中确认授权";
+                    this.message = KIND_CONFIG_INIT_NEW.equals(this.kind) ? "请打开浏览器链接并在飞书中确认创建应用" : "请打开授权链接并在飞书中确认授权";
                 }
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        void recordErrorHint(String hint) {
+            if (hint == null || hint.isBlank()) {
+                return;
+            }
+            stateLock.lock();
+            try {
+                this.errorHint = hint.trim();
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        String lastErrorHint() {
+            stateLock.lock();
+            try {
+                return errorHint;
             } finally {
                 stateLock.unlock();
             }
@@ -459,7 +558,7 @@ public final class LarkAuthManager implements AutoCloseable {
         LoginSnapshot snapshot() {
             stateLock.lock();
             try {
-                return new LoginSnapshot(loginId, status, verificationUrl, userCode, message, expiresAt);
+                return new LoginSnapshot(loginId, kind, status, verificationUrl, userCode, message, expiresAt);
             } finally {
                 stateLock.unlock();
             }

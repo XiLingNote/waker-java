@@ -50,6 +50,7 @@ import { useToast } from './ToastProvider';
 
 interface PersonalImAssistantPanelProps {
   employees: DigitalEmployee[];
+  onOpenChannels?: () => void;
 }
 
 const LOG_STATUS_LABELS: Record<string, { label: string; cls: string }> = {
@@ -78,7 +79,10 @@ function getListenerStatusBadge(running: boolean | undefined, state: string | un
   return { status: 'disabled', label: '未启动' };
 }
 
-export function PersonalImAssistantPanel({ employees }: PersonalImAssistantPanelProps) {
+export function PersonalImAssistantPanel({
+  employees,
+  onOpenChannels,
+}: PersonalImAssistantPanelProps) {
   const { notify } = useToast();
   const queryClient = useQueryClient();
 
@@ -244,10 +248,14 @@ export function PersonalImAssistantPanel({ employees }: PersonalImAssistantPanel
         const next = await wakerApi.getLarkAuthSession(loginId);
         setLarkLoginSession(next);
         if (next.status === 'completed') {
-          notify('个人飞书授权成功');
+          notify(
+            next.kind === 'config_init_new'
+              ? '个人飞书应用初始化成功，请点击「发起飞书 OAuth 授权登录」完成账号授权'
+              : '个人飞书授权成功',
+          );
           void queryClient.invalidateQueries({ queryKey: ['lark-status'] });
         } else if (next.status === 'failed' || next.status === 'expired') {
-          notify(next.message || '个人飞书授权未完成', 'error');
+          notify(next.message || '个人飞书操作未完成', 'error');
         }
       } catch {
         // Ignore transient poll errors
@@ -334,6 +342,15 @@ export function PersonalImAssistantPanel({ employees }: PersonalImAssistantPanel
       void queryClient.invalidateQueries({ queryKey: ['lark-status'] });
     },
     onError: (err: Error) => notify(err.message || '初始化个人飞书隔离目录失败', 'error'),
+  });
+
+  const startLarkConfigInitNewMut = useMutation({
+    mutationFn: () => wakerApi.startLarkConfigInitNew(),
+    onSuccess: (snap) => {
+      setLarkLoginSession(snap);
+      notify('已发起飞书应用创建引导，请打开链接在浏览器中确认创建');
+    },
+    onError: (err: Error) => notify(err.message || '发起飞书应用创建失败', 'error'),
   });
 
   const startLarkAuthMut = useMutation({
@@ -453,6 +470,9 @@ export function PersonalImAssistantPanel({ employees }: PersonalImAssistantPanel
   // ---------- Derived Data ----------
   const dwsStatus = dwsStatusQuery.data;
   const larkStatus = larkStatusQuery.data;
+  const larkAppReady = Boolean(
+    larkStatus?.profile_app_configured || larkStatus?.feishu_app_configured,
+  );
   const dwsLogs = dwsLogsQuery.data?.logs ?? [];
   const larkLogs = larkLogsQuery.data?.logs ?? [];
 
@@ -765,16 +785,34 @@ export function PersonalImAssistantPanel({ employees }: PersonalImAssistantPanel
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  disabled={!larkStatus?.lark_installed || startLarkAuthMut.isPending}
+                  disabled={
+                    !larkStatus?.lark_installed ||
+                    startLarkAuthMut.isPending ||
+                    startLarkConfigInitNewMut.isPending
+                  }
                   onClick={() => {
                     setActivePlatform('feishu');
-                    startLarkAuthMut.mutate();
+                    if (larkAppReady) {
+                      startLarkAuthMut.mutate();
+                    } else {
+                      startLarkConfigInitNewMut.mutate();
+                    }
                   }}
-                  title={larkStatus?.lark_installed ? '发起个人飞书 OAuth 授权登录' : '未检测到 lark-cli 二进制'}
+                  title={
+                    !larkStatus?.lark_installed
+                      ? '未检测到 lark-cli 二进制'
+                      : larkAppReady
+                        ? '发起个人飞书 OAuth 授权登录'
+                        : '当前尚未配置飞书应用，点击通过浏览器一键新建个人飞书应用'
+                  }
                   className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)] hover:border-[var(--brand)] hover:text-[var(--brand)] disabled:opacity-50"
                 >
                   <Sparkles className="h-3 w-3 text-[var(--brand)]" />
-                  {larkStatus?.authenticated ? '重授权' : '快捷登录'}
+                  {larkStatus?.authenticated
+                    ? '重授权'
+                    : larkAppReady
+                      ? '快捷登录'
+                      : '一键建应用'}
                 </button>
                 <button
                   type="button"
@@ -1109,24 +1147,54 @@ export function PersonalImAssistantPanel({ employees }: PersonalImAssistantPanel
               />
             </div>
 
-            {/* 飞书应用凭据复用状态提示 */}
+            {/* 飞书应用凭据复用 / 自助初始化双轨引导 */}
             <div
-              className={`flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-[11px] ${
-                larkStatus?.feishu_app_configured
+              className={`rounded-xl border px-3.5 py-2.5 text-[11px] space-y-2 ${
+                larkAppReady
                   ? 'border-emerald-500/30 bg-emerald-500/8 text-emerald-700 dark:text-emerald-300'
                   : 'border-amber-500/30 bg-amber-500/8 text-amber-700 dark:text-amber-300'
               }`}
             >
-              {larkStatus?.feishu_app_configured ? (
-                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <div className="flex items-start gap-2">
+                {larkAppReady ? (
+                  <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>
+                  {larkStatus?.feishu_app_configured
+                    ? `飞书应用凭据已就绪：已复用「IM 渠道 → 飞书」的企业 App 凭据${larkStatus.profile_app_id ? `（${larkStatus.profile_app_id}）` : ''}，直接点击下方按钮即可发起个人 OAuth 授权。`
+                    : larkStatus?.profile_app_configured
+                      ? `个人飞书应用已就绪${larkStatus.profile_app_id ? `（${larkStatus.profile_app_id}）` : ''}：已完成独立应用初始化，直接点击下方按钮即可发起个人 OAuth 授权。`
+                      : '尚未配置飞书应用凭据，请选择以下任一方式完成初始化（无需修改 .env 或重启服务）：'}
+                </span>
+              </div>
+
+              {!larkAppReady && (
+                <div className="flex flex-wrap items-center gap-2 pl-5">
+                  {onOpenChannels && (
+                    <button
+                      type="button"
+                      onClick={onOpenChannels}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand)] px-3 py-1.5 text-[11px] font-medium text-white hover:opacity-90"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      前往「IM 渠道」配置企业飞书应用（推荐）
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={!larkStatus?.lark_installed || startLarkConfigInitNewMut.isPending}
+                    onClick={() => startLarkConfigInitNewMut.mutate()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-600/35 bg-[var(--bg-surface)] px-3 py-1.5 text-[11px] font-medium text-amber-800 hover:border-[var(--brand)] hover:text-[var(--brand)] disabled:opacity-50 dark:text-amber-200"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    {startLarkConfigInitNewMut.isPending
+                      ? '正在生成建应用链接...'
+                      : '浏览器一键新建个人飞书应用'}
+                  </button>
+                </div>
               )}
-              <span>
-                {larkStatus?.feishu_app_configured
-                  ? '飞书应用凭据已复用：后端已检测到「IM 渠道」中的飞书 App ID / App Secret，个人飞书 OAuth 授权将自动复用，无需重复配置应用。'
-                  : '未检测到可复用的飞书应用凭据：请先由管理员在左侧「IM 渠道」中配置飞书 App ID 与 App Secret，然后即可发起个人飞书授权。'}
-              </span>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
@@ -1144,7 +1212,16 @@ export function PersonalImAssistantPanel({ employees }: PersonalImAssistantPanel
 
               <button
                 type="button"
-                disabled={!larkStatus?.lark_installed || startLarkAuthMut.isPending}
+                disabled={
+                  !larkStatus?.lark_installed || !larkAppReady || startLarkAuthMut.isPending
+                }
+                title={
+                  !larkStatus?.lark_installed
+                    ? '未检测到 lark-cli 二进制'
+                    : !larkAppReady
+                      ? '请先在「IM 渠道」配置飞书应用或点击上方「浏览器一键新建个人飞书应用」'
+                      : '发起个人飞书 OAuth 授权登录'
+                }
                 onClick={() => startLarkAuthMut.mutate()}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--brand)] px-3.5 py-2 font-medium text-white hover:opacity-90 disabled:opacity-50"
               >
@@ -1193,7 +1270,12 @@ export function PersonalImAssistantPanel({ employees }: PersonalImAssistantPanel
             {larkLoginSession && (
               <div className="rounded-xl border border-[var(--brand)]/40 bg-[var(--brand)]/5 p-3.5 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold">飞书 OAuth 授权进度：{larkLoginSession.message}</span>
+                  <span className="font-semibold">
+                    {larkLoginSession.kind === 'config_init_new'
+                      ? '飞书应用创建进度：'
+                      : '飞书 OAuth 授权进度：'}
+                    {larkLoginSession.message}
+                  </span>
                   {!['completed', 'failed', 'cancelled', 'expired'].includes(
                     larkLoginSession.status,
                   ) && (
@@ -1237,7 +1319,9 @@ export function PersonalImAssistantPanel({ employees }: PersonalImAssistantPanel
                     className="inline-flex items-center gap-1 text-[var(--brand)] underline break-all"
                   >
                     <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-                    打开飞书授权页面
+                    {larkLoginSession.kind === 'config_init_new'
+                      ? '打开飞书创建应用页面'
+                      : '打开飞书授权页面'}
                   </a>
                 )}
               </div>
