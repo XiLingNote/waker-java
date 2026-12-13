@@ -275,6 +275,53 @@ class LarkPersonalAssistantServiceTest {
                 new LarkCliExecutor.CommandOutcome(1, "", "not logged in", false));
         assertFalse(unauthed.authenticated());
 
+        // Verify lark-cli 1.0.x nested identities.user JSON format
+        String larkV1StatusJson =
+                """
+                {
+                  "appId": "cli_demo_app_v1",
+                  "brand": "feishu",
+                  "identities": {
+                    "bot": { "status": "ready", "available": true },
+                    "user": {
+                      "status": "ready",
+                      "available": true,
+                      "message": "User identity: ready",
+                      "openId": "ou_demo_user_001",
+                      "userName": "DemoUser",
+                      "tokenStatus": "valid",
+                      "grantedAt": "2026-12-13T07:29:18Z"
+                    }
+                  },
+                  "identity": "user"
+                }
+                """;
+        LarkCliExecutor.CommandOutcome larkV1Outcome =
+                new LarkCliExecutor.CommandOutcome(0, larkV1StatusJson, "", false);
+        LarkAuthManager.AuthStatusSnapshot nestedAuthed = LarkAuthManager.parseAuthStatusOutput(larkV1Outcome);
+        assertTrue(nestedAuthed.authenticated());
+        assertTrue(nestedAuthed.tokenValid());
+        assertEquals("DemoUser", nestedAuthed.accountName());
+        assertEquals("ou_demo_user_001", nestedAuthed.userOpenId());
+        assertEquals(
+                Instant.parse("2026-12-13T07:29:18Z"),
+                LarkAuthManager.extractTokenGrantedAt(larkV1Outcome).orElseThrow());
+
+        // Verify pretty-printed JSON error hint extraction
+        String prettyErr =
+                """
+                {
+                  "ok": false,
+                  "error": {
+                    "type": "authorization",
+                    "message": "some requested scopes were not granted"
+                  }
+                }
+                """;
+        assertEquals(
+                "some requested scopes were not granted",
+                LarkAuthManager.extractErrorHintFromOutput(prettyErr).orElse(""));
+
         // Verify automatic reuse of Feishu channel app_id / app_secret into isolated profile config.json
         InMemoryChannelRuntimeConfigRepository channelRepo = new InMemoryChannelRuntimeConfigRepository();
         channelRepo.save("feishu", true, "{\"app_id\":\"cli_demo_app\",\"app_secret\":\"sec_demo_123\"}");
