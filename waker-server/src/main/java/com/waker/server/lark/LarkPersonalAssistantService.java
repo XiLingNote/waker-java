@@ -528,26 +528,137 @@ public final class LarkPersonalAssistantService implements AutoCloseable, Dispos
         if (!cliExecutor.detectBinaryInstalled()) {
             return new ChatListResult(List.of(), "未检测到 lark-cli，请手动填写会话 ID（oc_xxx）");
         }
+        String trimmedQuery = query == null ? "" : query.trim();
+        boolean isSearch = !trimmedQuery.isEmpty();
         try {
-            List<String> args = new ArrayList<>();
-            args.add("im");
-            args.add("+chats-search");
-            args.add("--as");
-            args.add("user");
-            if (query != null && !query.isBlank()) {
-                args.add("--query");
-                args.add(query.trim());
-            }
+            List<String> args = buildListChatsArgs(trimmedQuery, true);
             LarkCliExecutor.CommandOutcome outcome = cliExecutor.runCommand(userId, args, Duration.ofSeconds(15));
+            // Fallback for older lark-cli versions that do not support --types on +chat-list
+            if (!isSearch && !outcome.isSuccess() && isUnknownTypesFlagError(outcome)) {
+                args = buildListChatsArgs(trimmedQuery, false);
+                outcome = cliExecutor.runCommand(userId, args, Duration.ofSeconds(15));
+            }
             if (!outcome.isSuccess()) {
-                return new ChatListResult(List.of(), "无法自动拉取飞书会话列表，可手动填写会话 ID（oc_xxx）");
+                String detail = extractCliErrorDetail(outcome);
+                log.warn(
+                        "Failed to list Lark chats for userId={} cmd={}: {}",
+                        userId,
+                        args.size() > 1 ? args.get(1) : "im",
+                        detail);
+                return new ChatListResult(List.of(), buildChatListErrorNotice(detail));
+            }
+            Optional<String> jsonError = extractJsonFailureMessage(outcome.stdout());
+            if (jsonError.isPresent()) {
+                log.warn("Lark chat list returned error payload for userId={}: {}", userId, jsonError.get());
+                return new ChatListResult(List.of(), buildChatListErrorNotice(jsonError.get()));
             }
             List<ChatSummary> chats = parseChatsOutput(outcome.stdout());
             return new ChatListResult(chats, chats.isEmpty() ? "未查询到匹配会话，可手动填写会话 ID（oc_xxx）" : "");
         } catch (Exception ex) {
-            log.debug("Failed to list Lark chats for userId={}: {}", userId, ex.getMessage());
+            log.warn("Failed to list Lark chats for userId={}: {}", userId, ex.getMessage());
             return new ChatListResult(List.of(), "拉取会话列表失败，可手动填写会话 ID（oc_xxx）");
         }
+    }
+
+    private static List<String> buildListChatsArgs(String trimmedQuery, boolean includeTypes) {
+        List<String> args = new ArrayList<>();
+        args.add("im");
+        if (!trimmedQuery.isEmpty()) {
+            args.add("+chat-search");
+            args.add("--as");
+            args.add("user");
+            args.add("--query");
+            args.add(trimmedQuery);
+            args.add("--page-size");
+            args.add("50");
+            args.add("--json");
+        } else {
+            args.add("+chat-list");
+            args.add("--as");
+            args.add("user");
+            if (includeTypes) {
+                args.add("--types");
+                args.add("p2p,group");
+            }
+            args.add("--sort");
+            args.add("active_time");
+            args.add("--page-size");
+            args.add("50");
+            args.add("--json");
+        }
+        return args;
+    }
+
+    private static boolean isUnknownTypesFlagError(LarkCliExecutor.CommandOutcome outcome) {
+        String combined = ((outcome.stderr() == null ? "" : outcome.stderr())
+                        + "\n"
+                        + (outcome.stdout() == null ? "" : outcome.stdout()))
+                .toLowerCase(Locale.ROOT);
+        return combined.contains("unknown flag") && combined.contains("--types");
+    }
+
+    private static String extractCliErrorDetail(LarkCliExecutor.CommandOutcome outcome) {
+        if (outcome.timedOut()) {
+            return "lark-cli 命令执行超时";
+        }
+        String combined = ((outcome.stderr() == null ? "" : outcome.stderr())
+                        + "\n"
+                        + (outcome.stdout() == null ? "" : outcome.stdout()))
+                .trim();
+        Optional<String> hint = LarkAuthManager.extractErrorHintFromOutput(combined);
+        if (hint.isPresent() && !hint.get().isBlank()) {
+            return truncate(hint.get().trim(), 200);
+        }
+        return sanitizeError(outcome);
+    }
+
+    private static Optional<String> extractJsonFailureMessage(String stdout) {
+        if (stdout == null || stdout.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            JsonNode root = JsonUtils.mapper().readTree(stdout.trim());
+            if (root != null && root.isObject()) {
+                JsonNode okNode = root.get("ok");
+                JsonNode codeNode = root.get("code");
+                boolean failed = (okNode != null && okNode.isBoolean() && !okNode.asBoolean())
+                        || (codeNode != null && codeNode.isNumber() && codeNode.asInt() != 0);
+                if (failed) {
+                    Optional<String> hint = LarkAuthManager.extractErrorHintFromOutput(stdout);
+                    if (hint.isPresent() && !hint.get().isBlank()) {
+                        return hint;
+                    }
+                    String msg = firstText(root, "msg", "message");
+                    return Optional.of(msg.isEmpty() ? "飞书接口返回失败" : msg);
+                }
+            }
+        } catch (Exception ignored) {
+            // Non-JSON payload handled downstream
+        }
+        return Optional.empty();
+    }
+
+    private static String buildChatListErrorNotice(String detail) {
+        String lower = detail == null ? "" : detail.toLowerCase(Locale.ROOT);
+        if (lower.contains("99991679")
+                || lower.contains("99991672")
+                || lower.contains("im:chat:read")
+                || lower.contains("scope")
+                || lower.contains("permission")
+                || lower.contains("forbidden")) {
+            return "飞书账号缺少会话读取权限（im:chat:read），请在飞书开放平台开通后重新授权登录；也可手动填写会话 ID（oc_xxx）";
+        }
+        if (lower.contains("not logged in")
+                || lower.contains("unauthenticated")
+                || lower.contains("unauthorized")
+                || lower.contains("token")
+                || lower.contains("auth login")) {
+            return "当前个人飞书未登录或授权已过期，请先重新授权登录；也可手动填写会话 ID（oc_xxx）";
+        }
+        if (detail != null && !detail.isBlank()) {
+            return "无法自动拉取飞书会话列表（" + truncate(detail, 120) + "），可手动填写会话 ID（oc_xxx）";
+        }
+        return "无法自动拉取飞书会话列表，可手动填写会话 ID（oc_xxx）";
     }
 
     LarkCliExecutor.CommandOutcome sendReplyViaLark(String userId, String chatId, String messageId, String replyText) {
