@@ -134,6 +134,7 @@ public final class ChannelGatewayService {
             meta.remove("session_webhook");
             meta.remove("bot_token");
             meta.remove("client_secret");
+            meta.remove("app_secret");
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", rec.id());
             item.put("provider", rec.provider());
@@ -295,6 +296,7 @@ public final class ChannelGatewayService {
 
         List<String> missing = new ArrayList<>();
         for (ChannelCapabilities.CredentialField field : spec.credentialFields()) {
+            boolean provided = input.containsKey(field.name());
             String raw = input.getOrDefault(field.name(), "");
             if ("password".equals(field.type()) && MASKED_CREDENTIAL.equals(raw)) {
                 String existingVal = stringObj(existing.get(field.name()));
@@ -303,9 +305,14 @@ public final class ChannelGatewayService {
                     continue;
                 }
             }
+            if (!field.required() && !provided) {
+                continue;
+            }
             String cleaned = raw == null ? "" : raw.trim();
             if (field.required() && cleaned.isEmpty()) {
                 missing.add(field.label());
+            } else if (cleaned.isEmpty()) {
+                nextConfig.remove(field.name());
             } else {
                 nextConfig.put(field.name(), cleaned);
             }
@@ -374,16 +381,19 @@ public final class ChannelGatewayService {
 
         List<Map<String, Object>> fieldDtos = new ArrayList<>();
         for (ChannelCapabilities.CredentialField f : spec.credentialFields()) {
-            fieldDtos.add(Map.of(
-                    "name", f.name(),
-                    "label", f.label(),
-                    "type", f.type(),
-                    "required", f.required()));
+            Map<String, Object> fieldDto = new LinkedHashMap<>();
+            fieldDto.put("name", f.name());
+            fieldDto.put("label", f.label());
+            fieldDto.put("type", f.type());
+            fieldDto.put("required", f.required());
+            fieldDto.put("placeholder", f.placeholder());
+            fieldDtos.add(fieldDto);
         }
 
         Map<String, Object> dto = new LinkedHashMap<>();
         dto.put("provider", spec.provider());
         dto.put("display_name", spec.displayName());
+        dto.put("description", spec.description());
         dto.put("enabled", enabled);
         dto.put("configured", configured);
         dto.put("running", running);
@@ -412,6 +422,18 @@ public final class ChannelGatewayService {
             if (!dt.allowedUsers().isEmpty()) {
                 merged.put("allowed_users", dt.allowedUsers());
             }
+        } else if ("feishu".equals(provider)) {
+            ChannelsProperties.FeishuConfig fs = properties.feishu();
+            merged.put("enabled", fs.isEnabled());
+            if (!fs.appId().isEmpty()) {
+                merged.put("app_id", fs.appId());
+            }
+            if (!fs.appSecret().isEmpty()) {
+                merged.put("app_secret", fs.appSecret());
+            }
+            if (!fs.allowedUsers().isEmpty()) {
+                merged.put("allowed_users", fs.allowedUsers());
+            }
         } else if ("wechat".equals(provider)) {
             ChannelsProperties.WechatConfig wx = properties.wechat();
             merged.put("enabled", wx.isEnabled());
@@ -437,6 +459,7 @@ public final class ChannelGatewayService {
         }
         return switch (provider) {
             case "dingtalk" -> properties.dingtalk().isEnabled();
+            case "feishu" -> properties.feishu().isEnabled();
             case "wechat" -> properties.wechat().isEnabled();
             default -> false;
         };

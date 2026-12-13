@@ -314,7 +314,7 @@ export function DashboardPage({
               {features?.agui && <Tag label="AG-UI SSE" />}
               {features?.digital_employees && <Tag label="数字员工" />}
               {features?.proactive_signals && <Tag label="主动信号" />}
-              {features?.im_channels && <Tag label="钉钉/微信" />}
+              {features?.im_channels && <Tag label="钉钉/飞书/微信" />}
               {features?.hitl_approvals && <Tag label="HITL 审批" />}
               {features?.team_collaboration && <Tag label="DAG 协同" />}
             </div>

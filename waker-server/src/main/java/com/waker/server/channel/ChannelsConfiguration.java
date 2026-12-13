@@ -9,6 +9,8 @@ import com.waker.server.channel.bus.ChannelMessageBus;
 import com.waker.server.channel.core.ChannelService;
 import com.waker.server.channel.dingtalk.DingTalkStreamChannel;
 import com.waker.server.channel.dingtalk.DingTalkStreamTransport;
+import com.waker.server.channel.feishu.FeishuStreamChannel;
+import com.waker.server.channel.feishu.FeishuStreamTransport;
 import com.waker.server.channel.policy.ChannelAgentBridge;
 import com.waker.server.channel.policy.ChannelDedupeStore;
 import com.waker.server.channel.policy.EmployeeMentionResolver;
@@ -141,6 +143,12 @@ public class ChannelsConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean(FeishuStreamTransport.class)
+    public FeishuStreamTransport feishuStreamTransport() {
+        return new FeishuStreamTransport.SdkTransport();
+    }
+
+    @Bean
     @ConditionalOnMissingBean(WechatApiClient.class)
     public WechatApiClient wechatApiClient() {
         return new WechatApiClient.HttpWechatApiClient();
@@ -150,6 +158,12 @@ public class ChannelsConfiguration {
     @ConditionalOnMissingBean(DingTalkStreamChannel.class)
     public DingTalkStreamChannel dingTalkStreamChannel(ChannelMessageBus bus, DingTalkStreamTransport transport) {
         return new DingTalkStreamChannel(bus, transport);
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(FeishuStreamChannel.class)
+    public FeishuStreamChannel feishuStreamChannel(ChannelMessageBus bus, FeishuStreamTransport transport) {
+        return new FeishuStreamChannel(bus, transport);
     }
 
     @Bean
@@ -169,9 +183,11 @@ public class ChannelsConfiguration {
     public ChannelService channelService(
             ChannelMessageBus bus,
             DingTalkStreamChannel dingTalkStreamChannel,
+            FeishuStreamChannel feishuStreamChannel,
             WechatStreamChannel wechatStreamChannel) {
         ChannelService service = new ChannelService(bus);
         service.registerAdapter(dingTalkStreamChannel);
+        service.registerAdapter(feishuStreamChannel);
         service.registerAdapter(wechatStreamChannel);
         return service;
     }

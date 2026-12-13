@@ -126,6 +126,11 @@ waker:
       client-id: ${DINGTALK_CLIENT_ID:}
       client-secret: ${DINGTALK_CLIENT_SECRET:}
       allowed-users: ${DINGTALK_ALLOWED_USERS:}
+    feishu:
+      enabled: ${WAKER_CHANNELS_FEISHU_ENABLED:true}
+      app-id: ${WAKER_CHANNELS_FEISHU_APP_ID:}
+      app-secret: ${WAKER_CHANNELS_FEISHU_APP_SECRET:}
+      allowed-users: ${WAKER_CHANNELS_FEISHU_ALLOWED_USERS:}
     wechat:
       enabled: ${WECHAT_ENABLED:true}
       bot-token: ${WECHAT_BOT_TOKEN:}

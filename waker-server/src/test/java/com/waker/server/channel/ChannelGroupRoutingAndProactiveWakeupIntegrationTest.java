@@ -256,7 +256,7 @@ class ChannelGroupRoutingAndProactiveWakeupIntegrationTest {
         mockMvc.perform(get("/api/channels/providers").header(HttpHeaders.AUTHORIZATION, "Bearer " + userToken))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.enabled").value(true))
-                .andExpect(jsonPath("$.providers", hasSize(2)));
+                .andExpect(jsonPath("$.providers", hasSize(3)));
 
         MvcResult connectRes = mockMvc.perform(post("/api/channels/dingtalk/connect")
                         .header(HttpHeaders.AUTHORIZATION, "Bearer " + userToken)

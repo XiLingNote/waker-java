@@ -17,7 +17,8 @@ public record ChannelsProperties(
         String secretEncryptionKey,
         List<String> botAliases,
         DingTalkConfig dingtalk,
-        WechatConfig wechat) {
+        WechatConfig wechat,
+        FeishuConfig feishu) {
 
     public ChannelsProperties {
         enabled = enabled == null ? Boolean.TRUE : enabled;
@@ -31,6 +32,7 @@ public record ChannelsProperties(
         botAliases = botAliases == null ? List.of() : List.copyOf(botAliases);
         dingtalk = dingtalk == null ? DingTalkConfig.defaults() : dingtalk;
         wechat = wechat == null ? WechatConfig.defaults() : wechat;
+        feishu = feishu == null ? FeishuConfig.defaults() : feishu;
     }
 
     public boolean isEnabled() {
@@ -43,7 +45,16 @@ public record ChannelsProperties(
 
     public static ChannelsProperties defaults() {
         return new ChannelsProperties(
-                true, false, 30_000L, 600, 5, "", List.of(), DingTalkConfig.defaults(), WechatConfig.defaults());
+                true,
+                false,
+                30_000L,
+                600,
+                5,
+                "",
+                List.of(),
+                DingTalkConfig.defaults(),
+                WechatConfig.defaults(),
+                FeishuConfig.defaults());
     }
 
     public record DingTalkConfig(Boolean enabled, String clientId, String clientSecret, String allowedUsers) {
@@ -60,6 +71,23 @@ public record ChannelsProperties(
 
         public static DingTalkConfig defaults() {
             return new DingTalkConfig(true, "", "", "");
+        }
+    }
+
+    public record FeishuConfig(Boolean enabled, String appId, String appSecret, String allowedUsers) {
+        public FeishuConfig {
+            enabled = enabled == null ? Boolean.TRUE : enabled;
+            appId = appId == null ? "" : appId.trim();
+            appSecret = appSecret == null ? "" : appSecret.trim();
+            allowedUsers = allowedUsers == null ? "" : allowedUsers.trim();
+        }
+
+        public boolean isEnabled() {
+            return Boolean.TRUE.equals(enabled);
+        }
+
+        public static FeishuConfig defaults() {
+            return new FeishuConfig(true, "", "", "");
         }
     }
 
