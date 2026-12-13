@@ -359,9 +359,103 @@ class LarkPersonalAssistantServiceTest {
         }
     }
 
+    @Test
+    void shouldListChatsViaChatListSearchFallbackAndSurfaceActionableErrors() {
+        InMemoryLarkAutoReplySettingsRepository settingsRepo = new InMemoryLarkAutoReplySettingsRepository();
+        InMemoryLarkAutoReplyLogRepository logRepo = new InMemoryLarkAutoReplyLogRepository();
+        StubLarkCliExecutor cli = new StubLarkCliExecutor();
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-13T04:00:00Z"), ZoneOffset.UTC);
+
+        try (LarkPersonalAssistantService service = new LarkPersonalAssistantService(
+                settingsRepo,
+                logRepo,
+                cli,
+                null,
+                new InMemoryDigitalEmployeeRegistry(),
+                (uid, settings, emp, msg) -> "ok",
+                fixedClock)) {
+
+            // 1. Empty query -> uses im +chat-list --as user --types p2p,group --sort active_time --page-size 50 --json
+            cli.nextChatOutcome = new LarkCliExecutor.CommandOutcome(
+                    0,
+                    """
+                    {
+                      "ok": true,
+                      "data": {
+                        "chats": [
+                          {"chat_id": "oc_grp_1", "name": "研发群", "chat_mode": "group", "description": "核心研发"},
+                          {"chat_id": "oc_p2p_1", "name": "张三", "chat_mode": "p2p", "description": ""}
+                        ]
+                      }
+                    }
+                    """,
+                    "",
+                    false);
+            LarkPersonalAssistantService.ChatListResult listResult = service.listChats("u-alice", "");
+            assertEquals(2, listResult.chats().size());
+            assertEquals("", listResult.notice());
+            assertEquals("oc_grp_1", listResult.chats().get(0).chatId());
+            assertEquals("研发群", listResult.chats().get(0).name());
+            assertEquals("p2p", listResult.chats().get(1).chatMode());
+            List<String> listCmd = cli.executedArgs.get(cli.executedArgs.size() - 1);
+            assertEquals("im", listCmd.get(0));
+            assertEquals("+chat-list", listCmd.get(1));
+            assertTrue(listCmd.contains("--types"));
+            assertTrue(listCmd.contains("p2p,group"));
+            assertTrue(listCmd.contains("--sort"));
+            assertTrue(listCmd.contains("active_time"));
+
+            // 2. Non-empty query -> uses im +chat-search --as user --query 研发 --page-size 50 --json
+            cli.nextChatOutcome = new LarkCliExecutor.CommandOutcome(
+                    0,
+                    """
+                    {
+                      "ok": true,
+                      "data": {
+                        "chats": [
+                          {"chat_id": "oc_grp_1", "name": "研发群", "description": "核心研发"}
+                        ]
+                      }
+                    }
+                    """,
+                    "",
+                    false);
+            LarkPersonalAssistantService.ChatListResult searchResult = service.listChats("u-alice", "  研发  ");
+            assertEquals(1, searchResult.chats().size());
+            assertEquals("oc_grp_1", searchResult.chats().get(0).chatId());
+            List<String> searchCmd = cli.executedArgs.get(cli.executedArgs.size() - 1);
+            assertEquals("+chat-search", searchCmd.get(1));
+            assertTrue(searchCmd.contains("--query"));
+            assertTrue(searchCmd.contains("研发"));
+
+            // 3. Fallback when older lark-cli rejects --types flag
+            cli.rejectTypesFlagOnce = true;
+            cli.nextChatOutcome = new LarkCliExecutor.CommandOutcome(
+                    0, "{\"data\":{\"chats\":[{\"chat_id\":\"oc_fallback\",\"name\":\"老版本群\"}]}}", "", false);
+            LarkPersonalAssistantService.ChatListResult fallbackResult = service.listChats("u-alice", null);
+            assertEquals(1, fallbackResult.chats().size());
+            assertEquals("oc_fallback", fallbackResult.chats().get(0).chatId());
+            List<String> fallbackCmd = cli.executedArgs.get(cli.executedArgs.size() - 1);
+            assertEquals("+chat-list", fallbackCmd.get(1));
+            assertFalse(fallbackCmd.contains("--types"));
+
+            // 4. Permission denied (99991679 / im:chat:read) -> actionable notice
+            cli.nextChatOutcome = new LarkCliExecutor.CommandOutcome(
+                    1,
+                    "{\"ok\":false,\"error\":{\"message\":\"Permission denied (99991679): missing im:chat:read\"}}",
+                    "",
+                    false);
+            LarkPersonalAssistantService.ChatListResult permResult = service.listChats("u-alice", "");
+            assertTrue(permResult.chats().isEmpty());
+            assertTrue(permResult.notice().contains("im:chat:read"));
+        }
+    }
+
     static final class StubLarkCliExecutor implements LarkCliExecutor {
         final List<List<String>> executedArgs = new CopyOnWriteArrayList<>();
         final Map<String, String> chatMessagesByChatId = new ConcurrentHashMap<>();
+        volatile CommandOutcome nextChatOutcome;
+        volatile boolean rejectTypesFlagOnce;
         boolean binaryInstalled = true;
         boolean feishuAppConfigured = true;
         Path baseDir = Path.of(System.getProperty("java.io.tmpdir"), "waker-lark-test");
@@ -404,6 +498,15 @@ class LarkPersonalAssistantServiceTest {
                 String chatId = (idx >= 0 && idx + 1 < args.size()) ? args.get(idx + 1) : "";
                 String payload = chatMessagesByChatId.getOrDefault(chatId, "{\"items\":[]}");
                 return new CommandOutcome(0, payload, "", false);
+            }
+            if (args.contains("+chat-list") || args.contains("+chat-search")) {
+                if (rejectTypesFlagOnce && args.contains("--types")) {
+                    rejectTypesFlagOnce = false;
+                    return new CommandOutcome(1, "", "Error: unknown flag: --types", false);
+                }
+                if (nextChatOutcome != null) {
+                    return nextChatOutcome;
+                }
             }
             return new CommandOutcome(0, "{\"ok\":true}", "", false);
         }
