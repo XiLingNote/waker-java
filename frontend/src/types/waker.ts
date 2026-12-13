@@ -742,6 +742,8 @@ export interface RemoteThreadItem {
   employee_id: string;
   project_id?: string | null;
   last_message_preview?: string;
+  source?: string;
+  channel_type?: string;
   pinned?: boolean;
   pinned_at?: string | null;
   archived?: boolean;
@@ -751,6 +753,18 @@ export interface RemoteThreadItem {
   compact_count?: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface ThreadHistoryMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface ThreadMessagesResponse {
+  thread_id: string;
+  messages: ThreadHistoryMessage[];
+  count: number;
 }
 
 export interface UpsertThreadPayload {
@@ -768,6 +782,8 @@ export interface LocalThreadItem {
   employeeId: string;
   projectId?: string;
   lastMessagePreview?: string;
+  source?: string;
+  channelType?: string;
   pinned?: boolean;
   pinnedAt?: string;
   archived?: boolean;

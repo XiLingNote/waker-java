@@ -45,6 +45,7 @@ import {
   type PersonalImPlatformFilter,
   type UnifiedPersonalImLogItem,
 } from '../utils/personalImHelpers';
+import { PlatformIcon } from './PlatformIcon';
 import { StatusBadge, formatTime } from './StatusBadge';
 import { useToast } from './ToastProvider';
 
@@ -581,12 +582,8 @@ export function PersonalImAssistantPanel({
           >
             <div className="space-y-2.5">
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span
-                    className={`inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${dwsMeta.badgeClass}`}
-                  >
-                    {dwsMeta.cliLabel}
-                  </span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <PlatformIcon platform="dingtalk" size={22} />
                   <span className="truncate font-semibold text-[var(--text-primary)]">
                     {dwsMeta.title}
                   </span>
@@ -712,12 +709,8 @@ export function PersonalImAssistantPanel({
           >
             <div className="space-y-2.5">
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span
-                    className={`inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${feishuMeta.badgeClass}`}
-                  >
-                    {feishuMeta.cliLabel}
-                  </span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <PlatformIcon platform="feishu" size={22} />
                   <span className="truncate font-semibold text-[var(--text-primary)]">
                     {feishuMeta.title}
                   </span>
@@ -1678,12 +1671,13 @@ export function PersonalImAssistantPanel({
                 key={opt.key}
                 type="button"
                 onClick={() => setLogPlatformFilter(opt.key)}
-                className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium transition ${
                   logPlatformFilter === opt.key
                     ? 'bg-[var(--brand)] text-white'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 }`}
               >
+                {opt.key !== 'all' && <PlatformIcon platform={opt.key} size={13} />}
                 {opt.label}
               </button>
             ))}
@@ -1718,7 +1712,7 @@ export function PersonalImAssistantPanel({
         {filteredLogs.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[var(--border-subtle)] py-6 text-center text-[var(--text-muted)]">
             {unifiedLogs.length === 0
-              ? '暂无接管记录。授权个人钉钉或个人飞书并启用接管后，收到的消息与 AI 回复草稿会实时汇总显示在这里。'
+              ? '暂无个人助手接管记录（DWS / Lark CLI）。授权个人钉钉或个人飞书并启用接管后，代答消息与草稿会汇总在此；企业机器人渠道（如钉钉机器人）的对话记录请前往左侧「对话」列表查看。'
               : '没有符合当前筛选条件的日志记录。'}
           </div>
         ) : (
@@ -1739,6 +1733,7 @@ export function PersonalImAssistantPanel({
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <PlatformIcon platform={item.platform} size={16} />
                       <span
                         className={`inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${platformMeta.badgeClass}`}
                       >

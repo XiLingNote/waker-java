@@ -108,6 +108,8 @@ export function mergeRemoteThreads(
     const remoteEmployeeId = (remote.employee_id || '').trim() || 'general-assistant';
     const remoteProjectId = remote.project_id ? remote.project_id.trim() : undefined;
     const remotePreview = (remote.last_message_preview || '').trim() || undefined;
+    const remoteSource = (remote.source || '').trim() || undefined;
+    const remoteChannelType = (remote.channel_type || '').trim() || undefined;
     const remotePinned = typeof remote.pinned === 'boolean' ? remote.pinned : undefined;
     const remotePinnedAt = remote.pinned_at || undefined;
     const remoteArchived = typeof remote.archived === 'boolean' ? remote.archived : undefined;
@@ -125,6 +127,8 @@ export function mergeRemoteThreads(
         employeeId: remoteEmployeeId,
         projectId: remoteProjectId,
         lastMessagePreview: remotePreview,
+        source: remoteSource,
+        channelType: remoteChannelType,
         pinned: Boolean(remotePinned),
         pinnedAt: remotePinned ? remotePinnedAt : undefined,
         archived: Boolean(remoteArchived),
@@ -149,6 +153,8 @@ export function mergeRemoteThreads(
         employeeId: remoteEmployeeId || existing.employeeId,
         projectId: remoteProjectId,
         lastMessagePreview: remotePreview || existing.lastMessagePreview,
+        source: remoteSource ?? existing.source,
+        channelType: remoteChannelType ?? existing.channelType,
         pinned: remotePinned !== undefined ? remotePinned : existing.pinned,
         pinnedAt:
           remotePinned !== undefined
@@ -175,6 +181,8 @@ export function mergeRemoteThreads(
         employeeId: existing.employeeId || remoteEmployeeId,
         projectId: existing.projectId ?? remoteProjectId,
         lastMessagePreview: existing.lastMessagePreview || remotePreview,
+        source: existing.source ?? remoteSource,
+        channelType: existing.channelType ?? remoteChannelType,
         pinned: existing.pinned !== undefined ? existing.pinned : Boolean(remotePinned),
         pinnedAt: existing.pinnedAt ?? (remotePinned ? remotePinnedAt : undefined),
         archived: existing.archived !== undefined ? existing.archived : Boolean(remoteArchived),

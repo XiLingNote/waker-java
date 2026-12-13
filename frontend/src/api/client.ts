@@ -631,6 +631,10 @@ export const wakerApi = {
       `/api/threads${qs ? `?${qs}` : ''}`,
     ).then((r) => r.threads ?? []);
   },
+  getThreadMessages: (threadId: string) =>
+    apiRequest<{ thread_id: string; messages: Array<{ id: string; role: 'user' | 'assistant'; content: string }>; count: number }>(
+      `/api/threads/${encodeURIComponent(threadId)}/messages`,
+    ),
   upsertThread: (threadId: string, payload: UpsertThreadPayload) =>
     apiRequest<RemoteThreadItem>(`/api/threads/${encodeURIComponent(threadId)}`, {
       method: 'PUT',

@@ -93,6 +93,62 @@ public final class ThreadController {
         return Map.of("threads", threads, "count", threads.size());
     }
 
+    @GetMapping("/{threadId}/messages")
+    public Map<String, Object> listMessages(@PathVariable("threadId") String threadId) {
+        String userId = AuthContext.requireCurrentUser().userId();
+        String validThreadId = workspaceAccessService.validateThreadId(threadId);
+        workspaceAccessService.checkReadableIfExists(validThreadId, userId);
+
+        AgentStateStore stateStore = agentStateStoreProvider == null ? null : agentStateStoreProvider.getIfAvailable();
+        List<Msg> rawMessages = List.of();
+        if (stateStore != null) {
+            for (String candidateUser : List.of(userId, "")) {
+                String effectiveUser = (candidateUser == null || candidateUser.isBlank()) ? null : candidateUser;
+                Optional<AgentState> stateOpt =
+                        stateStore.get(effectiveUser, validThreadId, AGENT_STATE_KEY, AgentState.class);
+                if (stateOpt.isPresent()
+                        && stateOpt.get().getContext() != null
+                        && !stateOpt.get().getContext().isEmpty()) {
+                    rawMessages = stateOpt.get().getContext();
+                    break;
+                }
+                List<Msg> legacy = stateStore.getList(effectiveUser, validThreadId, MEMORY_MESSAGES_KEY, Msg.class);
+                if (legacy != null && !legacy.isEmpty()) {
+                    rawMessages = legacy;
+                    break;
+                }
+            }
+        }
+
+        List<Map<String, Object>> outMessages = new ArrayList<>();
+        int index = 0;
+        for (Msg msg : rawMessages) {
+            if (msg == null || msg.getRole() == null) {
+                continue;
+            }
+            if (msg.getRole() != MsgRole.USER && msg.getRole() != MsgRole.ASSISTANT) {
+                continue;
+            }
+            String text = msg.getTextContent();
+            if (text == null || text.isBlank()) {
+                continue;
+            }
+            Map<String, Object> item = new LinkedHashMap<>();
+            String msgId = msg.getId();
+            item.put("id", (msgId == null || msgId.isBlank()) ? ("hist-" + validThreadId + "-" + index) : msgId);
+            item.put("role", msg.getRole() == MsgRole.USER ? "user" : "assistant");
+            item.put("content", text.trim());
+            index++;
+            outMessages.add(item);
+        }
+
+        Map<String, Object> response = new LinkedHashMap<>();
+        response.put("thread_id", validThreadId);
+        response.put("messages", outMessages);
+        response.put("count", outMessages.size());
+        return response;
+    }
+
     @PutMapping("/{threadId}")
     public Map<String, Object> upsert(
             @PathVariable("threadId") String threadId, @RequestBody(required = false) Map<String, Object> body) {
@@ -637,6 +693,11 @@ public final class ThreadController {
         Map<String, Object> meta = parseMetadata(record.metadataJson());
         String employeeId = resolveEmployeeId(record, meta);
         String preview = meta.get("last_message_preview") == null ? "" : asString(meta.get("last_message_preview"));
+        String source =
+                meta.get("source") == null ? "" : asString(meta.get("source")).trim();
+        String channelType = meta.get("channel_type") == null
+                ? ""
+                : asString(meta.get("channel_type")).trim();
         boolean pinned = ThreadMetaJsonHelper.asBoolean(meta.get("pinned"));
         boolean archived = ThreadMetaJsonHelper.asBoolean(meta.get("archived"));
         String pinnedAt = pinned && meta.get("pinned_at") != null ? asString(meta.get("pinned_at")) : null;
@@ -654,6 +715,12 @@ public final class ThreadController {
         out.put("employee_id", employeeId);
         out.put("project_id", record.projectId());
         out.put("last_message_preview", preview);
+        if (!source.isBlank()) {
+            out.put("source", source);
+        }
+        if (!channelType.isBlank()) {
+            out.put("channel_type", channelType);
+        }
         out.put("pinned", pinned);
         out.put("pinned_at", pinnedAt);
         out.put("archived", archived);
