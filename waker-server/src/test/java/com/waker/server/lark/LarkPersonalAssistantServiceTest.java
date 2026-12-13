@@ -285,17 +285,31 @@ class LarkPersonalAssistantServiceTest {
         Path configJson = userDir.resolve(".lark-cli").resolve("config.json");
         assertTrue(Files.isRegularFile(configJson));
         String content = Files.readString(configJson);
+        assertTrue(content.contains("\"appId\""));
         assertTrue(content.contains("cli_demo_app"));
         assertTrue(content.contains("sec_demo_123"));
+        assertTrue(executor.isProfileAppConfigured("u-alice"));
+        assertEquals("cli_demo_app", executor.getProfileConfiguredAppId("u-alice"));
 
         // Verify updating Feishu channel credentials syncs into existing config.json while preserving other keys
-        Files.writeString(configJson, "{\"app_id\":\"cli_old\",\"app_secret\":\"sec_old\",\"token_hint\":\"keep_me\"}");
+        Files.writeString(configJson, "{\"appId\":\"cli_old\",\"appSecret\":\"sec_old\",\"token_hint\":\"keep_me\"}");
         channelRepo.save("feishu", true, "{\"app_id\":\"cli_new_app\",\"app_secret\":\"sec_new_456\"}");
         executor.resolveUserProfileDir("u-alice");
         String updatedContent = Files.readString(configJson);
         assertTrue(updatedContent.contains("cli_new_app"));
         assertTrue(updatedContent.contains("sec_new_456"));
         assertTrue(updatedContent.contains("keep_me"));
+        assertEquals("cli_new_app", executor.getProfileConfiguredAppId("u-alice"));
+
+        // Verify startLogin fails fast with INVALID_ARGUMENT when neither channel nor profile app is configured
+        StubLarkCliExecutor unconfiguredCli = new StubLarkCliExecutor();
+        unconfiguredCli.binaryInstalled = true;
+        unconfiguredCli.feishuAppConfigured = false;
+        try (LarkAuthManager authManager = new LarkAuthManager(unconfiguredCli)) {
+            WakerException ex = assertThrows(WakerException.class, () -> authManager.startLogin("u-alice"));
+            assertEquals(ErrorCode.INVALID_ARGUMENT, ex.errorCode());
+            assertTrue(ex.getMessage().contains("IM 渠道"));
+        }
     }
 
     static final class StubLarkCliExecutor implements LarkCliExecutor {

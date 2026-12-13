@@ -59,11 +59,15 @@ public final class LarkProfileController {
         boolean isolationEnabled = cliExecutor != null;
         boolean profileDirExists = false;
         boolean profileHasCredentials = false;
+        boolean profileAppConfigured = false;
+        String profileAppId = "";
 
         if (cliExecutor != null && LarkCliExecutor.ProcessLarkCliExecutor.isPersonalUserId(user.userId())) {
             Path userDir = cliExecutor.peekUserProfileDir(user.userId());
             profileDirExists = Files.isDirectory(userDir);
             profileHasCredentials = cliExecutor.hasProfileFiles(user.userId());
+            profileAppId = cliExecutor.getProfileConfiguredAppId(user.userId());
+            profileAppConfigured = cliExecutor.isProfileAppConfigured(user.userId()) || !profileAppId.isEmpty();
         }
 
         LarkAuthManager.AuthStatusSnapshot auth = (authManager != null && larkInstalled && profileHasCredentials)
@@ -91,6 +95,8 @@ public final class LarkProfileController {
         resp.put("user_id", user.userId());
         resp.put("lark_installed", larkInstalled);
         resp.put("feishu_app_configured", feishuAppConfigured);
+        resp.put("profile_app_configured", profileAppConfigured);
+        resp.put("profile_app_id", profileAppId);
         resp.put("isolation_enabled", isolationEnabled);
         resp.put("profile_initialized", profileDirExists);
         resp.put("credentials_present", profileHasCredentials);
@@ -137,6 +143,15 @@ public final class LarkProfileController {
         resp.put("cleared", cleared);
         resp.put("status", cleared ? "cleared" : "noop");
         return resp;
+    }
+
+    @PostMapping("/config/init-new")
+    public Map<String, Object> startConfigInitNew() {
+        AuthenticatedUser user = AuthContext.requireCurrent();
+        if (authManager == null) {
+            throw new WakerException(ErrorCode.SERVICE_UNAVAILABLE, "Lark auth manager is unavailable");
+        }
+        return toLoginResponse(authManager.startConfigInitNew(user.userId()));
     }
 
     @PostMapping("/auth/start")
@@ -315,6 +330,7 @@ public final class LarkProfileController {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("login_id", snap.loginId());
         map.put("session_id", snap.loginId());
+        map.put("kind", snap.kind());
         map.put("status", snap.status());
         map.put("verification_url", snap.verificationUrl());
         map.put("user_code", snap.userCode());

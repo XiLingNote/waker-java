@@ -1594,6 +1594,21 @@ describe('wakerApi client request helper', () => {
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            login_id: 'lrkc_demo',
+            session_id: 'lrkc_demo',
+            kind: 'config_init_new',
+            status: 'awaiting_user',
+            verification_url: 'https://open.feishu.cn/app/init',
+            user_code: '',
+            message: '请打开浏览器链接并在飞书中确认创建应用',
+            expires_at: '2026-12-13T05:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
       );
     vi.stubGlobal('fetch', mockFetch);
 
@@ -1638,5 +1653,11 @@ describe('wakerApi client request helper', () => {
     const chats = await wakerApi.listLarkChats('研发');
     expect(chats.chats[0]?.chat_id).toBe('oc_1');
     expect(mockFetch.mock.calls[7]?.[0]).toBe('/api/lark/chats?q=%E7%A0%94%E5%8F%91');
+
+    const initNew = await wakerApi.startLarkConfigInitNew();
+    expect(initNew.kind).toBe('config_init_new');
+    expect(initNew.verification_url).toBe('https://open.feishu.cn/app/init');
+    expect(mockFetch.mock.calls[8]?.[0]).toBe('/api/lark/config/init-new');
+    expect(mockFetch.mock.calls[8]?.[1]?.method).toBe('POST');
   });
 });

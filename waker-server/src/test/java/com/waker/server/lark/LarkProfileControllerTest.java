@@ -115,6 +115,7 @@ class LarkProfileControllerTest {
                 .andExpect(jsonPath("$.user_id", is("u-alice")))
                 .andExpect(jsonPath("$.lark_installed", is(false)))
                 .andExpect(jsonPath("$.feishu_app_configured", is(true)))
+                .andExpect(jsonPath("$.profile_app_configured", is(true)))
                 .andExpect(jsonPath("$.pending_drafts", is(2)))
                 .andExpect(jsonPath("$.runtime.running", is(false)));
 
