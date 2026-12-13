@@ -17,14 +17,25 @@ import type {
   CustomSkillDiagnostic,
   DigitalEmployee,
   DwsAutoReplyLogItem,
+  DwsAutoReplyLogsResponse,
   DwsAutoReplySettings,
   DwsDeviceLoginSnapshot,
+  DwsRuntimeState,
   DwsStatusResponse,
   FeaturesInfo,
   HealthInfo,
   HitlExecutionOutcome,
   InputPolishResult,
   KnowledgeCatalogResponse,
+  LarkAssistantSettings,
+  LarkAuthSessionInfo,
+  LarkAutoReplyLogItem,
+  LarkAutoReplyLogsResponse,
+  LarkChatListResponse,
+  LarkProfileClearResult,
+  LarkProfileInitResult,
+  LarkRuntimeState,
+  LarkStatusInfo,
   McpHealthReport,
   McpServer,
   MemoryClearResult,
@@ -68,6 +79,7 @@ import type {
   ThreadWorkspaceChangesResponse,
   ToolApproval,
   UpdateDwsAutoReplySettingsPayload,
+  UpdateLarkAssistantSettingsPayload,
   UpdateScheduledTaskPayload,
   UploadFileInfo,
   UploadLimits,
@@ -1206,8 +1218,19 @@ export const wakerApi = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+  startDwsAssistant: () =>
+    apiRequest<DwsRuntimeState>('/api/dws/auto-reply/start', { method: 'POST' }),
+  stopDwsAssistant: () =>
+    apiRequest<DwsRuntimeState>('/api/dws/auto-reply/stop', { method: 'POST' }),
+  listDwsAutoReplyLogsResponse: (params?: { status?: string; q?: string; limit?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.status && params.status !== 'all') q.set('status', params.status);
+    if (params?.q && params.q.trim()) q.set('q', params.q.trim());
+    q.set('limit', String(params?.limit ?? 30));
+    return apiRequest<DwsAutoReplyLogsResponse>(`/api/dws/auto-reply/logs?${q.toString()}`);
+  },
   listDwsAutoReplyLogs: (limit = 30) =>
-    apiRequest<{ logs: DwsAutoReplyLogItem[]; total: number }>(`/api/dws/auto-reply/logs?limit=${limit}`).then(
+    apiRequest<DwsAutoReplyLogsResponse>(`/api/dws/auto-reply/logs?limit=${limit}`).then(
       (r) => r.logs ?? [],
     ),
   sendDwsDraft: (logId: string, replyText?: string) =>
@@ -1219,4 +1242,56 @@ export const wakerApi = {
     apiRequest<DwsAutoReplyLogItem>(`/api/dws/auto-reply/logs/${encodeURIComponent(logId)}/discard`, {
       method: 'POST',
     }),
+
+  // 个人飞书（Lark CLI）自助授权与消息接管
+  getLarkStatus: () => apiRequest<LarkStatusInfo>('/api/lark/status'),
+  initLarkProfile: () =>
+    apiRequest<LarkProfileInitResult>('/api/lark/profile/init', { method: 'POST' }),
+  clearLarkProfile: () =>
+    apiRequest<LarkProfileClearResult>('/api/lark/profile', { method: 'DELETE' }),
+  startLarkAuth: () =>
+    apiRequest<LarkAuthSessionInfo>('/api/lark/auth/start', { method: 'POST' }),
+  getLarkAuthSession: (loginId: string) =>
+    apiRequest<LarkAuthSessionInfo>(`/api/lark/auth/sessions/${encodeURIComponent(loginId)}`),
+  cancelLarkAuthSession: (loginId: string) =>
+    apiRequest<LarkAuthSessionInfo>(`/api/lark/auth/sessions/${encodeURIComponent(loginId)}`, {
+      method: 'DELETE',
+    }),
+  getLarkAssistantSettings: () =>
+    apiRequest<LarkAssistantSettings>('/api/lark/assistant/settings'),
+  updateLarkAssistantSettings: (payload: UpdateLarkAssistantSettingsPayload) =>
+    apiRequest<LarkAssistantSettings>('/api/lark/assistant/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  startLarkAssistant: () =>
+    apiRequest<LarkRuntimeState>('/api/lark/assistant/start', { method: 'POST' }),
+  stopLarkAssistant: () =>
+    apiRequest<LarkRuntimeState>('/api/lark/assistant/stop', { method: 'POST' }),
+  listLarkAssistantLogs: (params?: { status?: string; q?: string; limit?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.status && params.status !== 'all') q.set('status', params.status);
+    if (params?.q && params.q.trim()) q.set('q', params.q.trim());
+    q.set('limit', String(params?.limit ?? 30));
+    return apiRequest<LarkAutoReplyLogsResponse>(`/api/lark/assistant/logs?${q.toString()}`);
+  },
+  sendLarkDraft: (logId: string, replyText?: string) =>
+    apiRequest<LarkAutoReplyLogItem>(
+      `/api/lark/assistant/logs/${encodeURIComponent(logId)}/send`,
+      {
+        method: 'POST',
+        body: JSON.stringify(replyText !== undefined ? { reply_text: replyText } : {}),
+      },
+    ),
+  discardLarkDraft: (logId: string) =>
+    apiRequest<LarkAutoReplyLogItem>(
+      `/api/lark/assistant/logs/${encodeURIComponent(logId)}/discard`,
+      {
+        method: 'POST',
+      },
+    ),
+  listLarkChats: (query?: string) => {
+    const qs = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : '';
+    return apiRequest<LarkChatListResponse>(`/api/lark/chats${qs}`);
+  },
 };

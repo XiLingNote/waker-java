@@ -10,8 +10,16 @@ import com.waker.common.error.ErrorCode;
 import com.waker.common.error.WakerException;
 import com.waker.storage.approval.JdbcToolApprovalRepository;
 import com.waker.storage.approval.ToolApprovalRecord;
+import com.waker.storage.dws.DwsAutoReplyLogRecord;
+import com.waker.storage.dws.DwsAutoReplySettingsRecord;
+import com.waker.storage.dws.JdbcDwsAutoReplyLogRepository;
+import com.waker.storage.dws.JdbcDwsAutoReplySettingsRepository;
 import com.waker.storage.employee.DigitalEmployeeRecord;
 import com.waker.storage.employee.JdbcDigitalEmployeeRepository;
+import com.waker.storage.lark.JdbcLarkAutoReplyLogRepository;
+import com.waker.storage.lark.JdbcLarkAutoReplySettingsRepository;
+import com.waker.storage.lark.LarkAutoReplyLogRecord;
+import com.waker.storage.lark.LarkAutoReplySettingsRecord;
 import com.waker.storage.memory.JdbcMemoryRepository;
 import com.waker.storage.memory.MemoryRecord;
 import com.waker.storage.project.JdbcProjectDocumentRepository;
@@ -511,5 +519,152 @@ class JdbcRepositoriesIntegrationTest {
         assertEquals(1, approvalRepository.markExpired(now));
         assertEquals(
                 "expired", approvalRepository.findById("apr-2").orElseThrow().status());
+    }
+
+    @Test
+    void supportsPersonalDwsAndLarkRepositoriesWithFilteringAndCasTransitions() {
+        Instant now = Instant.parse("2026-12-13T04:00:00Z");
+
+        JdbcDwsAutoReplySettingsRepository dwsSettingsRepo = new JdbcDwsAutoReplySettingsRepository(jdbcTemplate);
+        JdbcDwsAutoReplyLogRepository dwsLogRepo = new JdbcDwsAutoReplyLogRepository(jdbcTemplate);
+
+        DwsAutoReplySettingsRecord dwsSaved = dwsSettingsRepo.save(new DwsAutoReplySettingsRecord(
+                "u-1",
+                true,
+                DwsAutoReplySettingsRecord.MODE_DRAFT,
+                DwsAutoReplySettingsRecord.SCOPE_BOTH,
+                "general-assistant",
+                "简短回复",
+                List.of("HR通知"),
+                30,
+                60,
+                0L,
+                now,
+                now));
+        assertEquals(1L, dwsSaved.version());
+        assertEquals(1, dwsSettingsRepo.listEnabled().size());
+
+        assertTrue(dwsLogRepo.createIfAbsent(new DwsAutoReplyLogRecord(
+                "dwsr-1",
+                "u-1",
+                "ev-1",
+                "direct",
+                "cid-1",
+                "odid-zhang",
+                "张三",
+                "下午评审会几点开始？",
+                "下午三点在301会议室。",
+                DwsAutoReplyLogRecord.STATUS_DRAFT,
+                "待确认",
+                now,
+                now)));
+        assertFalse(dwsLogRepo.createIfAbsent(new DwsAutoReplyLogRecord(
+                "dwsr-dup",
+                "u-1",
+                "ev-1",
+                "direct",
+                "cid-1",
+                "odid-zhang",
+                "张三",
+                "dup",
+                "",
+                DwsAutoReplyLogRecord.STATUS_DRAFT,
+                "",
+                now,
+                now)));
+        assertEquals(1L, dwsLogRepo.countByUserAndStatus("u-1", DwsAutoReplyLogRecord.STATUS_DRAFT));
+        assertEquals(
+                1, dwsLogRepo.listRecentByUser("u-1", "draft", "odid-zhang", 10).size());
+        assertEquals(
+                1,
+                dwsLogRepo.transition(
+                        "dwsr-1",
+                        "u-1",
+                        DwsAutoReplyLogRecord.STATUS_DRAFT,
+                        DwsAutoReplyLogRecord.STATUS_SENT,
+                        "已发送回复",
+                        "ok",
+                        now.plusSeconds(10)));
+        assertEquals(0L, dwsLogRepo.countByUserAndStatus("u-1", DwsAutoReplyLogRecord.STATUS_DRAFT));
+        assertEquals(1L, dwsLogRepo.countByUserAndStatus("u-1", DwsAutoReplyLogRecord.STATUS_SENT));
+
+        JdbcLarkAutoReplySettingsRepository larkSettingsRepo = new JdbcLarkAutoReplySettingsRepository(jdbcTemplate);
+        JdbcLarkAutoReplyLogRepository larkLogRepo = new JdbcLarkAutoReplyLogRepository(jdbcTemplate);
+
+        LarkAutoReplySettingsRecord larkSaved = larkSettingsRepo.save(new LarkAutoReplySettingsRecord(
+                "u-1",
+                true,
+                LarkAutoReplySettingsRecord.MODE_WHITELIST_AUTO,
+                "general-assistant",
+                "oc_chat_1,oc_chat_2",
+                15,
+                "oc_chat_1",
+                "ou_boss",
+                List.of("通知机器人"),
+                "工作日回复",
+                "-- 飞书助理",
+                50,
+                30,
+                0L,
+                now,
+                now));
+        assertEquals(1L, larkSaved.version());
+        assertEquals(1, larkSettingsRepo.listEnabled().size());
+
+        assertTrue(larkLogRepo.createIfAbsent(new LarkAutoReplyLogRecord(
+                "lrkr-1",
+                "u-1",
+                "om_1",
+                "oc_chat_1",
+                "om_1",
+                "ou_li",
+                "李四",
+                "需求文档发一下",
+                "马上发给你。",
+                LarkAutoReplyLogRecord.STATUS_DRAFT,
+                "待确认",
+                now,
+                now)));
+        assertTrue(larkLogRepo.createIfAbsent(new LarkAutoReplyLogRecord(
+                "lrkr-2",
+                "u-1",
+                "om_2",
+                "oc_chat_2",
+                "om_2",
+                "ou_boss",
+                "王总",
+                "进度如何",
+                "进展顺利。",
+                LarkAutoReplyLogRecord.STATUS_SENT,
+                "自动回复",
+                now.plusSeconds(5),
+                now.plusSeconds(5))));
+
+        assertEquals(1L, larkLogRepo.countByUserAndStatus("u-1", LarkAutoReplyLogRecord.STATUS_DRAFT));
+        assertEquals(1L, larkLogRepo.countSentSince("u-1", now));
+        assertEquals(
+                1, larkLogRepo.listRecentByUser("u-1", "draft", "ou_li", 10).size());
+        assertEquals(1, larkLogRepo.listRecentByUser("u-1", "sent", "进度", 10).size());
+        assertEquals(2, larkLogRepo.listRecentByUser("u-1", 10).size());
+        assertEquals(
+                1,
+                larkLogRepo.transition(
+                        "lrkr-1",
+                        "u-1",
+                        LarkAutoReplyLogRecord.STATUS_DRAFT,
+                        LarkAutoReplyLogRecord.STATUS_DISCARDED,
+                        null,
+                        "已丢弃",
+                        now.plusSeconds(20)));
+        assertEquals(
+                0,
+                larkLogRepo.transition(
+                        "lrkr-1",
+                        "u-1",
+                        LarkAutoReplyLogRecord.STATUS_DRAFT,
+                        LarkAutoReplyLogRecord.STATUS_SENT,
+                        "重复发送",
+                        "fail",
+                        now.plusSeconds(25)));
     }
 }

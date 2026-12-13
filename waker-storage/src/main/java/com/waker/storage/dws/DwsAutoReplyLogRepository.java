@@ -11,7 +11,17 @@ public interface DwsAutoReplyLogRepository {
 
     Optional<DwsAutoReplyLogRecord> findByIdAndUser(String id, String userId);
 
-    List<DwsAutoReplyLogRecord> listRecentByUser(String userId, int limit);
+    /**
+     * Lists recent logs for {@code userId}, optionally filtered by {@code status} and case-insensitive keyword
+     * {@code query} (matching incoming text, reply text, sender name, sender open ID, conversation ID, or detail).
+     */
+    List<DwsAutoReplyLogRecord> listRecentByUser(String userId, String status, String query, int limit);
+
+    default List<DwsAutoReplyLogRecord> listRecentByUser(String userId, int limit) {
+        return listRecentByUser(userId, null, null, limit);
+    }
+
+    long countByUserAndStatus(String userId, String status);
 
     /** CAS status transition; returns number of updated rows (0 when {@code expectedStatus} no longer matches). */
     int transition(

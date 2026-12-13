@@ -4,7 +4,9 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import org.springframework.dao.DuplicateKeyException;
@@ -73,12 +75,45 @@ public class JdbcDwsAutoReplyLogRepository implements DwsAutoReplyLogRepository 
     }
 
     @Override
-    public List<DwsAutoReplyLogRecord> listRecentByUser(String userId, int limit) {
+    public List<DwsAutoReplyLogRecord> listRecentByUser(String userId, String status, String query, int limit) {
+        if (userId == null) {
+            return List.of();
+        }
         int safeLimit = Math.max(1, Math.min(limit, 200));
-        return jdbcTemplate.query(
-                SELECT_COLUMNS + " WHERE user_id = ? ORDER BY created_at DESC LIMIT " + safeLimit,
-                JdbcDwsAutoReplyLogRepository::mapRow,
-                userId);
+        StringBuilder sql = new StringBuilder(SELECT_COLUMNS).append(" WHERE user_id = ?");
+        List<Object> params = new ArrayList<>();
+        params.add(userId);
+
+        if (status != null && !status.isBlank() && !"all".equalsIgnoreCase(status.trim())) {
+            sql.append(" AND status = ?");
+            params.add(status.trim().toLowerCase(Locale.ROOT));
+        }
+        if (query != null && !query.isBlank()) {
+            String pattern = "%" + query.trim().toLowerCase(Locale.ROOT) + "%";
+            sql.append(
+                    " AND (LOWER(incoming_text) LIKE ? OR LOWER(reply_text) LIKE ? OR LOWER(COALESCE(sender_name, '')) LIKE ? OR LOWER(COALESCE(sender_open_id, '')) LIKE ? OR LOWER(COALESCE(conversation_id, '')) LIKE ? OR LOWER(detail) LIKE ?)");
+            params.add(pattern);
+            params.add(pattern);
+            params.add(pattern);
+            params.add(pattern);
+            params.add(pattern);
+            params.add(pattern);
+        }
+        sql.append(" ORDER BY created_at DESC LIMIT ").append(safeLimit);
+        return jdbcTemplate.query(sql.toString(), JdbcDwsAutoReplyLogRepository::mapRow, params.toArray());
+    }
+
+    @Override
+    public long countByUserAndStatus(String userId, String status) {
+        if (userId == null || status == null || status.isBlank()) {
+            return 0L;
+        }
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM dws_auto_reply_logs WHERE user_id = ? AND status = ?",
+                Long.class,
+                userId,
+                status.trim().toLowerCase(Locale.ROOT));
+        return count == null ? 0L : count;
     }
 
     @Override

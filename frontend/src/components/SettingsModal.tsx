@@ -61,8 +61,8 @@ import {
   readStoredThemePreference,
   type LocalePreference,
 } from '../utils/settingsHelpers';
-import { DwsPersonalAssistantPanel } from './DwsPersonalAssistantPanel';
 import { ImChannelsPanel } from './ImChannelsPanel';
+import { PersonalImAssistantPanel } from './PersonalImAssistantPanel';
 import { StatusBadge, formatTime } from './StatusBadge';
 import { useToast } from './ToastProvider';
 
@@ -125,8 +125,8 @@ const ALL_TABS: SettingsNavDef[] = [
   { key: 'channels', label: 'IM 渠道', desc: '钉钉 / 飞书 / 微信通道与 /connect 绑定', icon: Radio },
   {
     key: 'dws',
-    label: '个人钉钉 (DWS)',
-    desc: '个人 DWS 授权、消息接管与自动回复',
+    label: '个人 IM 助手',
+    desc: '个人钉钉 / 个人飞书授权、接管与草稿审批',
     icon: MessageSquareReply,
   },
   { key: 'memory', label: '记忆管理', desc: '统计摘要、JSON 备份导入导出与清空', icon: Brain },
@@ -1506,8 +1506,8 @@ export function SettingsModal({
             {/* 6. IM 渠道（统一多平台：钉钉 / 飞书 / 微信） */}
             {activeTab === 'channels' && <ImChannelsPanel isAdmin={isAdmin} />}
 
-            {/* 7. 记忆管理 */}
-            {activeTab === 'dws' && <DwsPersonalAssistantPanel employees={employees} />}
+            {/* 7. 统一个人 IM 助手（个人钉钉 DWS + 个人飞书 Lark） */}
+            {activeTab === 'dws' && <PersonalImAssistantPanel employees={employees} />}
 
             {activeTab === 'memory' && (
               <div className="space-y-5 text-xs">

@@ -1,0 +1,11 @@
+# Optional override: mount the personal Feishu/Lark CLI (lark-cli) into waker-server.
+# Usage:
+#   echo 'WAKER_LARK_BIN=/absolute/path/to/lark-cli' >> .env
+#   docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.lark.yml --env-file .env up -d
+services:
+  waker-server:
+    environment:
+      WAKER_LARK_BIN: /usr/local/bin/lark-cli
+    volumes:
+      # Read-only; :z relabels for SELinux hosts (e.g. Oracle Linux / RHEL)
+      - ${WAKER_LARK_BIN:?Set WAKER_LARK_BIN in .env to the absolute path of the lark-cli binary}:/usr/local/bin/lark-cli:ro,z

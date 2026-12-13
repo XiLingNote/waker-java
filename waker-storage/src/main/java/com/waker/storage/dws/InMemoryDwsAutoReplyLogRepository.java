@@ -3,6 +3,7 @@ package com.waker.storage.dws;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -51,13 +52,34 @@ public final class InMemoryDwsAutoReplyLogRepository implements DwsAutoReplyLogR
     }
 
     @Override
-    public List<DwsAutoReplyLogRecord> listRecentByUser(String userId, int limit) {
+    public List<DwsAutoReplyLogRecord> listRecentByUser(String userId, String status, String query, int limit) {
+        if (userId == null) {
+            return List.of();
+        }
         int safeLimit = Math.max(1, Math.min(limit, 200));
+        String statusFilter = (status == null || status.isBlank() || "all".equalsIgnoreCase(status.trim()))
+                ? null
+                : status.trim().toLowerCase(Locale.ROOT);
+        String qFilter =
+                (query == null || query.isBlank()) ? null : query.trim().toLowerCase(Locale.ROOT);
         return byId.values().stream()
                 .filter(r -> r.userId().equals(userId))
+                .filter(r -> statusFilter == null || statusFilter.equalsIgnoreCase(r.status()))
+                .filter(r -> qFilter == null || matchesQuery(r, qFilter))
                 .sorted(Comparator.comparing(DwsAutoReplyLogRecord::createdAt).reversed())
                 .limit(safeLimit)
                 .toList();
+    }
+
+    @Override
+    public long countByUserAndStatus(String userId, String status) {
+        if (userId == null || status == null || status.isBlank()) {
+            return 0L;
+        }
+        String target = status.trim();
+        return byId.values().stream()
+                .filter(r -> r.userId().equals(userId) && target.equalsIgnoreCase(r.status()))
+                .count();
     }
 
     @Override
@@ -82,5 +104,18 @@ public final class InMemoryDwsAutoReplyLogRepository implements DwsAutoReplyLogR
         } finally {
             lock.unlock();
         }
+    }
+
+    private static boolean matchesQuery(DwsAutoReplyLogRecord r, String lowerQ) {
+        return contains(r.incomingText(), lowerQ)
+                || contains(r.replyText(), lowerQ)
+                || contains(r.senderName(), lowerQ)
+                || contains(r.senderOpenId(), lowerQ)
+                || contains(r.conversationId(), lowerQ)
+                || contains(r.detail(), lowerQ);
+    }
+
+    private static boolean contains(String field, String lowerQ) {
+        return field != null && field.toLowerCase(Locale.ROOT).contains(lowerQ);
     }
 }

@@ -75,6 +75,7 @@ public final class DwsProfileController {
         DwsPersonalAssistantService.RuntimeState runtime = assistantService != null
                 ? assistantService.getRuntimeState(user.userId())
                 : new DwsPersonalAssistantService.RuntimeState(false, "stopped", List.of(), "");
+        long pendingDrafts = assistantService != null ? assistantService.countPendingDrafts(user.userId()) : 0L;
 
         Map<String, Object> resp = new LinkedHashMap<>();
         resp.put("user_id", user.userId());
@@ -92,6 +93,7 @@ public final class DwsProfileController {
         resp.put("listener_state", runtime.state());
         resp.put("active_kinds", runtime.activeKinds());
         resp.put("listener_error", runtime.lastError());
+        resp.put("pending_drafts", pendingDrafts);
         resp.put("hitl_write_guard_enabled", true);
         resp.put("login_instruction", "点击「扫码/设备码授权登录」即可在隔离环境完成个人钉钉授权，开启消息接管与自动回复。所有 dws 写/发送/删除命令均受 HITL 护栏保护。");
         return resp;
@@ -213,17 +215,42 @@ public final class DwsProfileController {
         return toSettingsResponse(saved, runtime);
     }
 
+    @PostMapping("/auto-reply/start")
+    public Map<String, Object> startAssistant() {
+        AuthenticatedUser user = AuthContext.requireCurrent();
+        if (assistantService == null) {
+            throw new WakerException(ErrorCode.SERVICE_UNAVAILABLE, "DWS personal assistant service is unavailable");
+        }
+        return toRuntimeDto(assistantService.startForUser(user.userId()));
+    }
+
+    @PostMapping("/auto-reply/stop")
+    public Map<String, Object> stopAssistant() {
+        AuthenticatedUser user = AuthContext.requireCurrent();
+        if (assistantService == null) {
+            throw new WakerException(ErrorCode.SERVICE_UNAVAILABLE, "DWS personal assistant service is unavailable");
+        }
+        return toRuntimeDto(assistantService.stopForUser(user.userId()));
+    }
+
     @GetMapping("/auto-reply/logs")
     public Map<String, Object> listAutoReplyLogs(
+            @RequestParam(name = "status", required = false) String status,
+            @RequestParam(name = "q", required = false) String query,
             @RequestParam(name = "limit", required = false, defaultValue = "30") int limit) {
         AuthenticatedUser user = AuthContext.requireCurrent();
         if (assistantService == null) {
             throw new WakerException(ErrorCode.SERVICE_UNAVAILABLE, "DWS personal assistant service is unavailable");
         }
-        List<Map<String, Object>> items = assistantService.listLogs(user.userId(), limit).stream()
+        List<Map<String, Object>> items = assistantService.listLogs(user.userId(), status, query, limit).stream()
                 .map(DwsProfileController::toLogDto)
                 .toList();
-        return Map.of("logs", items, "total", items.size());
+        long pendingDrafts = assistantService.countPendingDrafts(user.userId());
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("logs", items);
+        resp.put("total", items.size());
+        resp.put("pending_drafts", pendingDrafts);
+        return resp;
     }
 
     @PostMapping("/auto-reply/logs/{logId}/send")
@@ -256,6 +283,15 @@ public final class DwsProfileController {
         map.put("user_code", snap.userCode());
         map.put("message", snap.message());
         map.put("expires_at", snap.expiresAt());
+        return map;
+    }
+
+    private static Map<String, Object> toRuntimeDto(DwsPersonalAssistantService.RuntimeState runtime) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("running", runtime.running());
+        map.put("state", runtime.state());
+        map.put("active_kinds", runtime.activeKinds());
+        map.put("last_error", runtime.lastError());
         return map;
     }
 

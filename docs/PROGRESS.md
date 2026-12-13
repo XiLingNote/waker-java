@@ -38,8 +38,12 @@
     - 扩展 `ChannelCapabilities` 统一 Provider Schema（新增 `description`、字段 `placeholder` 与可选 `allowed_users`），在 `ChannelsProperties`、`ChannelsConfiguration`、`ChannelGatewayService`、`application.yml` 与 `.env.example` 全链路接入 `feishu`（支持脱敏回显与可选字段保留/清空）；
     - 新增飞书官方 CLI（`@larksuite/cli` / `lark-cli`）内置 Skill `skills/builtin/feishu-cli/SKILL.md`；
     - 前端抽离 `ImChannelsPanel.tsx` 与 `channelFormHelpers.ts`，实现模仿 QoderWake 的统一多平台通道卡片（钉钉 / 飞书 / 微信）、零硬编码元数据驱动动态表单、微信扫码与手动凭据共存、统一 `/connect` 绑定码与结构化实时诊断状态，替换 `SettingsModal.tsx` 原硬编码实现。
-- **下一步目标**：**全部阶段（S01 ~ S15）已收官交付，可按需进一步扩展多实例 `im_channels`（同平台多机器人）或新渠道适配器。**
-- **最近一次构建**：`mvn spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-server` 55/55）+ `frontend`（`tsc --noEmit`、Vitest 16/16 文件 86/86 用例、`vite build`）
+  - **S16（统一个人 IM 助手：个人钉钉 DWS + 个人飞书 Lark）**：
+    - `waker-storage` 新增 Flyway `V009__lark_personal_assistant.sql`（`lark_auto_reply_settings` 与 `lark_auto_reply_logs`）及 `lark/` JDBC/InMemory 双仓库；同步增强 `dws/` 日志仓库支持按状态与关键词查询及待审批草稿计数（`countByUserAndStatus`）；
+    - `waker-server` 新增 `lark/` 个人飞书助手全栈实现（`LarkCliExecutor` 每用户配置隔离、自动复用并同步飞书渠道解密后 `app_id`/`app_secret`、`LarkAuthManager` OAuth 登录/状态查询、`LarkPersonalAssistantService` 虚拟线程增量轮询与去重、防自回复、`draft_approval`/`whitelist_auto`/`full_auto` 三档护栏、草稿发送/丢弃与启动恢复、`LarkProfileController` `/api/lark/*` 含 `/chats` 选群查询）及 `deploy/docker-compose.lark.yml`；并同步增强 `DwsProfileController` 新增 `/auto-reply/start`、`/auto-reply/stop`、`pending_drafts` 与按状态/关键词查询日志；
+    - 前端新增 `PersonalImAssistantPanel.tsx` 与 `personalImHelpers.ts`（替换原 `DwsPersonalAssistantPanel.tsx`），将「个人钉钉 (DWS)」与「个人飞书 (Lark CLI)」整合为 QoderWake 风格的统一多平台个人助手面板（顶部多平台账号卡片与快捷登录/启停 + 通用接管策略表单 + 飞书选群助手 + 跨平台草稿审批与日志查询列表），并在 `client.test.ts` 与 `personalImHelpers.test.ts` 补齐单测。
+- **下一步目标**：**全部阶段（S01 ~ S16）已收官交付，可按需继续扩展多实例 `im_channels` 或新渠道适配器。**
+- **最近一次构建**：`mvn spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-server` 60/60）+ `frontend`（`tsc --noEmit`、Vitest 17/17 文件 93/93 用例、`vite build`）
 
 ## Step 进度表
 
@@ -58,3 +62,4 @@
 | **S11** | 高危工具 HITL 审批与多数字员工协同复核 | ✅ 已完成 | `HitlToolApprovalHook`（`PostReasoningEvent` 拦截挂起 + CAS 审批 + `Toolkit` 恢复）+ `EmployeeTeamOrchestrator`（DAG 并行 + 显式交接 + 防自审独立复核）；Wave 3 全量 142/142 全绿 |
 | **S12** | 前端 AG-UI 控制台改造、ARM64 容器交付与开源 CI | ✅ 已完成 | React 19 AG-UI 控制台、ARM64 多阶段 Dockerfile & Compose（<=2g）、脱敏门禁与 CI 全绿 |
 | **S15** | 飞书长连接通道、统一多平台 IM 通道 UI 与 `lark-cli` Skill | ✅ 已完成 | `FeishuStreamChannel`/`FeishuStreamTransport`/`FeishuMarkdownAdapter` + 统一 Provider Schema + `ImChannelsPanel` 动态表单 UI + `feishu-cli` Skill；前后端测试全绿 |
+| **S16** | 个人飞书助手（`lark-cli`）与统一个人 IM 助手面板 | ✅ 已完成 | Flyway V009 + `waker-storage/lark` + `waker-server/lark`（增量轮询/草稿审批/白名单代回复/选群查询）+ `PersonalImAssistantPanel` 统一钉钉/飞书面板；前后端测试全绿 |
