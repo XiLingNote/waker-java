@@ -42,7 +42,11 @@ class FlywaySchemaMigrationTest {
             "signal_sources",
             "signal_events",
             "proactive_digests",
-            "tool_approval_requests");
+            "tool_approval_requests",
+            "dws_auto_reply_settings",
+            "dws_auto_reply_logs",
+            "lark_auto_reply_settings",
+            "lark_auto_reply_logs");
 
     @Test
     void migratesAllCoreAndWakerProactiveTablesAndEnforcesConstraints() {
@@ -56,8 +60,8 @@ class FlywaySchemaMigrationTest {
                 .load();
         MigrateResult result = flyway.migrate();
 
-        assertEquals(8, result.migrationsExecuted);
-        assertEquals("008", result.targetSchemaVersion);
+        assertEquals(9, result.migrationsExecuted);
+        assertEquals("009", result.targetSchemaVersion);
 
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
         List<String> actualTables = jdbc.queryForList(

@@ -131,6 +131,14 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         return logRepo.listRecentByUser(userId, limit);
     }
 
+    public List<DwsAutoReplyLogRecord> listLogs(String userId, String status, String query, int limit) {
+        return logRepo.listRecentByUser(userId, status, query, limit);
+    }
+
+    public long countPendingDrafts(String userId) {
+        return logRepo.countByUserAndStatus(userId, DwsAutoReplyLogRecord.STATUS_DRAFT);
+    }
+
     public RuntimeState getRuntimeState(String userId) {
         UserListenerGroup group = listeners.get(userId);
         if (group == null) {
@@ -139,10 +147,64 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         return group.snapshot();
     }
 
-    public void stopForUser(String userId) {
+    public RuntimeState startForUser(String userId) {
+        DwsAutoReplySettingsRecord current = getSettings(userId);
+        if (!current.enabled()) {
+            current = settingsRepo.save(new DwsAutoReplySettingsRecord(
+                    userId,
+                    true,
+                    current.mode(),
+                    current.scope(),
+                    current.employeeId(),
+                    current.customInstructions(),
+                    current.excludedSenders(),
+                    current.maxRepliesPerHour(),
+                    current.conversationCooldownSeconds(),
+                    current.version(),
+                    current.createdAt(),
+                    clock.instant()));
+        }
+        syncListeners(userId, current);
+        return getRuntimeState(userId);
+    }
+
+    public RuntimeState stopForUser(String userId) {
+        stopListenersOnly(userId);
+        DwsAutoReplySettingsRecord current = getSettings(userId);
+        if (current.enabled()) {
+            settingsRepo.save(new DwsAutoReplySettingsRecord(
+                    userId,
+                    false,
+                    current.mode(),
+                    current.scope(),
+                    current.employeeId(),
+                    current.customInstructions(),
+                    current.excludedSenders(),
+                    current.maxRepliesPerHour(),
+                    current.conversationCooldownSeconds(),
+                    current.version(),
+                    current.createdAt(),
+                    clock.instant()));
+        }
+        return getRuntimeState(userId);
+    }
+
+    public void stopListenersOnly(String userId) {
         UserListenerGroup group = listeners.remove(userId);
         if (group != null) {
             group.stopAll();
+        }
+    }
+
+    /** Resumes DWS listeners for all persisted enabled users after startup when {@code dws} is present. */
+    public void resumeEnabledAssistants() {
+        if (closed.get() || !cliExecutor.isAvailable()) {
+            return;
+        }
+        for (DwsAutoReplySettingsRecord settings : settingsRepo.listEnabled()) {
+            if (settings.enabled()) {
+                syncListeners(settings.userId(), settings);
+            }
         }
     }
 
@@ -367,7 +429,7 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
 
     public void syncListeners(String userId, DwsAutoReplySettingsRecord settings) {
         if (closed.get() || settings == null || !settings.enabled()) {
-            stopForUser(userId);
+            stopListenersOnly(userId);
             return;
         }
         if (!cliExecutor.isAvailable()) {

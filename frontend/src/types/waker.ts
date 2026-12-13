@@ -1097,6 +1097,7 @@ export interface DwsStatusResponse {
   listener_state: 'stopped' | 'starting' | 'listening' | 'error' | string;
   active_kinds: string[];
   listener_error: string;
+  pending_drafts?: number;
   hitl_write_guard_enabled: boolean;
   login_instruction: string;
 }
@@ -1155,4 +1156,146 @@ export interface DwsAutoReplyLogItem {
   detail: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface DwsRuntimeState {
+  running: boolean;
+  state: 'stopped' | 'starting' | 'listening' | 'error' | string;
+  active_kinds: string[];
+  last_error: string;
+}
+
+export interface DwsAutoReplyLogsResponse {
+  logs: DwsAutoReplyLogItem[];
+  total: number;
+  pending_drafts?: number;
+}
+
+export type PersonalImPlatform = 'dingtalk' | 'feishu';
+
+export type LarkAutoReplyMode = 'draft_approval' | 'whitelist_auto' | 'full_auto';
+
+export interface LarkRuntimeState {
+  running: boolean;
+  state: 'stopped' | 'starting' | 'running' | 'listening' | 'polling' | 'error' | string;
+  watched_chats: string[];
+  poll_interval_seconds: number;
+  last_poll_at?: string | null;
+  last_error: string;
+}
+
+export interface LarkStatusInfo {
+  user_id: string;
+  lark_installed: boolean;
+  feishu_app_configured: boolean;
+  isolation_enabled: boolean;
+  profile_initialized: boolean;
+  credentials_present: boolean;
+  authenticated: boolean;
+  token_valid: boolean;
+  account_name: string;
+  org_name: string;
+  user_open_id: string;
+  auth_message: string;
+  runtime: LarkRuntimeState;
+  listener_running: boolean;
+  listener_state: string;
+  listener_error: string;
+  pending_drafts: number;
+  login_instruction: string;
+}
+
+export interface LarkProfileInitResult {
+  user_id: string;
+  profile_initialized: boolean;
+  credentials_present: boolean;
+  feishu_app_configured: boolean;
+  status: string;
+}
+
+export interface LarkProfileClearResult {
+  user_id: string;
+  cleared: boolean;
+  status: string;
+}
+
+export interface LarkAuthSessionInfo {
+  login_id: string;
+  session_id: string;
+  status: 'starting' | 'awaiting_user' | 'completed' | 'failed' | 'cancelled' | 'expired' | string;
+  verification_url: string;
+  user_code: string;
+  message: string;
+  expires_at: string;
+}
+
+export interface LarkAssistantSettings {
+  user_id: string;
+  enabled: boolean;
+  mode: LarkAutoReplyMode;
+  employee_id: string | null;
+  watch_chat_ids: string;
+  poll_interval_seconds: number;
+  allowed_chat_ids: string;
+  allowed_sender_ids: string;
+  excluded_senders: string[];
+  custom_prompt: string;
+  reply_suffix: string;
+  max_daily_replies: number;
+  conversation_cooldown_seconds: number;
+  version: number;
+  updated_at: string;
+  runtime: LarkRuntimeState;
+  listener_running: boolean;
+  listener_state: string;
+  listener_error: string;
+}
+
+export interface UpdateLarkAssistantSettingsPayload {
+  enabled?: boolean;
+  mode?: LarkAutoReplyMode;
+  employee_id?: string | null;
+  watch_chat_ids?: string;
+  poll_interval_seconds?: number;
+  allowed_chat_ids?: string;
+  allowed_sender_ids?: string;
+  excluded_senders?: string[];
+  custom_prompt?: string;
+  reply_suffix?: string;
+  max_daily_replies?: number;
+  conversation_cooldown_seconds?: number;
+}
+
+export interface LarkAutoReplyLogItem {
+  id: string;
+  event_key: string;
+  chat_id: string;
+  message_id: string;
+  sender_open_id: string;
+  sender_name: string;
+  incoming_text: string;
+  reply_text: string;
+  status: 'draft' | 'sending' | 'sent' | 'skipped' | 'failed' | 'discarded' | string;
+  detail: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LarkAutoReplyLogsResponse {
+  logs: LarkAutoReplyLogItem[];
+  total: number;
+  pending_drafts: number;
+}
+
+export interface LarkChatSummary {
+  chat_id: string;
+  name: string;
+  chat_mode: string;
+  description: string;
+}
+
+export interface LarkChatListResponse {
+  chats: LarkChatSummary[];
+  total: number;
+  notice: string;
 }

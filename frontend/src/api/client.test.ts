@@ -1461,4 +1461,182 @@ describe('wakerApi client request helper', () => {
     expect(jsonl).toContain('"item_key":"market"');
     expect(mockFetch.mock.calls[7]?.[0]).toBe('/api/threads/thr-1/subagent-batches/batch-1/export');
   });
+
+  it('calls unified personal IM assistant endpoints for DingTalk (/api/dws/*) and Feishu (/api/lark/*)', async () => {
+    setStoredAccessToken('wkp_personal_im_token');
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            user_id: 'u-1',
+            dws_installed: true,
+            authenticated: true,
+            pending_drafts: 1,
+            listener_running: true,
+            listener_state: 'listening',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ running: true, state: 'listening', active_kinds: ['direct'], last_error: '' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            logs: [
+              {
+                id: 'dwsr_1',
+                event_key: 'ev-1',
+                listen_kind: 'direct',
+                conversation_id: 'cid-1',
+                sender_open_id: 'odid-1',
+                sender_name: '张三',
+                incoming_text: '评审会几点？',
+                reply_text: '三点半。',
+                status: 'draft',
+                detail: '',
+                created_at: '2026-12-13T04:00:00Z',
+                updated_at: '2026-12-13T04:00:00Z',
+              },
+            ],
+            total: 1,
+            pending_drafts: 1,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            user_id: 'u-1',
+            lark_installed: true,
+            feishu_app_configured: true,
+            authenticated: true,
+            pending_drafts: 2,
+            listener_running: true,
+            listener_state: 'polling',
+            runtime: {
+              running: true,
+              state: 'polling',
+              watched_chats: ['oc_1'],
+              poll_interval_seconds: 20,
+              last_error: '',
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            user_id: 'u-1',
+            enabled: true,
+            mode: 'whitelist_auto',
+            watch_chat_ids: 'oc_1',
+            poll_interval_seconds: 20,
+            allowed_chat_ids: 'oc_1',
+            allowed_sender_ids: 'ou_boss',
+            excluded_senders: ['HR通知'],
+            custom_prompt: '礼貌简短',
+            reply_suffix: '-- 飞书助手',
+            max_daily_replies: 50,
+            conversation_cooldown_seconds: 30,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            logs: [
+              {
+                id: 'lrkr_1',
+                event_key: 'om_1',
+                chat_id: 'oc_1',
+                message_id: 'om_1',
+                sender_open_id: 'ou_li',
+                sender_name: '李四',
+                incoming_text: '周报发一下',
+                reply_text: '好的，稍后发。',
+                status: 'draft',
+                detail: '',
+                created_at: '2026-12-13T04:05:00Z',
+                updated_at: '2026-12-13T04:05:00Z',
+              },
+            ],
+            total: 1,
+            pending_drafts: 2,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 'lrkr_1',
+            status: 'sent',
+            reply_text: '已发送最新版周报。',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            chats: [{ chat_id: 'oc_1', name: '核心研发群', chat_mode: 'group', description: '' }],
+            total: 1,
+            notice: '',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    vi.stubGlobal('fetch', mockFetch);
+
+    const dwsStatus = await wakerApi.getDwsStatus();
+    expect(dwsStatus.pending_drafts).toBe(1);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('/api/dws/status');
+
+    const dwsRt = await wakerApi.startDwsAssistant();
+    expect(dwsRt.running).toBe(true);
+    expect(mockFetch.mock.calls[1]?.[0]).toBe('/api/dws/auto-reply/start');
+    expect(mockFetch.mock.calls[1]?.[1]?.method).toBe('POST');
+
+    const dwsLogs = await wakerApi.listDwsAutoReplyLogsResponse({ status: 'draft', q: '评审', limit: 50 });
+    expect(dwsLogs.pending_drafts).toBe(1);
+    expect(dwsLogs.logs).toHaveLength(1);
+    expect(mockFetch.mock.calls[2]?.[0]).toBe('/api/dws/auto-reply/logs?status=draft&q=%E8%AF%84%E5%AE%A1&limit=50');
+
+    const larkStatus = await wakerApi.getLarkStatus();
+    expect(larkStatus.feishu_app_configured).toBe(true);
+    expect(larkStatus.pending_drafts).toBe(2);
+    expect(mockFetch.mock.calls[3]?.[0]).toBe('/api/lark/status');
+
+    const larkSettings = await wakerApi.updateLarkAssistantSettings({
+      enabled: true,
+      mode: 'whitelist_auto',
+      watch_chat_ids: 'oc_1',
+      reply_suffix: '-- 飞书助手',
+    });
+    expect(larkSettings.mode).toBe('whitelist_auto');
+    expect(mockFetch.mock.calls[4]?.[0]).toBe('/api/lark/assistant/settings');
+    expect(mockFetch.mock.calls[4]?.[1]?.method).toBe('PUT');
+
+    const larkLogs = await wakerApi.listLarkAssistantLogs({ status: 'draft', q: '周报', limit: 100 });
+    expect(larkLogs.pending_drafts).toBe(2);
+    expect(mockFetch.mock.calls[5]?.[0]).toBe('/api/lark/assistant/logs?status=draft&q=%E5%91%A8%E6%8A%A5&limit=100');
+
+    const sentDraft = await wakerApi.sendLarkDraft('lrkr_1', '已发送最新版周报。');
+    expect(sentDraft.status).toBe('sent');
+    expect(mockFetch.mock.calls[6]?.[0]).toBe('/api/lark/assistant/logs/lrkr_1/send');
+    expect(mockFetch.mock.calls[6]?.[1]?.body).toBe(JSON.stringify({ reply_text: '已发送最新版周报。' }));
+
+    const chats = await wakerApi.listLarkChats('研发');
+    expect(chats.chats[0]?.chat_id).toBe('oc_1');
+    expect(mockFetch.mock.calls[7]?.[0]).toBe('/api/lark/chats?q=%E7%A0%94%E5%8F%91');
+  });
 });

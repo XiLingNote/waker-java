@@ -136,6 +136,9 @@ waker:
       bot-token: ${WECHAT_BOT_TOKEN:}
       base-url: ${WECHAT_BASE_URL:https://ilinkai.weixin.qq.com}
       allowed-users: ${WECHAT_ALLOWED_USERS:}
+  lark:
+    bin: ${WAKER_LARK_BIN:lark-cli}
+    profiles-dir: ${WAKER_LARK_PROFILES_DIR:}
 
 agentscope:
   agui:

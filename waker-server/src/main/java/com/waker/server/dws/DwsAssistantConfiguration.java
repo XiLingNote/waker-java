@@ -12,6 +12,8 @@ import com.waker.storage.dws.JdbcDwsAutoReplyLogRepository;
 import com.waker.storage.dws.JdbcDwsAutoReplySettingsRepository;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.ApplicationListener;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -71,5 +73,11 @@ public class DwsAssistantConfiguration {
                 employeeRegistryProvider.getIfAvailable(),
                 modelFactoryProvider.getIfAvailable(),
                 defaultModel);
+    }
+
+    @Bean
+    public ApplicationListener<ApplicationReadyEvent> dwsAssistantResumeListener(
+            DwsPersonalAssistantService assistantService) {
+        return event -> assistantService.resumeEnabledAssistants();
     }
 }
