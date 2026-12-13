@@ -209,25 +209,68 @@ public final class LarkAuthManager implements AutoCloseable {
     }
 
     private void spawnMonitors(LoginSession session) {
-        Thread.startVirtualThread(() -> consumeStream(session.process.getInputStream(), session));
-        Thread.startVirtualThread(() -> consumeStream(session.process.getErrorStream(), session));
+        Thread stdoutReader =
+                Thread.startVirtualThread(() -> consumeStream(session.process.getInputStream(), session, false));
+        Thread stderrReader =
+                Thread.startVirtualThread(() -> consumeStream(session.process.getErrorStream(), session, true));
         Thread.startVirtualThread(() -> {
             try {
                 boolean finished = session.process.waitFor(SESSION_TTL.toMillis(), TimeUnit.MILLISECONDS);
                 if (!finished) {
                     terminateGracefully(session.process);
+                    joinQuietly(stdoutReader, 1500);
+                    joinQuietly(stderrReader, 1500);
+                    log.warn(
+                            "Lark CLI {} timed out for userId={} loginId={}",
+                            session.kind,
+                            session.userId,
+                            session.loginId);
                     session.markTerminal("expired", "飞书操作已超时，请重新发起");
-                } else if (!session.isTerminal()) {
+                } else {
+                    joinQuietly(stdoutReader, 2000);
+                    joinQuietly(stderrReader, 2000);
                     int code = session.process.exitValue();
-                    if (code == 0) {
-                        String okMsg = KIND_CONFIG_INIT_NEW.equals(session.kind)
-                                ? "个人飞书应用初始化成功，请点击「发起飞书 OAuth 授权登录」完成账号授权"
-                                : "个人飞书授权成功";
-                        session.markTerminal("completed", okMsg);
-                    } else {
-                        String hint = session.lastErrorHint();
-                        String errMsg = !hint.isEmpty() ? "飞书授权未完成：" + hint : "飞书授权未完成（退出码 " + code + "）";
-                        session.markTerminal("failed", errMsg);
+                    analyzeFinalOutputs(session);
+                    if (!session.isTerminal()) {
+                        if (code == 0) {
+                            String okMsg = KIND_CONFIG_INIT_NEW.equals(session.kind)
+                                    ? "个人飞书应用初始化成功，请点击「发起飞书 OAuth 授权登录」完成账号授权"
+                                    : "个人飞书授权成功";
+                            log.info(
+                                    "Lark CLI {} completed for userId={} loginId={}",
+                                    session.kind,
+                                    session.userId,
+                                    session.loginId);
+                            session.markTerminal("completed", okMsg);
+                        } else {
+                            String hint = session.lastErrorHint();
+                            if (KIND_AUTH_LOGIN.equals(session.kind) && hasFreshValidAuthToken(session)) {
+                                String partialMsg = hint.isEmpty()
+                                        ? "个人飞书授权成功（部分可选权限未开通，不影响已授权功能使用）"
+                                        : "个人飞书授权成功（部分提示：" + hint + "）";
+                                log.info(
+                                        "Lark CLI {} exited with code {} for userId={} loginId={} but fresh user token is valid; hint={}",
+                                        session.kind,
+                                        code,
+                                        session.userId,
+                                        session.loginId,
+                                        hint);
+                                session.markTerminal("completed", partialMsg);
+                            } else {
+                                log.warn(
+                                        "Lark CLI {} failed for userId={} loginId={} exitCode={} hint={} stderr={}",
+                                        session.kind,
+                                        session.userId,
+                                        session.loginId,
+                                        code,
+                                        hint,
+                                        truncateForLog(session.stderrText(), 600));
+                                String errMsg = !hint.isEmpty()
+                                        ? "飞书授权未完成（退出码 " + code + "）：" + hint
+                                        : "飞书授权未完成（退出码 " + code + "）";
+                                session.markTerminal("failed", errMsg);
+                            }
+                        }
                     }
                 }
             } catch (InterruptedException ex) {
@@ -240,10 +283,87 @@ public final class LarkAuthManager implements AutoCloseable {
         });
     }
 
-    private static void consumeStream(InputStream stream, LoginSession session) {
+    private boolean hasFreshValidAuthToken(LoginSession session) {
+        try {
+            LarkCliExecutor.CommandOutcome outcome =
+                    cliExecutor.runCommand(session.userId, List.of("auth", "status", "--json"), Duration.ofSeconds(10));
+            AuthStatusSnapshot status = parseAuthStatusOutput(outcome);
+            if (!status.authenticated() || !status.tokenValid()) {
+                return false;
+            }
+            Optional<Instant> grantedAt = extractTokenGrantedAt(outcome);
+            return grantedAt.isPresent() && !grantedAt.get().isBefore(session.createdAt.minusSeconds(10));
+        } catch (Exception ex) {
+            log.debug("Failed to re-verify lark-cli auth status after non-zero exit: {}", ex.getMessage());
+            return false;
+        }
+    }
+
+    private static void analyzeFinalOutputs(LoginSession session) {
+        String stderr = session.stderrText();
+        String stdout = session.stdoutText();
+        extractErrorHintFromOutput(stderr).ifPresent(session::recordErrorHint);
+        if (session.lastErrorHint().isEmpty()) {
+            extractErrorHintFromOutput(stdout).ifPresent(session::recordErrorHint);
+        }
+    }
+
+    static Optional<String> extractErrorHintFromOutput(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return Optional.empty();
+        }
+        Optional<JsonNode> jsonOpt = extractLastJsonObject(raw);
+        if (jsonOpt.isPresent()) {
+            JsonNode root = jsonOpt.get();
+            JsonNode errNode = root.get("error");
+            if (errNode != null && errNode.isObject()) {
+                String msg = firstText(errNode, "message", "hint", "subtype", "type");
+                if (!msg.isEmpty()) {
+                    return Optional.of(truncateForLog(msg, 220));
+                }
+            }
+            if (root.has("ok") && !root.path("ok").asBoolean(true)) {
+                String msg = firstText(root, "message", "hint", "error");
+                if (!msg.isEmpty()) {
+                    return Optional.of(truncateForLog(msg, 220));
+                }
+            }
+        }
+        String[] lines = raw.split("\\R");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String trimmed = lines[i].trim();
+            if (trimmed.isEmpty() || trimmed.equals("{") || trimmed.equals("}")) {
+                continue;
+            }
+            return Optional.of(truncateForLog(trimmed, 220));
+        }
+        return Optional.empty();
+    }
+
+    private static void joinQuietly(Thread t, long timeoutMs) {
+        if (t == null) {
+            return;
+        }
+        try {
+            t.join(timeoutMs);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static String truncateForLog(String text, int maxLen) {
+        if (text == null) {
+            return "";
+        }
+        String singleLine = text.replaceAll("\\s+", " ").trim();
+        return singleLine.length() > maxLen ? singleLine.substring(0, maxLen) + "..." : singleLine;
+    }
+
+    private static void consumeStream(InputStream stream, LoginSession session, boolean isStderr) {
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
+                session.appendOutput(isStderr, line);
                 parsePromptLine(line, session);
             }
         } catch (IOException ignored) {
@@ -315,18 +435,57 @@ public final class LarkAuthManager implements AutoCloseable {
         if (jsonOpt.isPresent()) {
             JsonNode root = jsonOpt.get();
             JsonNode data = root.has("data") && root.get("data").isObject() ? root.get("data") : root;
-            boolean authenticated = data.path("authenticated").asBoolean(false)
-                    || data.path("logged_in").asBoolean(false)
-                    || data.path("loggedIn").asBoolean(false)
-                    || "authenticated".equalsIgnoreCase(firstText(data, "status", "identity_status"))
-                    || "valid".equalsIgnoreCase(firstText(data, "token_status", "tokenStatus"));
-            boolean tokenValid = data.path("token_valid").asBoolean(authenticated)
-                    || data.path("tokenValid").asBoolean(authenticated);
-            String accountName = firstText(data, "user_name", "userName", "name", "en_name", "account_name");
+            JsonNode identities = data.path("identities");
+            JsonNode userNode = identities.isObject()
+                            && identities.has("user")
+                            && identities.get("user").isObject()
+                    ? identities.get("user")
+                    : null;
+            JsonNode primary = userNode != null ? userNode : data;
+            JsonNode onBehalfOf =
+                    data.has("onBehalfOf") && data.get("onBehalfOf").isObject() ? data.get("onBehalfOf") : null;
+
+            String primaryStatus = firstText(primary, "status", "identity_status");
+            String tokenStatus = firstText(primary, "token_status", "tokenStatus");
+            boolean authenticated = primary.path("authenticated").asBoolean(false)
+                    || primary.path("logged_in").asBoolean(false)
+                    || primary.path("loggedIn").asBoolean(false)
+                    || (userNode != null && userNode.path("available").asBoolean(false))
+                    || "ready".equalsIgnoreCase(primaryStatus)
+                    || "authenticated".equalsIgnoreCase(primaryStatus)
+                    || "valid".equalsIgnoreCase(tokenStatus)
+                    || "ready".equalsIgnoreCase(tokenStatus);
+            boolean tokenValid;
+            if (!tokenStatus.isEmpty()) {
+                tokenValid = "valid".equalsIgnoreCase(tokenStatus) || "ready".equalsIgnoreCase(tokenStatus);
+            } else {
+                tokenValid = primary.path("token_valid").asBoolean(authenticated)
+                        || primary.path("tokenValid").asBoolean(authenticated);
+            }
+            String accountName = firstText(primary, "user_name", "userName", "name", "en_name", "account_name");
+            if (accountName.isEmpty()) {
+                accountName = firstText(data, "user_name", "userName", "name", "en_name", "account_name");
+            }
+            if (accountName.isEmpty() && onBehalfOf != null) {
+                accountName = firstText(onBehalfOf, "userName", "user_name", "name");
+            }
             String orgName =
-                    firstText(data, "tenant_name", "tenantName", "org_name", "orgName", "tenant_key", "tenantKey");
-            String userOpenId = firstText(data, "open_id", "openId", "user_open_id", "userOpenId", "user_id");
-            String msg = authenticated ? "已授权登录" : firstText(data, "message", "hint");
+                    firstText(primary, "tenant_name", "tenantName", "org_name", "orgName", "tenant_key", "tenantKey");
+            if (orgName.isEmpty()) {
+                orgName =
+                        firstText(data, "tenant_name", "tenantName", "org_name", "orgName", "tenant_key", "tenantKey");
+            }
+            String userOpenId = firstText(primary, "open_id", "openId", "user_open_id", "userOpenId", "user_id");
+            if (userOpenId.isEmpty()) {
+                userOpenId = firstText(data, "open_id", "openId", "user_open_id", "userOpenId", "user_id");
+            }
+            if (userOpenId.isEmpty() && onBehalfOf != null) {
+                userOpenId = firstText(onBehalfOf, "openId", "open_id", "user_id");
+            }
+            String msg = authenticated ? "已授权登录" : firstText(primary, "message", "hint");
+            if (msg.isEmpty()) {
+                msg = firstText(data, "message", "hint");
+            }
             return new AuthStatusSnapshot(authenticated, tokenValid, accountName, orgName, userOpenId, msg);
         }
 
@@ -350,6 +509,36 @@ public final class LarkAuthManager implements AutoCloseable {
             return new AuthStatusSnapshot(true, !tokenExpired, accountName, orgName, "", "已授权登录");
         }
         return new AuthStatusSnapshot(false, false, "", "", "", outcome.isSuccess() ? "未登录" : "未登录或凭证已失效");
+    }
+
+    static Optional<Instant> extractTokenGrantedAt(LarkCliExecutor.CommandOutcome outcome) {
+        if (outcome == null || outcome.stdout() == null || outcome.stdout().isBlank()) {
+            return Optional.empty();
+        }
+        Optional<JsonNode> jsonOpt = extractLastJsonObject(outcome.stdout().trim());
+        if (jsonOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        JsonNode root = jsonOpt.get();
+        JsonNode data = root.has("data") && root.get("data").isObject() ? root.get("data") : root;
+        JsonNode identities = data.path("identities");
+        JsonNode userNode = identities.isObject()
+                        && identities.has("user")
+                        && identities.get("user").isObject()
+                ? identities.get("user")
+                : data;
+        String grantedAt = firstText(userNode, "grantedAt", "granted_at");
+        if (grantedAt.isEmpty()) {
+            grantedAt = firstText(data, "grantedAt", "granted_at");
+        }
+        if (grantedAt.isEmpty()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(Instant.parse(grantedAt));
+        } catch (Exception ignored) {
+            return Optional.empty();
+        }
     }
 
     private static String matchGroup1(Pattern p, String text) {
@@ -441,6 +630,7 @@ public final class LarkAuthManager implements AutoCloseable {
             String message) {}
 
     static final class LoginSession {
+        private static final int MAX_BUFFER_CHARS = 16 * 1024;
         private final String loginId;
         private final String userId;
         private final String kind;
@@ -448,6 +638,8 @@ public final class LarkAuthManager implements AutoCloseable {
         private final Instant createdAt;
         private final Instant expiresAt;
         private final ReentrantLock stateLock = new ReentrantLock();
+        private final StringBuilder stdoutBuf = new StringBuilder();
+        private final StringBuilder stderrBuf = new StringBuilder();
         private String status = "starting";
         private String verificationUrl = "";
         private String userCode = "";
@@ -491,6 +683,43 @@ public final class LarkAuthManager implements AutoCloseable {
                     this.status = "awaiting_user";
                     this.message = KIND_CONFIG_INIT_NEW.equals(this.kind) ? "请打开浏览器链接并在飞书中确认创建应用" : "请打开授权链接并在飞书中确认授权";
                 }
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        void appendOutput(boolean isStderr, String line) {
+            if (line == null) {
+                return;
+            }
+            stateLock.lock();
+            try {
+                StringBuilder target = isStderr ? stderrBuf : stdoutBuf;
+                if (target.length() < MAX_BUFFER_CHARS) {
+                    if (target.length() > 0) {
+                        target.append('\n');
+                    }
+                    int remaining = MAX_BUFFER_CHARS - target.length();
+                    target.append(line.length() > remaining ? line.substring(0, remaining) : line);
+                }
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        String stdoutText() {
+            stateLock.lock();
+            try {
+                return stdoutBuf.toString();
+            } finally {
+                stateLock.unlock();
+            }
+        }
+
+        String stderrText() {
+            stateLock.lock();
+            try {
+                return stderrBuf.toString();
             } finally {
                 stateLock.unlock();
             }
