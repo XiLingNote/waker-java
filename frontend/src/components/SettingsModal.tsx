@@ -22,7 +22,6 @@ import {
   MessageSquareReply,
   Palette,
   Plus,
-  QrCode,
   Radio,
   RefreshCw,
   Search,
@@ -46,7 +45,6 @@ import type {
   MemoryImportPayload,
   ResolvedModelInfo,
   ThemePreference,
-  WechatQrSession,
   WorkspaceMode,
 } from '../types/waker';
 import {
@@ -64,6 +62,7 @@ import {
   type LocalePreference,
 } from '../utils/settingsHelpers';
 import { DwsPersonalAssistantPanel } from './DwsPersonalAssistantPanel';
+import { ImChannelsPanel } from './ImChannelsPanel';
 import { StatusBadge, formatTime } from './StatusBadge';
 import { useToast } from './ToastProvider';
 
@@ -123,7 +122,7 @@ const ALL_TABS: SettingsNavDef[] = [
   { key: 'account', label: '账号与安全', desc: '个人资料、密码与 PAT 令牌', icon: KeyRound },
   { key: 'appearance', label: '外观', desc: '主题模式、语言与默认启动台', icon: Palette },
   { key: 'notification', label: '通知', desc: '浏览器桌面完成通知与测试', icon: Bell },
-  { key: 'channels', label: 'IM 渠道', desc: '钉钉 / 微信 Stream 与 /connect 绑定', icon: Radio },
+  { key: 'channels', label: 'IM 渠道', desc: '钉钉 / 飞书 / 微信通道与 /connect 绑定', icon: Radio },
   {
     key: 'dws',
     label: '个人钉钉 (DWS)',
@@ -193,22 +192,6 @@ export function SettingsModal({
     }
   });
   const [savingNotif, setSavingNotif] = useState(false);
-
-  // 渠道配置表单（完整保留已修复的钉钉脱敏保存与微信 iLink 扫码/二次验证/取消状态）
-  const [dtClientId, setDtClientId] = useState('');
-  const [dtClientSecret, setDtClientSecret] = useState('');
-  const [dtMaskedSecret, setDtMaskedSecret] = useState('');
-  const [dtAllowedUsers, setDtAllowedUsers] = useState('');
-  const [dtDirty, setDtDirty] = useState(false);
-  const [connectGroup, setConnectGroup] = useState('');
-  const [connectCodeInfo, setConnectCodeInfo] = useState<{
-    provider: string;
-    code: string;
-    instruction: string;
-  } | null>(null);
-  const [wxQrSession, setWxQrSession] = useState<WechatQrSession | null>(null);
-  const [wxVerifyCode, setWxVerifyCode] = useState('');
-  const [wxPolling, setWxPolling] = useState(false);
 
   // 安全/PAT 表单
   const [curPwd, setCurPwd] = useState('');
@@ -318,24 +301,6 @@ export function SettingsModal({
     enabled: open && activeTab === 'account',
   });
 
-  const { data: providersData } = useQuery({
-    queryKey: ['channel-providers'],
-    queryFn: wakerApi.listChannelProviders,
-    enabled: open && activeTab === 'channels',
-  });
-
-  const { data: connections = [] } = useQuery({
-    queryKey: ['channel-connections'],
-    queryFn: wakerApi.listChannelConnections,
-    enabled: open && activeTab === 'channels',
-  });
-
-  const { data: channelStatus } = useQuery({
-    queryKey: ['channels-status'],
-    queryFn: wakerApi.getChannelsStatus,
-    enabled: open && activeTab === 'channels',
-  });
-
   const {
     data: memoryBackup,
     isFetching: fetchingMemory,
@@ -355,20 +320,6 @@ export function SettingsModal({
     queryFn: () => wakerApi.listEmployees(),
     enabled: open && (activeTab === 'subagents' || activeTab === 'dws'),
   });
-
-  // 同步钉钉凭据回显
-  useEffect(() => {
-    if (!open || activeTab !== 'channels') return;
-    const dingtalk = providersData?.providers?.find((p) => p.provider === 'dingtalk');
-    const creds = dingtalk?.credential_values;
-    if (!creds) return;
-    setDtMaskedSecret(creds.client_secret ?? '');
-    if (!dtDirty) {
-      setDtClientId(creds.client_id ?? '');
-      setDtAllowedUsers(creds.allowed_users ?? '');
-      setDtClientSecret('');
-    }
-  }, [open, activeTab, providersData, dtDirty]);
 
   // 同步用户偏好（启动模式、主题、语言、桌面通知、默认模型）
   useEffect(() => {
@@ -401,7 +352,6 @@ export function SettingsModal({
 
   useEffect(() => {
     if (!open) {
-      setDtDirty(false);
       setPendingImportFile(null);
       setImportConfirmChecked(false);
       setClearStepConfirm(false);
@@ -624,98 +574,6 @@ export function SettingsModal({
       notify('已发送测试桌面通知，请查看系统通知栏');
     } catch (err) {
       notify(err instanceof Error ? err.message : '触发测试通知失败', 'error');
-    }
-  };
-
-  // ----- IM 渠道操作（严格保持全部已修好逻辑） -----
-  const handleSaveDingTalk = async () => {
-    const effectiveSecret = dtClientSecret.trim() || dtMaskedSecret;
-    if (!dtClientId.trim() || !effectiveSecret) {
-      notify('请填写钉钉 Client ID 与 Client Secret', 'error');
-      return;
-    }
-    try {
-      await wakerApi.configureChannelRuntime('dingtalk', {
-        client_id: dtClientId.trim(),
-        client_secret: effectiveSecret,
-        allowed_users: dtAllowedUsers.trim(),
-      });
-      setDtClientSecret('');
-      setDtDirty(false);
-      notify('钉钉 Stream 凭据已加密保存并触发启动');
-      void queryClient.invalidateQueries({ queryKey: ['channel-providers'] });
-      void queryClient.invalidateQueries({ queryKey: ['channels-status'] });
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '保存钉钉配置失败', 'error');
-    }
-  };
-
-  const handleCreateConnectCode = async (provider: string) => {
-    try {
-      const res = await wakerApi.createConnectCode(provider, connectGroup.trim() || undefined);
-      setConnectCodeInfo({
-        provider: res.provider,
-        code: res.code,
-        instruction: res.instruction,
-      });
-      notify(`已生成 ${provider} 绑定码：${res.code}`);
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '生成绑定码失败', 'error');
-    }
-  };
-
-  const handleStartWechatQr = async () => {
-    try {
-      const res = await wakerApi.startWechatQrLogin();
-      setWxQrSession(res);
-      setWxVerifyCode('');
-      notify('微信 iLink 扫码会话已创建，请扫码后点击轮询状态', 'info');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '启动微信扫码失败', 'error');
-    }
-  };
-
-  const handlePollWechatQr = async (submitVerifyCode = false) => {
-    const sid = wxQrSession?.id;
-    if (!sid || wxPolling) return;
-    const codeToSend = submitVerifyCode ? wxVerifyCode.trim() : undefined;
-    if (submitVerifyCode && !/^[0-9]{1,16}$/.test(codeToSend ?? '')) {
-      notify('请输入有效的数字二次验证码（1-16 位）', 'error');
-      return;
-    }
-    setWxPolling(true);
-    try {
-      const res = await wakerApi.pollWechatQrLogin(sid, codeToSend);
-      setWxQrSession(res);
-      if (res.status === 'confirmed' || res.status === 'connected') {
-        setWxVerifyCode('');
-        notify('微信 iLink 登录并启动成功');
-        void queryClient.invalidateQueries({ queryKey: ['channel-providers'] });
-        void queryClient.invalidateQueries({ queryKey: ['channels-status'] });
-      } else if (res.status === 'verification_required') {
-        notify('需要输入微信二次安全验证码后继续完成登录', 'info');
-      } else if (res.status === 'expired' || res.status === 'failed') {
-        notify(res.error || `扫码会话已结束（${res.status}），请重新生成二维码`, 'error');
-      } else {
-        notify(`当前扫码状态：${String(res.status ?? 'pending')}`, 'info');
-      }
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '轮询失败', 'error');
-    } finally {
-      setWxPolling(false);
-    }
-  };
-
-  const handleCancelWechatQr = async () => {
-    const sid = wxQrSession?.id;
-    if (!sid) return;
-    try {
-      await wakerApi.cancelWechatQrLogin(sid);
-      setWxQrSession(null);
-      setWxVerifyCode('');
-      notify('已取消当前微信扫码会话', 'info');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : '取消扫码会话失败', 'error');
     }
   };
 
@@ -1645,296 +1503,8 @@ export function SettingsModal({
               </div>
             )}
 
-            {/* 6. IM 渠道（完整保留已修好的钉钉脱敏保存 + 微信 iLink 扫码/二次验证/取消） */}
-            {activeTab === 'channels' && (
-              <div className="space-y-5">
-                <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-sm font-semibold">IM 渠道接入与 /connect 绑定</h3>
-                    <StatusBadge
-                      status={providersData?.enabled ? 'active' : 'disabled'}
-                      label={providersData?.enabled ? '渠道网关已启用' : '渠道网关未启用'}
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    {(providersData?.providers ?? []).map((p) => (
-                      <div
-                        key={p.provider}
-                        className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 text-xs space-y-2"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold uppercase">
-                            {p.display_name || p.provider}
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <StatusBadge
-                              status={p.running ? 'active' : p.configured ? 'paused' : 'disabled'}
-                              label={p.running ? '运行中' : p.configured ? '已配置未运行' : '待配置'}
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void wakerApi
-                                  .restartChannel(p.provider)
-                                  .then((r) => {
-                                    notify(r.message);
-                                    void queryClient.invalidateQueries({
-                                      queryKey: ['channel-providers'],
-                                    });
-                                    void queryClient.invalidateQueries({
-                                      queryKey: ['channels-status'],
-                                    });
-                                  })
-                                  .catch((e: Error) => notify(e.message, 'error'))
-                              }
-                              className="rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] hover:bg-[var(--bg-surface)]"
-                            >
-                              重启
-                            </button>
-                          </div>
-                        </div>
-                        {p.unavailable_reason && (
-                          <div className="text-[11px] text-amber-600 dark:text-amber-300">
-                            {p.unavailable_reason}
-                          </div>
-                        )}
-                        <div className="flex gap-2 pt-1">
-                          <input
-                            type="text"
-                            value={connectGroup}
-                            onChange={(e) => setConnectGroup(e.target.value)}
-                            placeholder="通知群名称（可选）"
-                            className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-xs outline-none"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void handleCreateConnectCode(p.provider)}
-                            className="rounded-lg bg-[var(--brand)] px-3 py-1 text-xs font-medium text-white hover:bg-[var(--brand-hover)]"
-                          >
-                            生成绑定码
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-
-                  {connectCodeInfo && (
-                    <div className="rounded-xl border border-[var(--brand)]/35 bg-[var(--brand-soft)] p-3.5 text-xs">
-                      <div className="font-semibold text-[var(--brand)]">
-                        请在 {connectCodeInfo.provider} 中向机器人发送以下指令完成绑定：
-                      </div>
-                      <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-surface)] px-3 py-2">
-                        <code className="font-mono-num font-semibold">
-                          /connect {connectCodeInfo.code}
-                        </code>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void navigator.clipboard.writeText(`/connect ${connectCodeInfo.code}`);
-                            notify('已复制绑定指令');
-                          }}
-                          className="inline-flex items-center gap-1 text-[var(--brand)]"
-                        >
-                          <Copy className="h-3.5 w-3.5" />
-                          复制
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {channelStatus && (
-                    <pre className="font-mono-num max-h-28 overflow-auto rounded-xl bg-[var(--bg-subtle)] p-2.5 text-[11px] text-[var(--text-secondary)]">
-                      {JSON.stringify(channelStatus, null, 2)}
-                    </pre>
-                  )}
-                </section>
-
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                  <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2.5 text-xs">
-                    <h4 className="font-semibold">配置钉钉 Stream 运行时凭据</h4>
-                    <input
-                      type="text"
-                      value={dtClientId}
-                      onChange={(e) => {
-                        setDtDirty(true);
-                        setDtClientId(e.target.value);
-                      }}
-                      placeholder="Client ID (AppKey)"
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-[var(--brand)]"
-                    />
-                    <input
-                      type="password"
-                      value={dtClientSecret}
-                      onChange={(e) => {
-                        setDtDirty(true);
-                        setDtClientSecret(e.target.value);
-                      }}
-                      placeholder={
-                        dtMaskedSecret
-                          ? `Client Secret 已配置 (${dtMaskedSecret})，留空将保留原密钥`
-                          : 'Client Secret (AppSecret)'
-                      }
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-[var(--brand)]"
-                    />
-                    <input
-                      type="text"
-                      value={dtAllowedUsers}
-                      onChange={(e) => {
-                        setDtDirty(true);
-                        setDtAllowedUsers(e.target.value);
-                      }}
-                      placeholder="允许的用户 ID 列表（逗号分隔，留空不限）"
-                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-[var(--brand)]"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveDingTalk()}
-                      className="w-full rounded-lg bg-[var(--brand)] py-2 font-medium text-white hover:bg-[var(--brand-hover)]"
-                    >
-                      保存并启动钉钉 Stream
-                    </button>
-                  </section>
-
-                  <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-2.5 text-xs">
-                    <h4 className="font-semibold">微信 iLink 扫码登录</h4>
-                    <p className="text-[var(--text-muted)]">
-                      通过微信 iLink 协议获取 Bot Token 并启用虚拟线程长轮询。
-                    </p>
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void handleStartWechatQr()}
-                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--brand)] py-2 font-medium text-white hover:bg-[var(--brand-hover)]"
-                      >
-                        <QrCode className="h-3.5 w-3.5" />
-                        生成登录二维码
-                      </button>
-                      {wxQrSession && (
-                        <>
-                          <button
-                            type="button"
-                            disabled={wxPolling}
-                            onClick={() => void handlePollWechatQr(false)}
-                            className="rounded-lg border border-[var(--border-subtle)] px-3 py-2 font-medium hover:bg-[var(--bg-subtle)] disabled:opacity-50"
-                          >
-                            {wxPolling ? '轮询中...' : '轮询状态'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleCancelWechatQr()}
-                            className="rounded-lg border border-rose-500/30 px-2.5 py-2 text-rose-600 hover:bg-rose-500/10"
-                          >
-                            取消
-                          </button>
-                        </>
-                      )}
-                    </div>
-                    {wxQrSession && (
-                      <div className="space-y-2 rounded-lg bg-[var(--bg-subtle)] p-2.5 font-mono-num text-[11px] break-all">
-                        <div className="flex items-center justify-between gap-2">
-                          <span>
-                            会话: {wxQrSession.id} · 状态: <strong>{wxQrSession.status}</strong>
-                          </span>
-                          {typeof wxQrSession.expires_in === 'number' && (
-                            <span className="text-[10px] text-[var(--text-muted)]">
-                              剩余 {wxQrSession.expires_in}s
-                            </span>
-                          )}
-                        </div>
-                        {wxQrSession.qrcode_content ? (
-                          <div className="rounded bg-[var(--bg-surface)] p-2">
-                            <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-                              <span>二维码内容 (qrcode_content)</span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void navigator.clipboard.writeText(
-                                    wxQrSession.qrcode_content ?? '',
-                                  );
-                                  notify('已复制二维码内容');
-                                }}
-                                className="inline-flex items-center gap-1 text-[var(--brand)]"
-                              >
-                                <Copy className="h-3 w-3" />
-                                复制
-                              </button>
-                            </div>
-                            <div className="break-all">{wxQrSession.qrcode_content}</div>
-                          </div>
-                        ) : null}
-                        {wxQrSession.status === 'verification_required' && (
-                          <div className="flex gap-2 pt-1 font-sans">
-                            <input
-                              type="text"
-                              value={wxVerifyCode}
-                              onChange={(e) => setWxVerifyCode(e.target.value)}
-                              placeholder="输入微信二次安全验证码（纯数字）"
-                              className="flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--brand)]"
-                            />
-                            <button
-                              type="button"
-                              disabled={wxPolling}
-                              onClick={() => void handlePollWechatQr(true)}
-                              className="rounded-lg bg-[var(--brand)] px-3 py-1.5 text-xs font-medium text-white hover:bg-[var(--brand-hover)] disabled:opacity-50"
-                            >
-                              提交验证码
-                            </button>
-                          </div>
-                        )}
-                        {wxQrSession.error && (
-                          <div className="font-sans text-rose-600">{wxQrSession.error}</div>
-                        )}
-                      </div>
-                    )}
-                  </section>
-                </div>
-
-                <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-                  <h4 className="mb-2.5 text-xs font-semibold">
-                    已绑定的 IM 会话连接 ({connections.length})
-                  </h4>
-                  {connections.length === 0 ? (
-                    <div className="text-xs text-[var(--text-muted)]">暂无已连接的 IM 账号</div>
-                  ) : (
-                    <div className="space-y-2">
-                      {connections.map((c) => (
-                        <div
-                          key={c.id}
-                          className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs"
-                        >
-                          <div>
-                            <span className="font-semibold uppercase">{c.provider}</span> ·{' '}
-                            <span>{c.external_account_name || c.external_account_id}</span>
-                            {c.workspace_name && (
-                              <span className="ml-2 text-[var(--text-muted)]">
-                                ({c.workspace_name})
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <StatusBadge status={c.status} />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void wakerApi.disconnectChannelConnection(c.id).then(() => {
-                                  notify('已断开绑定');
-                                  void queryClient.invalidateQueries({
-                                    queryKey: ['channel-connections'],
-                                  });
-                                })
-                              }
-                              className="rounded p-1 text-[var(--text-muted)] hover:bg-rose-500/10 hover:text-rose-600"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-              </div>
-            )}
+            {/* 6. IM 渠道（统一多平台：钉钉 / 飞书 / 微信） */}
+            {activeTab === 'channels' && <ImChannelsPanel isAdmin={isAdmin} />}
 
             {/* 7. 记忆管理 */}
             {activeTab === 'dws' && <DwsPersonalAssistantPanel employees={employees} />}

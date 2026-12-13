@@ -33,8 +33,13 @@
     - `Wave B3`：复用 `runs` 表新增双模式 `RunRepository`、`RunRecorder` 与 `ConsoleUsageController`（`/api/console/usage`、`/api/console/runs`、`/api/threads/{id}/usage`、`/api/threads/{id}/changes`）；前端新增 `TokenUsagePage` 仪表盘、顶栏 4 档 Token 预设与上下文窗口条、消息耗时/重新生成/编辑重跑/引用卡片、`CsvTablePreview` 分页表格预览与工作区 Diff 标签页；
     - `Wave B4`：新增 `AdminUsersController`（管理员用户启停与即时失效 JWT）、记忆 JSON 导出/校验导入（`replace`/`merge`）/一键清空、定时任务 `PATCH` 在线编辑、`interval` 间隔调度与 `max_runs`/`end_at` 保险上限；前端升级 `SettingsModal` 为完整 9 大分区，增强 `ScheduledTasksPanel`（状态 Tab、搜索、Cron 预设、编辑/复制与 4 套快速模板）；
     - `Wave B5`：新增 `KnowledgeController`（`/api/knowledge/catalog`）与全链路 `knowledgeScope` 约束，复用 `subagent_batches` / `subagent_batch_items` 表新增虚拟线程并行 `SubagentBatchService` 与 `/api/threads/{id}/subagent-batches`（含暂停/恢复/取消/重试/导出 JSONL）；前端新增 `SidecarChatDrawer` 侧边追问、知识库 Scope 选择器、`SubagentBatchDrawer` 批处理面板及流式运行中 `Queue`/`Steer` 补充消息队列。
-- **下一步目标**：**全部阶段（S01 ~ S14）已收官交付，可随时发布或按业务需求迭代扩展。**
-- **最近一次构建**：`mvn -o test`（7/7 模块 BUILD SUCCESS，166/166 后端单测与集成测试全绿）+ `frontend`（`tsc --noEmit`、Vitest 13/13 文件 75/75 用例、`vite build`）+ 源码脱敏与虚拟线程合规扫描 0 违规
+  - **S15（飞书长连接通道 + QoderWake 风格统一多平台 IM 通道 UI + 飞书官方 CLI Skill）**：
+    - 后端引入飞书官方 Java SDK（`com.larksuite.oapi:oapi-sdk:2.4.25`），新增 `FeishuStreamTransport`、`FeishuStreamChannel`（`provider="feishu"`，虚拟线程安全 `ReentrantLock`、群聊 `@` 去噪、单/群聊区分与白名单校验）与 `FeishuMarkdownAdapter`（Markdown 转互动卡片 JSON + 长文本分片 + 纯文本降级）；
+    - 扩展 `ChannelCapabilities` 统一 Provider Schema（新增 `description`、字段 `placeholder` 与可选 `allowed_users`），在 `ChannelsProperties`、`ChannelsConfiguration`、`ChannelGatewayService`、`application.yml` 与 `.env.example` 全链路接入 `feishu`（支持脱敏回显与可选字段保留/清空）；
+    - 新增飞书官方 CLI（`@larksuite/cli` / `lark-cli`）内置 Skill `skills/builtin/feishu-cli/SKILL.md`；
+    - 前端抽离 `ImChannelsPanel.tsx` 与 `channelFormHelpers.ts`，实现模仿 QoderWake 的统一多平台通道卡片（钉钉 / 飞书 / 微信）、零硬编码元数据驱动动态表单、微信扫码与手动凭据共存、统一 `/connect` 绑定码与结构化实时诊断状态，替换 `SettingsModal.tsx` 原硬编码实现。
+- **下一步目标**：**全部阶段（S01 ~ S15）已收官交付，可按需进一步扩展多实例 `im_channels`（同平台多机器人）或新渠道适配器。**
+- **最近一次构建**：`mvn spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-server` 55/55）+ `frontend`（`tsc --noEmit`、Vitest 16/16 文件 86/86 用例、`vite build`）
 
 ## Step 进度表
 
@@ -52,3 +57,4 @@
 | **S10** | 钉钉/微信 Stream、群聊 `@数字员工` 与简报唤醒 | ✅ 已完成 | 钉钉 Stream / 微信 iLink 连接器 + `/connect <code>` + `ChannelSecretCrypto` AES-GCM 加密 + 群聊 `@数字员工` 路由派活 + 主动简报推送与回复唤醒同 `sessionId` |
 | **S11** | 高危工具 HITL 审批与多数字员工协同复核 | ✅ 已完成 | `HitlToolApprovalHook`（`PostReasoningEvent` 拦截挂起 + CAS 审批 + `Toolkit` 恢复）+ `EmployeeTeamOrchestrator`（DAG 并行 + 显式交接 + 防自审独立复核）；Wave 3 全量 142/142 全绿 |
 | **S12** | 前端 AG-UI 控制台改造、ARM64 容器交付与开源 CI | ✅ 已完成 | React 19 AG-UI 控制台、ARM64 多阶段 Dockerfile & Compose（<=2g）、脱敏门禁与 CI 全绿 |
+| **S15** | 飞书长连接通道、统一多平台 IM 通道 UI 与 `lark-cli` Skill | ✅ 已完成 | `FeishuStreamChannel`/`FeishuStreamTransport`/`FeishuMarkdownAdapter` + 统一 Provider Schema + `ImChannelsPanel` 动态表单 UI + `feishu-cli` Skill；前后端测试全绿 |

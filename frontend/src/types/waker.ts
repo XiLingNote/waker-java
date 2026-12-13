@@ -591,9 +591,18 @@ export interface TeamTask {
   updated_at: string;
 }
 
+export interface ChannelCredentialField {
+  name: string;
+  label: string;
+  type?: 'text' | 'password' | string;
+  required?: boolean;
+  placeholder?: string;
+}
+
 export interface ChannelProviderInfo {
   provider: string;
   display_name?: string;
+  description?: string;
   auth_mode?: string;
   enabled?: boolean;
   configured?: boolean;
@@ -602,9 +611,14 @@ export interface ChannelProviderInfo {
   connectable?: boolean;
   unavailable_reason?: string | null;
   connection_status?: string;
+  credential_fields?: ChannelCredentialField[];
   credential_values?: Record<string, string>;
+  proactive_notifications?: boolean;
+  proactive_group_notifications?: boolean;
   [key: string]: unknown;
 }
+
+export type ChannelProviderItem = ChannelProviderInfo;
 
 export interface WechatQrSession {
   id: string;

@@ -949,6 +949,11 @@ export const wakerApi = {
       `/api/channels/${encodeURIComponent(provider)}/runtime-config`,
       { method: 'POST', body: JSON.stringify({ values }) },
     ),
+  clearChannelRuntime: (provider: string) =>
+    apiRequest<Record<string, unknown>>(
+      `/api/channels/${encodeURIComponent(provider)}/runtime-config`,
+      { method: 'DELETE' },
+    ),
   restartChannel: (name: string) =>
     apiRequest<{ success: boolean; message: string }>(
       `/api/channels/${encodeURIComponent(name)}/restart`,
