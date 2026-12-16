@@ -5,6 +5,9 @@
 .env
 .env.*
 !.env.example
+*.bak
+*.bak-*
+*.bak*
 *.log
 .DS_Store
 .waker/

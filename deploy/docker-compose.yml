@@ -79,7 +79,13 @@ services:
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       WAKER_STATE_STORE_TYPE: ${CONTAINER_STATE_STORE_TYPE:-redis}
+      AUTH_ENABLED: ${AUTH_ENABLED:-true}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-only-change-me-in-env-file-32bytes-minimum}
+      LLM_MOCK_ENABLED: ${LLM_MOCK_ENABLED:-false}
       LLM_REQUIRE_API_KEY: ${LLM_REQUIRE_API_KEY:-true}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_DEFAULT_MODEL: ${LLM_DEFAULT_MODEL:-gpt-4o-mini}
       WAKER_WORKSPACE_ROOT: /app/data/workspace
       WAKER_WORKSPACE_DATA_DIR: /app/data/workspace-data
       WAKER_STATE_STORE_FILE_ROOT: /app/data/state
