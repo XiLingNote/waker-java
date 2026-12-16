@@ -5,6 +5,7 @@ import com.waker.server.model.ModelCatalogService;
 import com.waker.storage.run.RunRecord;
 import com.waker.storage.run.RunRepository;
 import com.waker.storage.run.RunTokenUsage;
+import com.waker.storage.thread.ThreadMetaJsonHelper;
 import com.waker.storage.thread.ThreadMetaRecord;
 import com.waker.storage.thread.ThreadMetaRepository;
 import java.time.Instant;
@@ -102,8 +103,9 @@ public final class PersistentRunRecorder implements RunRecorder {
             if (threadMetaRepo.findById(threadId).isPresent()) {
                 return;
             }
+            String metadataJson = ThreadMetaJsonHelper.isInternalSessionId(threadId) ? "{\"internal\":true}" : "{}";
             ThreadMetaRecord meta = new ThreadMetaRecord(
-                    threadId, userId, null, "", employeeId, "idle", 0L, "{}", "{}", null, now, now);
+                    threadId, userId, null, "", employeeId, "idle", 0L, "{}", metadataJson, null, now, now);
             threadMetaRepo.create(meta);
         } catch (RuntimeException ex) {
             // Ignore race condition or duplicate key when another request provisioned the row concurrently

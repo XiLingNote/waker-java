@@ -3,6 +3,8 @@ package com.waker.storage.thread;
 import com.waker.common.json.JsonUtils;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -10,6 +12,8 @@ import java.util.Optional;
  * Shared metadata/goal JSON parsing and sorting helpers for {@link ThreadMetaRecord} across JDBC and InMemory stores.
  */
 public final class ThreadMetaJsonHelper {
+
+    private static final List<String> INTERNAL_SESSION_PREFIXES = List.of("team:", "review:", "sched:", "subagent:");
 
     public static final Comparator<ThreadMetaRecord> PINNED_THEN_UPDATED_DESC = (left, right) -> {
         boolean leftPinned = isPinned(left);
@@ -64,11 +68,39 @@ public final class ThreadMetaJsonHelper {
     }
 
     public static boolean matchesArchiveFilter(ThreadMetaRecord record, boolean includeArchived, boolean archivedOnly) {
+        if (isInternalSystemThread(record)) {
+            return false;
+        }
         boolean archived = isArchived(record);
         if (archivedOnly) {
             return archived;
         }
         return includeArchived || !archived;
+    }
+
+    public static boolean isInternalSessionId(String threadId) {
+        if (threadId == null || threadId.isBlank()) {
+            return false;
+        }
+        String normalized = threadId.trim().toLowerCase(Locale.ROOT);
+        for (String prefix : INTERNAL_SESSION_PREFIXES) {
+            if (normalized.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean isInternalSystemThread(ThreadMetaRecord record) {
+        if (record == null) {
+            return false;
+        }
+        Map<String, Object> meta = parseJsonObject(record.metadataJson());
+        Object explicitInternal = meta.get("internal");
+        if (explicitInternal != null) {
+            return asBoolean(explicitInternal);
+        }
+        return isInternalSessionId(record.threadId());
     }
 
     public static Optional<String> extractActiveGoalObjective(String goalStateJson) {

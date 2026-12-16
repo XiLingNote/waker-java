@@ -48,8 +48,12 @@
     - 升级 `HealthController` `/api/health/ready` 为真实深度就绪探针（探测 JDBC `SELECT 1`、Redis `PING` 与 LLM 就绪配置，异常返回 `503 SERVICE_UNAVAILABLE`）；将 `waker.proactive.scheduler-enabled` 默认设为 `true`、`parallel-search` 远程 MCP 默认设为 `false`（同步解决集成测试离线自包含问题）；
     - 升级全模块版本至 `0.1.0` 并内置脚本化 Maven Wrapper `./mvnw`（Maven 3.9.9），在 `application.yml` 与 `.env.example` 补齐沙箱与知识库配置入口及 `scripts/check_env.sh` 预检脚本；
     - 打通 `deploy/docker-compose.yml` + `deploy/nginx.conf`（`NGINX_ENVSUBST_FILTER=^WAKER_`）+ `frontend/vite.config.ts` 改端口全链路，钉定全部基础镜像小版本，对齐 Node.js 22 LTS（`.nvmrc` + `package.json#engines`），补齐 CI Docker 镜像构建校验与 `release-ghcr.yml` 标签发布工作流。
+  - **工作台验收反馈修复（内部会话隔离 + 单次定时任务时区 + 控制台交互补齐）**：
+    - 后端 `ThreadMetaJsonHelper`、`JdbcThreadMetaRepository`、`InMemoryThreadMetaRepository` 与 `PersistentRunRecorder` 识别并标记内部系统子会话（`team:`、`review:`、`sched:`、`subagent:`），在保持 Token 用量计费外键完整性的同时不再污染 `/api/threads` 与项目对话列表；`ProactiveProperties` 默认启用对齐并在 `/api/features` 暴露 `scheduler_enabled` 与 `proactive_im_dispatch_enabled`；
+    - 前端 `scheduledTaskHelpers.ts` 与 `ScheduledTasksPanel.tsx` 修复单次任务（`once`）与 `end_at` 按所选 IANA `timezone` 精确转换与回显（不再依赖浏览器本地时区），修正 `SettingsModal.tsx` 零授权工具展示为「无授权工具」；
+    - 前端补齐 `WorkspacePage.tsx` 项目名称与说明在线编辑、`ProactiveSignalsPage.tsx` 信号源启停开关与站内/IM 投递范围标识、以及 `CapabilitiesMemoryPage.tsx` 长期记忆关键词实时搜索框，同步补齐前后端单测与集成测试。
 - **下一步目标**：**按审计批次继续推进 `P0-2`（默认安全加固）、`P0-3`（主动投递闭环）、`P0-4`（HITL 实验性标注与参数绑定防重放）及 `P0-6`（README 与发布口径对齐）。**
-- **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-runtime` 88/88、`waker-server` 65/65）+ `frontend`（`tsc --noEmit`、Vitest 17/17 文件 93/93 用例、`vite build`）+ `check_sanitization.sh` 全绿
+- **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-runtime` 88/88、`waker-server` 65/65）+ `frontend`（`tsc --noEmit`、Vitest 17/17 文件 94/94 用例、`vite build`）+ `check_sanitization.sh` 全绿
 
 ## Step 进度表
 

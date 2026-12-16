@@ -6,6 +6,7 @@ import {
   Clock,
   MessageSquare,
   Plus,
+  Power,
   Radio,
   RefreshCw,
   Send,
@@ -45,7 +46,15 @@ export function ProactiveSignalsPage({
   const [srcEmpId, setSrcEmpId] = useState('research-analyst');
   const [srcCron, setSrcCron] = useState('0 */30 * * * *');
   const [srcSecret, setSrcSecret] = useState('');
+  const [srcEnabled, setSrcEnabled] = useState(true);
   const [pollingId, setPollingId] = useState('');
+  const [togglingId, setTogglingId] = useState('');
+
+  const { data: features } = useQuery({
+    queryKey: ['features'],
+    queryFn: wakerApi.getFeatures,
+    staleTime: 60_000,
+  });
 
   const { data: projects = [] } = useQuery({
     queryKey: ['projects', 'active'],
@@ -94,12 +103,14 @@ export function ProactiveSignalsPage({
         source_type: srcType,
         endpoint_url: srcUrl.trim(),
         cron_expr: srcCron.trim() || undefined,
+        enabled: srcEnabled,
         config: srcType === 'webhook' && srcSecret.trim() ? { secret: srcSecret.trim() } : {},
       });
       setSrcName('');
       setSrcUrl('');
       setSrcSecret('');
-      notify('信号源已创建');
+      setSrcEnabled(true);
+      notify(srcEnabled ? '信号源已创建并启用' : '信号源已创建（当前为停用态，可随时手动轮询或启用）');
       void queryClient.invalidateQueries({ queryKey: ['signal-sources'] });
     } catch (err) {
       notify(err instanceof Error ? err.message : '创建信号源失败', 'error');
@@ -120,6 +131,19 @@ export function ProactiveSignalsPage({
       notify(err instanceof Error ? err.message : '轮询失败', 'error');
     } finally {
       setPollingId('');
+    }
+  };
+
+  const handleToggleSourceEnabled = async (sourceId: string, nextEnabled: boolean) => {
+    setTogglingId(sourceId);
+    try {
+      await wakerApi.updateSignalSource(sourceId, { enabled: nextEnabled });
+      notify(nextEnabled ? '信号源已启用自动轮询' : '信号源已停用');
+      void queryClient.invalidateQueries({ queryKey: ['signal-sources'] });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '切换信号源状态失败', 'error');
+    } finally {
+      setTogglingId('');
     }
   };
 
@@ -269,9 +293,17 @@ export function ProactiveSignalsPage({
         <div className="space-y-6">
           {/* 创建信号源 */}
           <section className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-3 text-xs">
-            <h3 className="text-sm font-semibold">
-              新增信号感知源（支持 0-Token Content-Hash 去重 + SSRF 防护 + RelevanceGate 价值打分）
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold">
+                新增信号感知源（支持 0-Token Content-Hash 去重 + SSRF 防护 + RelevanceGate 价值打分）
+              </h3>
+              <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] text-[var(--text-secondary)]">
+                投递范围：
+                {features?.proactive_im_dispatch_enabled
+                  ? 'Web 站内简报 + 已绑定 IM 渠道推送'
+                  : '仅投递 Web 站内简报（未开启站外 IM 主动推送）'}
+              </span>
+            </div>
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
               <input
                 type="text"
@@ -342,14 +374,24 @@ export function ProactiveSignalsPage({
                 className="w-full max-w-md rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none"
               />
             )}
-            <button
-              type="button"
-              onClick={() => void handleCreateSource()}
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand)] px-4 py-2 font-medium text-white hover:bg-[var(--brand-hover)]"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              添加信号源
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2 text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={srcEnabled}
+                  onChange={(e) => setSrcEnabled(e.target.checked)}
+                />
+                <span>创建后立即启用后台定时采集（创建后也可在下方列表随时停用/启用）</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => void handleCreateSource()}
+                className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand)] px-4 py-2 font-medium text-white hover:bg-[var(--brand-hover)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                添加信号源
+              </button>
+            </div>
           </section>
 
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -373,6 +415,16 @@ export function ProactiveSignalsPage({
                         <StatusBadge status={s.enabled ? 'active' : 'disabled'} />
                       </div>
                       <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={togglingId === s.id}
+                          onClick={() => void handleToggleSourceEnabled(s.id, !s.enabled)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 hover:bg-[var(--bg-subtle)] disabled:opacity-50"
+                          title={s.enabled ? '暂停该信号源的定时轮询' : '恢复该信号源的定时轮询'}
+                        >
+                          <Power className="h-3 w-3" />
+                          {s.enabled ? '停用' : '启用'}
+                        </button>
                         <button
                           type="button"
                           disabled={pollingId === s.id}

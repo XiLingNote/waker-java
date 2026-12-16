@@ -43,6 +43,17 @@ export function clampConfidence(value: number, fallback = 0.85): number {
   return Math.min(1, Math.max(0, Math.round(value * 100) / 100));
 }
 
+export function filterMemoryItems(items: MemoryItem[], keyword: string): MemoryItem[] {
+  const q = keyword.trim().toLowerCase();
+  if (!q) return items;
+  return items.filter((item) => {
+    const haystack = [item.fact_text, item.id, item.agent_name ?? '', item.project_id ?? '']
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
 export function formatDiagnosticSummary(item: CustomSkillDiagnostic): {
   title: string;
   level: string;
@@ -94,6 +105,7 @@ export function CapabilitiesMemoryPage({
 
   // DeerMem 状态
   const [memoryScopeTab, setMemoryScopeTab] = useState<'global' | 'project'>('global');
+  const [memorySearchQuery, setMemorySearchQuery] = useState('');
   const [memAgentName, setMemAgentName] = useState('default');
   const [memText, setMemText] = useState('');
   const [memConfidence, setMemConfidence] = useState('0.85');
@@ -176,6 +188,16 @@ export function CapabilitiesMemoryPage({
     queryFn: () => wakerApi.listProjectMemories(effectiveProjectId),
     enabled: tab === 'memory' && Boolean(effectiveProjectId),
   });
+
+  const filteredGlobalMemories = useMemo(
+    () => filterMemoryItems(globalMemories, memorySearchQuery),
+    [globalMemories, memorySearchQuery],
+  );
+
+  const filteredProjectMemories = useMemo(
+    () => filterMemoryItems(projectMemories, memorySearchQuery),
+    [projectMemories, memorySearchQuery],
+  );
 
   const {
     data: memoryMarkdown,
@@ -802,14 +824,37 @@ export function CapabilitiesMemoryPage({
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setMdDrawerOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--brand)]/40 bg-[var(--brand-soft)] px-3 py-1.5 font-medium text-[var(--brand)] hover:bg-[var(--brand)] hover:text-white"
-            >
-              <FileText className="h-3.5 w-3.5" />
-              Markdown 全景视图
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  type="text"
+                  value={memorySearchQuery}
+                  onChange={(e) => setMemorySearchQuery(e.target.value)}
+                  placeholder="搜索长期记忆关键词..."
+                  className="w-56 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-1.5 pl-8 pr-7 text-xs outline-none focus:border-[var(--brand)]"
+                />
+                {memorySearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setMemorySearchQuery('')}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    title="清空搜索"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setMdDrawerOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--brand)]/40 bg-[var(--brand-soft)] px-3 py-1.5 font-medium text-[var(--brand)] hover:bg-[var(--brand)] hover:text-white"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Markdown 全景视图
+              </button>
+            </div>
           </div>
 
           {memoryScopeTab === 'global' ? (
@@ -864,8 +909,12 @@ export function CapabilitiesMemoryPage({
                   <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center text-[var(--text-muted)]">
                     作用域 &ldquo;{memAgentName}&rdquo; 暂无长期记忆条目
                   </div>
+                ) : filteredGlobalMemories.length === 0 ? (
+                  <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center text-[var(--text-muted)]">
+                    未找到匹配「{memorySearchQuery.trim()}」的全局记忆条目
+                  </div>
                 ) : (
-                  globalMemories.map((m) => {
+                  filteredGlobalMemories.map((m) => {
                     const isEditing = editingMemoryId === m.id;
                     return (
                       <div
@@ -1045,8 +1094,12 @@ export function CapabilitiesMemoryPage({
                   <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center text-[var(--text-muted)]">
                     当前项目暂无记忆条目
                   </div>
+                ) : filteredProjectMemories.length === 0 ? (
+                  <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-8 text-center text-[var(--text-muted)]">
+                    未找到匹配「{memorySearchQuery.trim()}」的项目记忆条目
+                  </div>
                 ) : (
-                  projectMemories.map((m) => {
+                  filteredProjectMemories.map((m) => {
                     const isEditing = editingMemoryId === m.id;
                     return (
                       <div

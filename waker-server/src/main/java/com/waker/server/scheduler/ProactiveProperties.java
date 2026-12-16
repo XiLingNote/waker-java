@@ -18,7 +18,7 @@ public record ProactiveProperties(
 
     public ProactiveProperties {
         if (schedulerEnabled == null) {
-            schedulerEnabled = Boolean.FALSE;
+            schedulerEnabled = Boolean.TRUE;
         }
         if (pollIntervalMs == null || pollIntervalMs < 100L) {
             pollIntervalMs = 30_000L;

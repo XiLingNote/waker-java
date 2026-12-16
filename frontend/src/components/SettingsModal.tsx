@@ -1824,7 +1824,7 @@ export function SettingsModal({
                               <Wrench className="h-3 w-3 text-[var(--text-muted)]" />
                               <span className="text-[10px] text-[var(--text-muted)]">工具：</span>
                               {(emp.allowed_tools ?? []).length === 0 ? (
-                                <span className="text-[10px] text-[var(--text-muted)]">默认全部</span>
+                                <span className="text-[10px] text-[var(--text-muted)]">无授权工具</span>
                               ) : (
                                 emp.allowed_tools.slice(0, 6).map((tool) => (
                                   <span
