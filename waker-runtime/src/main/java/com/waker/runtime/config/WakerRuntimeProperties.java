@@ -35,7 +35,7 @@ public record WakerRuntimeProperties(
             workspaceRoot = ".waker/workspace";
         }
         if (defaultModel == null || defaultModel.isBlank()) {
-            defaultModel = "gemini-3.5-flash-lite";
+            defaultModel = "gpt-4o-mini";
         }
         if (maxConcurrentLlmCalls < 1) {
             maxConcurrentLlmCalls = 2;
@@ -134,7 +134,7 @@ public record WakerRuntimeProperties(
     public static WakerRuntimeProperties defaults() {
         return new WakerRuntimeProperties(
                 ".waker/workspace",
-                "gemini-3.5-flash-lite",
+                "gpt-4o-mini",
                 2,
                 LlmProperties.defaults(),
                 StudioProperties.defaults(),
@@ -158,7 +158,9 @@ public record WakerRuntimeProperties(
             int maxAttempts,
             long retryInitialBackoffMillis,
             long retryMaxBackoffMillis,
-            List<String> fallbackModels) {
+            List<String> fallbackModels,
+            Boolean mockEnabled,
+            Boolean requireApiKey) {
 
         public static final int DEFAULT_MAX_ATTEMPTS = 4;
         public static final long DEFAULT_RETRY_INITIAL_BACKOFF_MILLIS = 1_500L;
@@ -200,6 +202,40 @@ public record WakerRuntimeProperties(
                 retryMaxBackoffMillis = retryInitialBackoffMillis;
             }
             fallbackModels = normalizeModelList(fallbackModels);
+            if (mockEnabled == null) {
+                mockEnabled = Boolean.FALSE;
+            }
+            if (requireApiKey == null) {
+                requireApiKey = Boolean.FALSE;
+            }
+        }
+
+        public LlmProperties(
+                String baseUrl,
+                String apiKey,
+                String endpointPath,
+                Boolean stripReasoningEffort,
+                long acquireTimeoutMillis,
+                Boolean stream,
+                int maxIters,
+                int maxAttempts,
+                long retryInitialBackoffMillis,
+                long retryMaxBackoffMillis,
+                List<String> fallbackModels) {
+            this(
+                    baseUrl,
+                    apiKey,
+                    endpointPath,
+                    stripReasoningEffort,
+                    acquireTimeoutMillis,
+                    stream,
+                    maxIters,
+                    maxAttempts,
+                    retryInitialBackoffMillis,
+                    retryMaxBackoffMillis,
+                    fallbackModels,
+                    Boolean.FALSE,
+                    Boolean.FALSE);
         }
 
         public LlmProperties(
@@ -221,7 +257,9 @@ public record WakerRuntimeProperties(
                     DEFAULT_MAX_ATTEMPTS,
                     DEFAULT_RETRY_INITIAL_BACKOFF_MILLIS,
                     DEFAULT_RETRY_MAX_BACKOFF_MILLIS,
-                    List.of());
+                    List.of(),
+                    Boolean.FALSE,
+                    Boolean.FALSE);
         }
 
         public boolean isStripReasoningEffort() {
@@ -230,6 +268,14 @@ public record WakerRuntimeProperties(
 
         public boolean isStream() {
             return Boolean.TRUE.equals(stream);
+        }
+
+        public boolean isMockEnabled() {
+            return Boolean.TRUE.equals(mockEnabled);
+        }
+
+        public boolean isRequireApiKey() {
+            return Boolean.TRUE.equals(requireApiKey);
         }
 
         public static LlmProperties defaults() {
@@ -244,7 +290,9 @@ public record WakerRuntimeProperties(
                     DEFAULT_MAX_ATTEMPTS,
                     DEFAULT_RETRY_INITIAL_BACKOFF_MILLIS,
                     DEFAULT_RETRY_MAX_BACKOFF_MILLIS,
-                    List.of());
+                    List.of(),
+                    false,
+                    false);
         }
 
         private static List<String> normalizeModelList(List<String> raw) {

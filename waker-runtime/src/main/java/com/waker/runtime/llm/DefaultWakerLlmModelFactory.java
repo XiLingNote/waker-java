@@ -40,6 +40,16 @@ public final class DefaultWakerLlmModelFactory implements WakerLlmModelFactory {
         String effectiveModel =
                 (modelName == null || modelName.isBlank()) ? properties.defaultModel() : modelName.trim();
 
+        if (llmProps.isMockEnabled()) {
+            return new PriorityGuardedModel(
+                    new MockChatModel(effectiveModel),
+                    limiter,
+                    llmProps.acquireTimeoutMillis(),
+                    llmProps.isStripReasoningEffort(),
+                    metricsRecorder,
+                    llmProps.fallbackModels());
+        }
+
         ExecutionConfig executionConfig = ExecutionConfig.builder()
                 .timeout(DEFAULT_MODEL_TIMEOUT)
                 .maxAttempts(llmProps.maxAttempts())

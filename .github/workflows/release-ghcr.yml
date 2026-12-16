@@ -1,0 +1,69 @@
+name: Publish GHCR Container Images
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag to publish (e.g. 0.1.0)"
+        required: false
+        default: "0.1.0"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish-images:
+    name: Build & Push Multi-Arch GHCR Images
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve image tag and repository owner
+        id: meta
+        run: |
+          OWNER_LC="$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')"
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            RAW_TAG="${GITHUB_REF_NAME#v}"
+          else
+            RAW_TAG="${{ inputs.tag || '0.1.0' }}"
+          fi
+          echo "owner=${OWNER_LC}" >> "$GITHUB_OUTPUT"
+          echo "version=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push waker-java-server
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/waker-java-server:${{ steps.meta.outputs.version }}
+
+      - name: Build and push waker-java-frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: frontend/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/waker-java-frontend:${{ steps.meta.outputs.version }}

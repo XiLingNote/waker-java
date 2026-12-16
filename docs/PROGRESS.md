@@ -42,8 +42,14 @@
     - `waker-storage` 新增 Flyway `V009__lark_personal_assistant.sql`（`lark_auto_reply_settings` 与 `lark_auto_reply_logs`）及 `lark/` JDBC/InMemory 双仓库；同步增强 `dws/` 日志仓库支持按状态与关键词查询及待审批草稿计数（`countByUserAndStatus`）；
     - `waker-server` 新增 `lark/` 个人飞书助手全栈实现（`LarkCliExecutor` 每用户配置隔离、自动复用并同步飞书渠道解密后 `app_id`/`app_secret`、`LarkAuthManager` OAuth 登录/状态查询、`LarkPersonalAssistantService` 虚拟线程增量轮询与去重、防自回复、`draft_approval`/`whitelist_auto`/`full_auto` 三档护栏、草稿发送/丢弃与启动恢复、`LarkProfileController` `/api/lark/*` 含 `/chats` 选群查询）及 `deploy/docker-compose.lark.yml`；并同步增强 `DwsProfileController` 新增 `/auto-reply/start`、`/auto-reply/stop`、`pending_drafts` 与按状态/关键词查询日志；
     - 前端新增 `PersonalImAssistantPanel.tsx` 与 `personalImHelpers.ts`（替换原 `DwsPersonalAssistantPanel.tsx`），将「个人钉钉 (DWS)」与「个人飞书 (Lark CLI)」整合为 QoderWake 风格的统一多平台个人助手面板（顶部多平台账号卡片与快捷登录/启停 + 通用接管策略表单 + 飞书选群助手 + 跨平台草稿审批与日志查询列表），并在 `client.test.ts` 与 `personalImHelpers.test.ts` 补齐单测。
-- **下一步目标**：**全部阶段（S01 ~ S16）已收官交付，可按需继续扩展多实例 `im_channels` 或新渠道适配器。**
-- **最近一次构建**：`mvn spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-server` 60/60）+ `frontend`（`tsc --noEmit`、Vitest 17/17 文件 93/93 用例、`vite build`）
+  - **P0-1（`v0.1.0` 安装路径加固与离线测试自包含）**：
+    - 新增 `DotenvEnvironmentPostProcessor`（自动加载根目录 `.env`、优先级低于系统环境与 CLI 参数、测试环境隔离不读宿主机 `.env`）及 `WAKER_STORAGE_MODE=auto|memory|jdbc` 零外部容器内存模式自动切换；
+    - 新增 `WakerStartupConfigValidator`（启动即拦截未替换 `.env.example` 占位符、过短 JWT 密钥与缺失必填 LLM 凭据）与 `MockChatModel`（`LLM_MOCK_ENABLED=true` 零密钥演示对话与主动信号简报），并将默认模型切换为通用 OpenAI 兼容模型名 `gpt-4o-mini`；
+    - 升级 `HealthController` `/api/health/ready` 为真实深度就绪探针（探测 JDBC `SELECT 1`、Redis `PING` 与 LLM 就绪配置，异常返回 `503 SERVICE_UNAVAILABLE`）；将 `waker.proactive.scheduler-enabled` 默认设为 `true`、`parallel-search` 远程 MCP 默认设为 `false`（同步解决集成测试离线自包含问题）；
+    - 升级全模块版本至 `0.1.0` 并内置脚本化 Maven Wrapper `./mvnw`（Maven 3.9.9），在 `application.yml` 与 `.env.example` 补齐沙箱与知识库配置入口及 `scripts/check_env.sh` 预检脚本；
+    - 打通 `deploy/docker-compose.yml` + `deploy/nginx.conf`（`NGINX_ENVSUBST_FILTER=^WAKER_`）+ `frontend/vite.config.ts` 改端口全链路，钉定全部基础镜像小版本，对齐 Node.js 22 LTS（`.nvmrc` + `package.json#engines`），补齐 CI Docker 镜像构建校验与 `release-ghcr.yml` 标签发布工作流。
+- **下一步目标**：**按审计批次继续推进 `P0-2`（默认安全加固）、`P0-3`（主动投递闭环）、`P0-4`（HITL 实验性标注与参数绑定防重放）及 `P0-6`（README 与发布口径对齐）。**
+- **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-runtime` 88/88、`waker-server` 65/65）+ `frontend`（`tsc --noEmit`、Vitest 17/17 文件 93/93 用例、`vite build`）+ `check_sanitization.sh` 全绿
 
 ## Step 进度表
 

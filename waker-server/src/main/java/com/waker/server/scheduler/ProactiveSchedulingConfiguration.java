@@ -208,7 +208,11 @@ public class ProactiveSchedulingConfiguration {
     }
 
     @Configuration(proxyBeanMethods = false)
-    @ConditionalOnProperty(prefix = "waker.proactive", name = "scheduler-enabled", havingValue = "true")
+    @ConditionalOnProperty(
+            prefix = "waker.proactive",
+            name = "scheduler-enabled",
+            havingValue = "true",
+            matchIfMissing = true)
     static class BackgroundPollingConfiguration {
 
         @Bean
@@ -241,7 +245,9 @@ public class ProactiveSchedulingConfiguration {
             this.proactiveImDispatcher = proactiveImDispatcher;
         }
 
-        @Scheduled(fixedDelayString = "${waker.proactive.poll-interval-ms:30000}")
+        @Scheduled(
+                initialDelayString = "${waker.proactive.initial-delay-ms:5000}",
+                fixedDelayString = "${waker.proactive.poll-interval-ms:30000}")
         void poll() {
             try (TraceContext.Scope ignored =
                     TraceContext.newTrace("system-proactive").openScope()) {

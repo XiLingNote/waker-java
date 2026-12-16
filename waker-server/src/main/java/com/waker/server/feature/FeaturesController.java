@@ -31,6 +31,7 @@ public final class FeaturesController {
         result.put("allow_registration", authProps.allowRegistration());
         result.put("default_model", runtimeProps.defaultModel());
         result.put("llm_base_url", runtimeProps.llm().baseUrl());
+        result.put("llm_mock_enabled", runtimeProps.llm().isMockEnabled());
         result.put("agui", true);
         result.put("digital_employees", true);
         result.put("proactive_signals", true);

@@ -20,6 +20,9 @@ spring:
       password: ${REDIS_PASSWORD:}
 
 waker:
+  storage:
+    # auto (in-memory unless DB_URL/spring.datasource.url is explicitly provided) | memory | jdbc
+    mode: ${WAKER_STORAGE_MODE:auto}
   auth:
     enabled: ${AUTH_ENABLED:true}
     jwt-secret: ${AUTH_JWT_SECRET:dev-only-change-me-in-env-file-32bytes-minimum}
@@ -30,11 +33,13 @@ waker:
     pat-prefix: ${AUTH_PAT_PREFIX:wkp_}
   runtime:
     workspace-root: ${WAKER_WORKSPACE_ROOT:.waker/workspace}
-    default-model: ${LLM_DEFAULT_MODEL:gemini-3.5-flash-lite}
+    default-model: ${LLM_DEFAULT_MODEL:gpt-4o-mini}
     max-concurrent-llm-calls: ${LLM_MAX_CONCURRENT_CALLS:2}
     llm:
       base-url: ${LLM_BASE_URL:http://127.0.0.1:4000/v1}
       api-key: ${LLM_API_KEY:}
+      mock-enabled: ${LLM_MOCK_ENABLED:false}
+      require-api-key: ${LLM_REQUIRE_API_KEY:false}
       strip-reasoning-effort: ${LLM_STRIP_REASONING_EFFORT:true}
       acquire-timeout-millis: ${LLM_ACQUIRE_TIMEOUT_MILLIS:60000}
       stream: ${LLM_STREAM:true}
@@ -60,6 +65,18 @@ waker:
       builtin-root: ${WAKER_SKILLS_BUILTIN_ROOT:skills/builtin}
       shared-root: ${WAKER_SKILLS_SHARED_ROOT:.waker/skills/shared}
       employees-root: ${WAKER_SKILLS_EMPLOYEES_ROOT:.waker/skills/employees}
+    sandbox:
+      enabled: ${WAKER_SANDBOX_ENABLED:true}
+      mode: ${WAKER_SANDBOX_MODE:local}
+      image: ${WAKER_SANDBOX_IMAGE:python:3.12-slim}
+      platform: ${WAKER_SANDBOX_PLATFORM:linux/arm64}
+      memory-limit-bytes: ${WAKER_SANDBOX_MEMORY_LIMIT_BYTES:536870912}
+      cpu-quota: ${WAKER_SANDBOX_CPU_QUOTA:100000}
+      pids-limit: ${WAKER_SANDBOX_PIDS_LIMIT:128}
+      network-mode: ${WAKER_SANDBOX_NETWORK_MODE:none}
+      default-timeout-seconds: ${WAKER_SANDBOX_DEFAULT_TIMEOUT_SECONDS:60}
+      max-timeout-seconds: ${WAKER_SANDBOX_MAX_TIMEOUT_SECONDS:300}
+      docker-host: ${WAKER_SANDBOX_DOCKER_HOST:unix:///var/run/docker.sock}
     image-generation:
       enabled: ${IMAGE_GENERATION_ENABLED:true}
       provider: ${IMAGE_GENERATION_PROVIDER:openai}
@@ -72,7 +89,7 @@ waker:
       enabled: ${WAKER_MCP_ENABLED:true}
       servers:
         parallel-search:
-          enabled: ${WAKER_MCP_PARALLEL_SEARCH_ENABLED:true}
+          enabled: ${WAKER_MCP_PARALLEL_SEARCH_ENABLED:false}
           scope: global
           transport: streamable_http
           url: https://search.parallel.ai/mcp
@@ -99,6 +116,21 @@ waker:
             - "-y"
             - "@modelcontextprotocol/server-postgres"
             - "${MCP_POSTGRES_URL:postgresql://localhost/mydb}"
+  knowledge:
+    enabled: ${WAKER_KNOWLEDGE_ENABLED:true}
+    aggregate-timeout-millis: ${WAKER_KNOWLEDGE_TIMEOUT_MILLIS:15000}
+    fail-fast-on-provider-error: ${WAKER_KNOWLEDGE_FAIL_FAST:false}
+    ragflow:
+      enabled: ${WAKER_RAGFLOW_ENABLED:false}
+      base-url: ${WAKER_RAGFLOW_BASE_URL:}
+      api-key: ${WAKER_RAGFLOW_API_KEY:}
+      timeout-millis: ${WAKER_RAGFLOW_TIMEOUT_MILLIS:10000}
+    lightrag:
+      enabled: ${WAKER_LIGHTRAG_ENABLED:false}
+      base-url: ${WAKER_LIGHTRAG_BASE_URL:}
+      api-key: ${WAKER_LIGHTRAG_API_KEY:}
+      default-mode: ${WAKER_LIGHTRAG_MODE:hybrid}
+      timeout-millis: ${WAKER_LIGHTRAG_TIMEOUT_MILLIS:10000}
   workspace:
     data-dir: ${WAKER_WORKSPACE_DATA_DIR:.waker/workspace-data}
     max-upload-files: ${WAKER_MAX_UPLOAD_FILES:10}
@@ -109,7 +141,8 @@ waker:
     suggestions-enabled: ${WAKER_SUGGESTIONS_ENABLED:true}
     input-polish-enabled: ${WAKER_INPUT_POLISH_ENABLED:true}
   proactive:
-    scheduler-enabled: ${WAKER_PROACTIVE_SCHEDULER_ENABLED:false}
+    scheduler-enabled: ${WAKER_PROACTIVE_SCHEDULER_ENABLED:true}
+    initial-delay-ms: ${WAKER_PROACTIVE_INITIAL_DELAY_MS:5000}
     poll-interval-ms: ${WAKER_PROACTIVE_POLL_INTERVAL_MS:30000}
     relevance-threshold: ${WAKER_PROACTIVE_RELEVANCE_THRESHOLD:0.65}
     daily-budget-limit: ${WAKER_PROACTIVE_DAILY_BUDGET_LIMIT:200}

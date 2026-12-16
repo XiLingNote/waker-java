@@ -33,6 +33,7 @@ public final class ModelsController {
         response.put("models", models);
         response.put("default_model", modelCatalogService.defaultModel());
         response.put("llm_base_url", modelCatalogService.llmBaseUrl());
+        response.put("llm_mock_enabled", modelCatalogService.isLlmMockEnabled());
         return response;
     }
 
