@@ -68,7 +68,7 @@ jobs:
         run: npm run build
 
   docker-compose-validate:
-    name: Docker Image Build & Compose Port-Chain Validation
+    name: Docker Image Build & Compose Full-Stack Smoke Test
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -77,11 +77,47 @@ jobs:
       - name: Validate Compose configuration with default and custom SERVER_PORT
         run: |
           docker compose -f deploy/docker-compose.yml --env-file .env.example config -q
-          SERVER_PORT=9010 WAKER_WEB_PORT=9080 docker compose -f deploy/docker-compose.yml --env-file .env.example config > /tmp/compose-rendered.yml
-          grep -q "9010:9010" /tmp/compose-rendered.yml
-          grep -q "waker-server:9010" /tmp/compose-rendered.yml
+          SERVER_PORT=9010 WAKER_WEB_PORT=9080 docker compose -f deploy/docker-compose.yml --env-file .env.example config --format json | python3 -c '
+          import json, sys
+          cfg = json.load(sys.stdin)
+          srv = cfg["services"]["waker-server"]
+          fe = cfg["services"]["waker-frontend"]
+          assert str(srv["environment"]["SERVER_PORT"]) == "9010", srv["environment"]
+          assert int(srv["ports"][0]["target"]) == 9010, srv["ports"]
+          assert str(srv["ports"][0]["published"]) == "9010", srv["ports"]
+          assert fe["environment"]["WAKER_BACKEND_UPSTREAM"] == "waker-server:9010", fe["environment"]
+          assert str(fe["ports"][0]["published"]) == "9080", fe["ports"]
+          '
 
-      - name: Build backend and frontend Docker images
+      - name: Boot full Docker Compose stack in Mock LLM mode and verify deep readiness
         run: |
-          docker build -f Dockerfile -t waker-java-server:ci .
-          docker build -f frontend/Dockerfile -t waker-java-frontend:ci .
+          cp .env.example .env
+          chmod 600 .env
+          RAND_DB_PW="$(openssl rand -hex 16)"
+          RAND_JWT="$(openssl rand -hex 32)"
+          sed -i "s/^DB_PASSWORD=.*/DB_PASSWORD=${RAND_DB_PW}/" .env
+          sed -i "s/^AUTH_JWT_SECRET=.*/AUTH_JWT_SECRET=${RAND_JWT}/" .env
+          sed -i "s/^LLM_MOCK_ENABLED=.*/LLM_MOCK_ENABLED=true/" .env
+          bash scripts/check_env.sh --compose
+          docker compose -f deploy/docker-compose.yml --env-file .env up -d --build --wait --wait-timeout 180
+          curl -fsS http://127.0.0.1:8010/api/health/ready | python3 -c '
+          import json, sys
+          body = json.load(sys.stdin)
+          assert body["status"] == "UP" and body["ready"] is True, body
+          assert body["checks"]["storage"]["mode"] == "jdbc" and body["checks"]["storage"]["status"] == "UP", body
+          assert body["checks"]["stateStore"]["type"] == "redis" and body["checks"]["stateStore"]["status"] == "UP", body
+          assert body["checks"]["llm"]["mode"] == "mock" and body["checks"]["llm"]["status"] == "UP", body
+          '
+          curl -fsS http://127.0.0.1:8080/health | grep -q '"ready":true'
+
+      - name: Dump Compose logs on failure and tear down stack
+        if: always()
+        run: |
+          if [ "${{ job.status }}" != "success" ] && [ -f .env ]; then
+            docker compose -f deploy/docker-compose.yml --env-file .env ps || true
+            docker compose -f deploy/docker-compose.yml --env-file .env logs --no-color || true
+          fi
+          if [ -f .env ]; then
+            docker compose -f deploy/docker-compose.yml --env-file .env down -v --remove-orphans || true
+            rm -f .env
+          fi

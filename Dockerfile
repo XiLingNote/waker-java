@@ -5,22 +5,12 @@ FROM maven:3.9.9-eclipse-temurin-21-alpine AS builder
 WORKDIR /build
 
 COPY pom.xml ./
-COPY waker-common/pom.xml waker-common/
-COPY waker-storage/pom.xml waker-storage/
-COPY waker-knowledge/pom.xml waker-knowledge/
-COPY waker-sandbox/pom.xml waker-sandbox/
-COPY waker-runtime/pom.xml waker-runtime/
-COPY waker-server/pom.xml waker-server/
-
-RUN --mount=type=cache,target=/root/.m2 \
-    mvn -B -pl waker-server -am dependency:go-offline
-
-COPY waker-common/src waker-common/src
-COPY waker-storage/src waker-storage/src
-COPY waker-knowledge/src waker-knowledge/src
-COPY waker-sandbox/src waker-sandbox/src
-COPY waker-runtime/src waker-runtime/src
-COPY waker-server/src waker-server/src
+COPY waker-common ./waker-common
+COPY waker-storage ./waker-storage
+COPY waker-knowledge ./waker-knowledge
+COPY waker-sandbox ./waker-sandbox
+COPY waker-runtime ./waker-runtime
+COPY waker-server ./waker-server
 
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -B -pl waker-server -am -DskipTests package
@@ -37,7 +27,7 @@ RUN addgroup -S waker && adduser -S -G waker waker \
 
 WORKDIR /app
 
-COPY --from=builder --chown=waker:waker /build/waker-server/target/waker-server-*.jar /app/app.jar
+COPY --from=builder --chown=waker:waker /build/waker-server/target/waker-server-0.1.0.jar /app/app.jar
 COPY --chown=waker:waker skills/builtin /app/skills/builtin
 
 USER waker
