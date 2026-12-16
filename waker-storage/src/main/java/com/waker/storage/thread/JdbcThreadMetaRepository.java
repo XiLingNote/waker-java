@@ -81,35 +81,39 @@ public class JdbcThreadMetaRepository implements ThreadMetaRepository {
     public List<ThreadMetaRecord> listByUser(String userId, int limit, int offset) {
         int safeLimit = Math.max(1, Math.min(limit, 200));
         int safeOffset = Math.max(0, offset);
-        return jdbcTemplate.query(
+        List<ThreadMetaRecord> rows = jdbcTemplate.query(
                 """
                 SELECT * FROM threads_meta
                 WHERE user_id = ? AND deleted_at IS NULL
                 ORDER BY updated_at DESC
-                LIMIT ? OFFSET ?
                 """,
                 ROW_MAPPER,
-                userId,
-                safeLimit,
-                safeOffset);
+                userId);
+        return rows.stream()
+                .filter(record -> !ThreadMetaJsonHelper.isInternalSystemThread(record))
+                .skip(safeOffset)
+                .limit(safeLimit)
+                .toList();
     }
 
     @Override
     public List<ThreadMetaRecord> listByProjectAndUser(String projectId, String userId, int limit, int offset) {
         int safeLimit = Math.max(1, Math.min(limit, 200));
         int safeOffset = Math.max(0, offset);
-        return jdbcTemplate.query(
+        List<ThreadMetaRecord> rows = jdbcTemplate.query(
                 """
                 SELECT * FROM threads_meta
                 WHERE project_id = ? AND user_id = ? AND deleted_at IS NULL
                 ORDER BY updated_at DESC
-                LIMIT ? OFFSET ?
                 """,
                 ROW_MAPPER,
                 projectId,
-                userId,
-                safeLimit,
-                safeOffset);
+                userId);
+        return rows.stream()
+                .filter(record -> !ThreadMetaJsonHelper.isInternalSystemThread(record))
+                .skip(safeOffset)
+                .limit(safeLimit)
+                .toList();
     }
 
     @Override

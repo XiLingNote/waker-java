@@ -212,6 +212,7 @@ export function ScheduledTasksPanel({
       task.schedule_type === 'interval' || task.schedule_type === 'once' ? task.schedule_type : 'cron';
     setTaskType(normalizedType);
 
+    const resolvedTaskTz = task.timezone || localTz;
     if (normalizedType === 'cron') {
       const parsed = parseCronPreset(task.cron_expression || '0 9 * * *');
       setCronPreset(parsed.preset);
@@ -221,15 +222,18 @@ export function ScheduledTasksPanel({
       setIntervalAmount(converted.amount);
       setIntervalUnit(converted.unit);
     } else {
-      setTaskRunAt(isoToDateTimeLocal(task.run_at) || defaultOnceDateTimeLocal());
+      setTaskRunAt(
+        isoToDateTimeLocal(task.run_at, resolvedTaskTz) ||
+          defaultOnceDateTimeLocal(Date.now(), resolvedTaskTz),
+      );
     }
 
-    setTaskTimezone(task.timezone || localTz);
+    setTaskTimezone(resolvedTaskTz);
     setTaskThreadId(task.thread_id || '');
     setTaskPrompt(task.prompt);
     setTaskStopCond(task.stop_condition || '');
     setTaskMaxRuns(task.max_runs ? String(task.max_runs) : '');
-    setTaskEndAt(isoToDateTimeLocal(task.end_at));
+    setTaskEndAt(isoToDateTimeLocal(task.end_at, resolvedTaskTz));
     setCronPreview([]);
     setNormalizedCron('');
 
@@ -328,14 +332,16 @@ export function ScheduledTasksPanel({
       return;
     }
 
+    const effectiveTimezone = taskTimezone.trim() || localTz;
+
     let isoRunAt: string | undefined;
     let intervalSeconds: number | undefined;
     let cronExprToSend = '';
 
     if (taskType === 'once') {
-      const converted = toIsoRunAt(taskRunAt);
+      const converted = toIsoRunAt(taskRunAt, effectiveTimezone);
       if (!converted) {
-        notify('请选择有效的单次执行时间', 'error');
+        notify('请选择有效的单次执行时间或检查时区格式（如 Asia/Shanghai）', 'error');
         return;
       }
       isoRunAt = converted;
@@ -366,9 +372,9 @@ export function ScheduledTasksPanel({
 
     let isoEndAt: string | null = null;
     if (taskEndAt.trim()) {
-      const convertedEnd = toIsoRunAt(taskEndAt);
+      const convertedEnd = toIsoRunAt(taskEndAt, effectiveTimezone);
       if (!convertedEnd) {
-        notify('结束时间格式无效', 'error');
+        notify('结束时间或时区格式无效', 'error');
         return;
       }
       isoEndAt = convertedEnd;
@@ -384,7 +390,7 @@ export function ScheduledTasksPanel({
           cron_expression: taskType === 'cron' ? cronExprToSend : '',
           run_at: taskType === 'once' ? (isoRunAt ?? null) : null,
           interval_seconds: taskType === 'interval' ? (intervalSeconds ?? null) : null,
-          timezone: taskTimezone.trim() || localTz,
+          timezone: effectiveTimezone,
           prompt: taskPrompt.trim(),
           stop_condition: taskStopCond.trim() || null,
           max_runs: parsedMaxRuns,
@@ -402,7 +408,7 @@ export function ScheduledTasksPanel({
           cron_expression: taskType === 'cron' ? cronExprToSend : '',
           run_at: taskType === 'once' ? isoRunAt : undefined,
           interval_seconds: taskType === 'interval' ? intervalSeconds : undefined,
-          timezone: taskTimezone.trim() || localTz,
+          timezone: effectiveTimezone,
           prompt: taskPrompt.trim(),
           stop_condition: taskStopCond.trim() || undefined,
           max_runs: parsedMaxRuns ?? undefined,

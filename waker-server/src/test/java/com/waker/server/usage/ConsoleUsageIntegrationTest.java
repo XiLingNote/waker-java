@@ -16,6 +16,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.waker.common.limiter.PriorityLlmLimiter;
+import com.waker.runtime.agent.RunRecorder;
 import com.waker.runtime.config.WakerRuntimeProperties;
 import com.waker.runtime.llm.LlmMetricsRecorder;
 import com.waker.runtime.llm.PriorityGuardedModel;
@@ -72,6 +73,9 @@ class ConsoleUsageIntegrationTest {
 
     @Autowired
     private RunRepository runRepository;
+
+    @Autowired
+    private RunRecorder runRecorder;
 
     @Autowired
     private WorkspaceFileStore workspaceFileStore;
@@ -294,6 +298,61 @@ class ConsoleUsageIntegrationTest {
         mockMvc.perform(get("/api/threads/..bad..id/changes").header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", containsString("Invalid threadId")));
+
+        // 5. Internal DAG / scheduled-task runs count toward token usage without polluting user thread lists
+        runRecorder.recordRun(new RunRecorder.RecordedRun(
+                "run-team-step-a",
+                "team:team-demo:step-a",
+                aliceUserId,
+                "research-analyst",
+                "completed",
+                "gemini-4-hydrogen",
+                120,
+                40,
+                0,
+                160,
+                120,
+                1,
+                false,
+                now,
+                now.plusSeconds(1),
+                null,
+                null));
+        runRecorder.recordRun(new RunRecorder.RecordedRun(
+                "run-sched-1",
+                "sched:task-demo-1",
+                aliceUserId,
+                "general-assistant",
+                "completed",
+                "gemini-4-hydrogen",
+                90,
+                30,
+                0,
+                120,
+                90,
+                1,
+                false,
+                now,
+                now.plusSeconds(1),
+                null,
+                null));
+
+        mockMvc.perform(get("/api/console/usage")
+                        .param("days", "7")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totals.runs").value(4))
+                .andExpect(jsonPath("$.totals.total_tokens").value(1730));
+
+        mockMvc.perform(get("/api/threads").header(HttpHeaders.AUTHORIZATION, "Bearer " + aliceToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.threads", hasSize(1)))
+                .andExpect(jsonPath("$.threads[0].thread_id").value("thr-usage-1"));
+
+        mockMvc.perform(get("/api/features"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.scheduler_enabled").isBoolean())
+                .andExpect(jsonPath("$.proactive_im_dispatch_enabled").isBoolean());
     }
 
     @TestConfiguration

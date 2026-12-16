@@ -84,6 +84,7 @@ public class InMemoryThreadMetaRepository implements ThreadMetaRepository {
         int safeOffset = Math.max(0, offset);
         return store.values().stream()
                 .filter(t -> t.deletedAt() == null && Objects.equals(userId, t.userId()))
+                .filter(t -> !ThreadMetaJsonHelper.isInternalSystemThread(t))
                 .sorted(Comparator.comparing(
                                 ThreadMetaRecord::updatedAt, Comparator.nullsLast(Comparator.naturalOrder()))
                         .reversed())
@@ -100,6 +101,7 @@ public class InMemoryThreadMetaRepository implements ThreadMetaRepository {
                 .filter(t -> t.deletedAt() == null
                         && Objects.equals(projectId, t.projectId())
                         && Objects.equals(userId, t.userId()))
+                .filter(t -> !ThreadMetaJsonHelper.isInternalSystemThread(t))
                 .sorted(Comparator.comparing(
                                 ThreadMetaRecord::updatedAt, Comparator.nullsLast(Comparator.naturalOrder()))
                         .reversed())

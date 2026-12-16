@@ -232,21 +232,115 @@ export function describeTaskScheduleZh(task: Pick<ScheduledTask, 'schedule_type'
   return `${describeCronZh(task.cron_expression)} (${task.timezone || 'UTC'})`;
 }
 
-export function defaultOnceDateTimeLocal(nowMs = Date.now()): string {
-  const dt = new Date(nowMs + 10 * 60 * 1000);
+function buildZonedPartsFormatter(timeZone: string): Intl.DateTimeFormat | null {
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+  } catch {
+    return null;
+  }
+}
+
+function extractZonedParts(
+  utcMs: number,
+  formatter: Intl.DateTimeFormat,
+): { year: number; month: number; day: number; hour: number; minute: number; second: number } {
+  const parts = formatter.formatToParts(new Date(utcMs));
+  const map: Record<string, number> = {};
+  for (const part of parts) {
+    if (part.type !== 'literal') {
+      map[part.type] = Number(part.value);
+    }
+  }
+  return {
+    year: map.year ?? 1970,
+    month: map.month ?? 1,
+    day: map.day ?? 1,
+    hour: (map.hour ?? 0) % 24,
+    minute: map.minute ?? 0,
+    second: map.second ?? 0,
+  };
+}
+
+function zonedOffsetMs(utcMs: number, formatter: Intl.DateTimeFormat): number {
+  const p = extractZonedParts(utcMs, formatter);
+  const zonedWallAsUtc = Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  return zonedWallAsUtc - Math.trunc(utcMs / 1000) * 1000;
+}
+
+export function defaultOnceDateTimeLocal(nowMs = Date.now(), timeZone?: string): string {
+  const targetMs = nowMs + 10 * 60 * 1000;
+  const cleanTz = timeZone?.trim();
+  if (cleanTz) {
+    const formatter = buildZonedPartsFormatter(cleanTz);
+    if (formatter) {
+      const p = extractZonedParts(targetMs, formatter);
+      return `${p.year}-${pad2(p.month)}-${pad2(p.day)}T${pad2(p.hour)}:${pad2(p.minute)}`;
+    }
+  }
+  const dt = new Date(targetMs);
   return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}T${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
 }
 
-export function isoToDateTimeLocal(iso?: string | null): string {
+export function isoToDateTimeLocal(iso?: string | null, timeZone?: string): string {
   if (!iso) return '';
   const dt = new Date(iso);
   if (Number.isNaN(dt.getTime())) return '';
+  const cleanTz = timeZone?.trim();
+  if (cleanTz) {
+    const formatter = buildZonedPartsFormatter(cleanTz);
+    if (formatter) {
+      const p = extractZonedParts(dt.getTime(), formatter);
+      return `${p.year}-${pad2(p.month)}-${pad2(p.day)}T${pad2(p.hour)}:${pad2(p.minute)}`;
+    }
+  }
   return `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}T${pad2(dt.getHours())}:${pad2(dt.getMinutes())}`;
 }
 
-export function toIsoRunAt(dateTimeLocal: string): string | null {
+export function toIsoRunAt(dateTimeLocal: string, timeZone?: string): string | null {
   const trimmed = dateTimeLocal.trim();
   if (!trimmed) return null;
+
+  const cleanTz = timeZone?.trim();
+  const localMatch = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(trimmed);
+  if (cleanTz && localMatch) {
+    const formatter = buildZonedPartsFormatter(cleanTz);
+    if (!formatter) {
+      return null;
+    }
+    const year = Number(localMatch[1]);
+    const month = Number(localMatch[2]);
+    const day = Number(localMatch[3]);
+    const hour = Number(localMatch[4]);
+    const minute = Number(localMatch[5]);
+    const second = localMatch[6] ? Number(localMatch[6]) : 0;
+
+    const wallAsUtcMs = Date.UTC(year, month - 1, day, hour, minute, second);
+    const check = new Date(wallAsUtcMs);
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() + 1 !== month ||
+      check.getUTCDate() !== day ||
+      check.getUTCHours() !== hour ||
+      check.getUTCMinutes() !== minute ||
+      check.getUTCSeconds() !== second
+    ) {
+      return null;
+    }
+
+    const firstGuess = wallAsUtcMs - zonedOffsetMs(wallAsUtcMs, formatter);
+    const refinedUtcMs = wallAsUtcMs - zonedOffsetMs(firstGuess, formatter);
+    return new Date(refinedUtcMs).toISOString();
+  }
+
   const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) return null;
   return parsed.toISOString();

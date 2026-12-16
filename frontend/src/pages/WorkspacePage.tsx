@@ -12,11 +12,13 @@ import {
   Loader2,
   MessageSquare,
   Paperclip,
+  Pencil,
   Plus,
   RotateCcw,
   Save,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   downloadAuthorizedFile,
@@ -70,6 +72,12 @@ export function WorkspacePage({
   // 新建项目表单
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
+
+  // 编辑项目基本信息（名称 / 描述）
+  const [editingMeta, setEditingMeta] = useState(false);
+  const [editNameDraft, setEditNameDraft] = useState('');
+  const [editDescDraft, setEditDescDraft] = useState('');
+  const [savingMeta, setSavingMeta] = useState(false);
 
   // 编辑项目指令
   const [instDraft, setInstDraft] = useState<string | null>(null);
@@ -149,11 +157,41 @@ export function WorkspacePage({
       setNewDesc('');
       setStatusFilter('active');
       setSelectedId(created.id);
+      setEditingMeta(false);
       setInstDraft(null);
       notify(`已创建项目工作区：${created.name}`);
       void queryClient.invalidateQueries({ queryKey: ['projects'] });
     } catch (err) {
       notify(err instanceof Error ? err.message : '创建项目失败', 'error');
+    }
+  };
+
+  const handleStartEditMeta = () => {
+    if (!activeProject) return;
+    setEditNameDraft(activeProject.name);
+    setEditDescDraft(activeProject.description || '');
+    setEditingMeta(true);
+  };
+
+  const handleSaveProjectMeta = async () => {
+    if (!activeProject) return;
+    if (!editNameDraft.trim()) {
+      notify('项目名称不能为空', 'error');
+      return;
+    }
+    setSavingMeta(true);
+    try {
+      await wakerApi.patchProject(activeProject.id, {
+        name: editNameDraft.trim(),
+        description: editDescDraft.trim(),
+      });
+      setEditingMeta(false);
+      notify('项目名称与说明已更新');
+      void queryClient.invalidateQueries({ queryKey: ['projects'] });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : '更新项目信息失败', 'error');
+    } finally {
+      setSavingMeta(false);
     }
   };
 
@@ -520,6 +558,7 @@ export function WorkspacePage({
                     type="button"
                     onClick={() => {
                       setSelectedId(proj.id);
+                      setEditingMeta(false);
                       setInstDraft(null);
                     }}
                     className={`w-full rounded-xl border p-3.5 text-left transition ${
@@ -551,17 +590,67 @@ export function WorkspacePage({
               <>
                 <section className="space-y-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h2 className="text-base font-semibold">{activeProject.name}</h2>
-                        <StatusBadge status={activeProject.status} />
+                    {editingMeta ? (
+                      <div className="min-w-0 flex-1 space-y-2 text-xs">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <input
+                            type="text"
+                            value={editNameDraft}
+                            onChange={(e) => setEditNameDraft(e.target.value)}
+                            placeholder="项目名称"
+                            className="rounded-lg border border-[var(--brand)] bg-[var(--bg-canvas)] px-3 py-1.5 text-sm font-semibold outline-none"
+                          />
+                          <input
+                            type="text"
+                            value={editDescDraft}
+                            onChange={(e) => setEditDescDraft(e.target.value)}
+                            placeholder="项目说明（可选）"
+                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 outline-none focus:border-[var(--brand)]"
+                          />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={savingMeta}
+                            onClick={() => void handleSaveProjectMeta()}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand)] px-3 py-1 font-medium text-white hover:bg-[var(--brand-hover)] disabled:opacity-50"
+                          >
+                            <Save className="h-3.5 w-3.5" />
+                            {savingMeta ? '保存中...' : '保存信息'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingMeta(false)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1 hover:bg-[var(--bg-subtle)]"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            取消
+                          </button>
+                        </div>
                       </div>
-                      <p className="mt-1 text-xs text-[var(--text-secondary)]">
-                        {activeProject.description || '无项目说明'} · ID:{' '}
-                        <code className="font-mono-num">{activeProject.id}</code>
-                      </p>
-                    </div>
+                    ) : (
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <h2 className="text-base font-semibold">{activeProject.name}</h2>
+                          <StatusBadge status={activeProject.status} />
+                        </div>
+                        <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                          {activeProject.description || '无项目说明'} · ID:{' '}
+                          <code className="font-mono-num">{activeProject.id}</code>
+                        </p>
+                      </div>
+                    )}
                     <div className="flex gap-2 text-xs">
+                      {!editingMeta && (
+                        <button
+                          type="button"
+                          onClick={handleStartEditMeta}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 hover:bg-[var(--bg-subtle)]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          编辑信息
+                        </button>
+                      )}
                       {activeProject.status === 'active' ? (
                         <button
                           type="button"

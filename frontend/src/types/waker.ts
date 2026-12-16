@@ -98,9 +98,12 @@ export interface FeaturesInfo {
   allow_registration: boolean;
   default_model: string;
   llm_base_url: string;
+  llm_mock_enabled?: boolean;
   agui: boolean;
   digital_employees: boolean;
   proactive_signals: boolean;
+  scheduler_enabled?: boolean;
+  proactive_im_dispatch_enabled?: boolean;
   im_channels: boolean;
   hitl_approvals: boolean;
   team_collaboration: boolean;
