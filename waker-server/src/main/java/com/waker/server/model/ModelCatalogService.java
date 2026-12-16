@@ -25,6 +25,19 @@ public final class ModelCatalogService {
     public List<ModelInfo> listModels() {
         String defaultModel = runtimeProperties.defaultModel();
         Map<String, ModelInfo> catalog = new LinkedHashMap<>();
+        register(catalog, "gpt-4o-mini", "GPT-4o Mini", "openai-compatible", false, true, 128_000, defaultModel);
+        register(catalog, "gpt-4o", "GPT-4o", "openai-compatible", false, true, 128_000, defaultModel);
+        register(catalog, "deepseek-chat", "DeepSeek V3 Chat", "openai-compatible", true, false, 128_000, defaultModel);
+        register(catalog, "qwen-plus", "Qwen Plus", "openai-compatible", true, true, 131_072, defaultModel);
+        register(
+                catalog,
+                "gemini-2.5-flash",
+                "Gemini 2.5 Flash",
+                "openai-compatible",
+                true,
+                true,
+                1_048_576,
+                defaultModel);
         register(
                 catalog,
                 "gemini-3.5-flash-lite",
@@ -72,6 +85,10 @@ public final class ModelCatalogService {
 
     public String llmBaseUrl() {
         return runtimeProperties.llm().baseUrl();
+    }
+
+    public boolean isLlmMockEnabled() {
+        return runtimeProperties.llm().isMockEnabled();
     }
 
     public ResolvedModel resolve(String requestedModel, Boolean requestedThinking) {

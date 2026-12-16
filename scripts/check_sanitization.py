@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pathlib
 import re
+import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -104,12 +105,28 @@ def is_test_path_fixture(rel_path: str) -> bool:
     return "/src/test/" in rel_path
 
 
+def iter_candidate_files() -> list[pathlib.Path]:
+    """Return tracked and non-ignored untracked files via git, falling back to filesystem walk."""
+    git_dir = ROOT / ".git"
+    if git_dir.exists():
+        try:
+            proc = subprocess.run(
+                ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                cwd=ROOT,
+                check=True,
+                capture_output=True,
+            )
+            entries = [e.decode("utf-8") for e in proc.stdout.split(b"\x00") if e]
+            return sorted(ROOT / rel for rel in entries if (ROOT / rel).is_file())
+        except Exception:
+            pass
+    return sorted(p for p in ROOT.rglob("*") if p.is_file())
+
+
 def main() -> int:
     violations: list[str] = []
 
-    for path in sorted(ROOT.rglob("*")):
-        if not path.is_file():
-            continue
+    for path in iter_candidate_files():
         rel = path.relative_to(ROOT).as_posix()
         parts = set(path.relative_to(ROOT).parts[:-1])
         if parts & SKIP_DIRS:

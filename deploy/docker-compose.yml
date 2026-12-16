@@ -1,12 +1,13 @@
-# Waker Java Production-Grade ARM64 Compose Stack
+# Waker Java Single-Instance Compose Stack (Recommended Primary Deployment Path)
 # Prerequisites:
 #   cp .env.example .env && chmod 600 .env
-#   # Edit .env with strong AUTH_JWT_SECRET, DB_PASSWORD, WAKER_CHANNELS_SECRET_ENCRYPTION_KEY, and LLM_API_KEY
+#   # Edit .env with strong AUTH_JWT_SECRET, DB_PASSWORD, and LLM_API_KEY (or LLM_MOCK_ENABLED=true)
+#   bash scripts/check_env.sh --compose
 #   docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16.8-alpine3.21
     container_name: waker-postgres
     restart: unless-stopped
     mem_limit: 512m
@@ -28,7 +29,7 @@ services:
         max-file: "3"
 
   redis:
-    image: redis:7-alpine
+    image: redis:7.4.2-alpine3.21
     container_name: waker-redis
     restart: unless-stopped
     mem_limit: 256m
@@ -60,7 +61,7 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-    image: waker-java-server:latest
+    image: waker-java-server:${WAKER_IMAGE_TAG:-0.1.0}
     container_name: waker-server
     restart: unless-stopped
     mem_limit: 2g
@@ -70,13 +71,15 @@ services:
         required: false
     environment:
       SERVER_PORT: ${SERVER_PORT:-8010}
+      WAKER_STORAGE_MODE: ${CONTAINER_STORAGE_MODE:-jdbc}
       DB_URL: ${CONTAINER_DB_URL:-jdbc:postgresql://postgres:5432/waker_java}
       DB_USERNAME: ${DB_USERNAME:-waker}
       DB_PASSWORD: ${DB_PASSWORD:-change_me_in_env}
       REDIS_HOST: ${CONTAINER_REDIS_HOST:-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
-      WAKER_STATE_STORE_TYPE: ${WAKER_STATE_STORE_TYPE:-redis}
+      WAKER_STATE_STORE_TYPE: ${CONTAINER_STATE_STORE_TYPE:-redis}
+      LLM_REQUIRE_API_KEY: ${LLM_REQUIRE_API_KEY:-true}
       WAKER_WORKSPACE_ROOT: /app/data/workspace
       WAKER_WORKSPACE_DATA_DIR: /app/data/workspace-data
       WAKER_STATE_STORE_FILE_ROOT: /app/data/state
@@ -85,14 +88,14 @@ services:
       - waker_server_data:/app/data
       # Optional personal DingTalk (dws) CLI mount lives in deploy/docker-compose.dws.yml
     ports:
-      - "127.0.0.1:${SERVER_PORT:-8010}:8010"
+      - "127.0.0.1:${SERVER_PORT:-8010}:${SERVER_PORT:-8010}"
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8010/api/health/ready"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${SERVER_PORT:-8010}/api/health/ready >/dev/null"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -107,10 +110,12 @@ services:
     build:
       context: ..
       dockerfile: frontend/Dockerfile
-    image: waker-java-frontend:latest
+    image: waker-java-frontend:${WAKER_IMAGE_TAG:-0.1.0}
     container_name: waker-frontend
     restart: unless-stopped
     mem_limit: 256m
+    environment:
+      WAKER_BACKEND_UPSTREAM: waker-server:${SERVER_PORT:-8010}
     ports:
       - "127.0.0.1:${WAKER_WEB_PORT:-8080}:80"
     depends_on:
@@ -120,8 +125,8 @@ services:
       test: ["CMD", "curl", "-fsS", "http://127.0.0.1:80/health"]
       interval: 15s
       timeout: 5s
-      retries: 5
-      start_period: 15s
+      retries: 3
+      start_period: 10s
     logging:
       driver: "json-file"
       options:

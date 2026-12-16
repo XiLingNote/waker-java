@@ -184,49 +184,27 @@ flowchart TB
 
 ### 环境要求
 
-- **本地开发**：JDK 21+、Maven 3.9+、Node.js 20+
-- **生产部署**：Docker & Docker Compose v2（完美支持 `linux/arm64` 如 Oracle Cloud Ampere / Apple Silicon，以及 `linux/amd64`）
-- **大模型接入**：任意 OpenAI 兼容协议网关（如 LiteLLM、DeepSeek、OpenAI、Qwen、Gemini 代理等）
+- **主推部署（单实例持久化全栈）**：Docker & Docker Compose v2（支持 `linux/arm64` 与 `linux/amd64`，建议总可用内存 ≥ 3 GiB）
+- **本地源码开发**：JDK 21+、Node.js 22 LTS（仓库已内置 Maven Wrapper `./mvnw` 3.9.9，无需全局安装 Maven）
+- **大模型接入**：任意 OpenAI 兼容协议网关（如 OpenAI、LiteLLM、DeepSeek、Qwen 等）；若暂无真实 API Key，可在 `.env` 设置 `LLM_MOCK_ENABLED=true` 启动零密钥演示模式
 
-### 方式一：本地开发模式（零外部容器依赖，内置内存兜底）
+### 方式一（主推）：Docker Compose 单实例一键部署（PostgreSQL + Redis + Server + Nginx）
 
 ```bash
 # 1. 克隆仓库并准备环境变量
 git clone https://github.com/XiLingNote/waker-java.git
 cd waker-java
-cp .env.example .env
-
-# 2. 编辑 .env，至少填写以下关键配置：
-#    LLM_BASE_URL=https://your-llm-gateway/v1
-#    LLM_API_KEY=your-api-key
-#    LLM_DEFAULT_MODEL=your-model-name
-#    WAKER_STATE_STORE_TYPE=memory
-
-# 3. 启动后端服务（端口 8010）
-mvn -pl waker-server spring-boot:run
-
-# 4. 另开终端启动前端控制台（端口 5173，自动代理 /api 与 /agui）
-cd frontend
-npm install
-npm run dev
-```
-
-打开浏览器访问 `http://127.0.0.1:5173`。若启用 `AUTH_ENABLED=true`，首次打开将自动引导初始化管理员账号（密码至少 8 位），后续亦支持使用个人访问令牌（PAT，前缀 `wkp_`）登录。
-
-### 方式二：Docker Compose 生产级一键部署（PostgreSQL + Redis + Server + Nginx）
-
-```bash
-# 1. 复制并安全配置环境变量
 cp .env.example .env && chmod 600 .env
 
-# 2. 修改 .env 中的生产密钥（必须替换默认值）：
-#    DB_PASSWORD=<强密码>
-#    AUTH_JWT_SECRET=<至少 32 字节随机字符串>
-#    WAKER_CHANNELS_SECRET_ENCRYPTION_KEY=<32 字节 Base64/Hex AES 密钥>
-#    LLM_BASE_URL=<OpenAI 兼容地址>
-#    LLM_API_KEY=<API Key>
+# 2. 编辑 .env 中的关键配置（未替换占位符会在启动前立即拦截报错）：
+#    DB_PASSWORD=<PostgreSQL 强密码>
+#    AUTH_JWT_SECRET=<至少 32 字节随机字符串，可用 openssl rand -hex 32 生成>
+#    WAKER_CHANNELS_SECRET_ENCRYPTION_KEY=<可选，32 字节 Base64/Hex AES 密钥>
+#    LLM_BASE_URL=<OpenAI 兼容接口地址，如 https://api.openai.com/v1>
+#    LLM_API_KEY=<真实 API Key；若仅本地预览演示，可改设 LLM_MOCK_ENABLED=true>
 
-# 3. 校验编排文件
+# 3. 执行启动前环境与配置自检，并校验 Compose 编排
+bash scripts/check_env.sh --compose
 docker compose -f deploy/docker-compose.yml --env-file .env config -q
 
 # 4. 构建并启动全栈容器
@@ -234,30 +212,52 @@ docker compose -f deploy/docker-compose.yml --env-file .env up -d --build
 ```
 
 > [!TIP]
-> 如需让数字员工使用 **个人钉钉 DWS CLI**，在 `.env` 中设置 `WAKER_DWS_BIN=/absolute/path/to/dws`，并叠加可选覆盖文件启动：
-> `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dws.yml --env-file .env up -d`
+> 如需挂载宿主机 **个人钉钉 DWS CLI** 或 **个人飞书 Lark CLI**，可在 `.env` 中配置二进制绝对路径并叠加对应覆盖文件：
+> - 钉钉 DWS：`docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dws.yml --env-file .env up -d`
+> - 飞书 Lark：`docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.lark.yml --env-file .env up -d`
 
-默认严格绑定本机回环地址 `127.0.0.1`（建议前端挂 Caddy / Nginx 反向代理提供 HTTPS）：
+默认严格绑定本机回环地址 `127.0.0.1`（修改 `.env` 中的 `SERVER_PORT` 或 `WAKER_WEB_PORT` 会自动同步更新容器监听、健康探针与 Nginx 上游代理）：
 - **Web 控制台 & AG-UI 网关**：`http://127.0.0.1:8080`
-- **健康与就绪探针**：`http://127.0.0.1:8010/api/health/ready`
-- **Prometheus 监控指标**：`http://127.0.0.1:8010/actuator/prometheus`
+- **深度就绪探针（探测 DB / Redis / LLM 配置）**：`http://127.0.0.1:8010/api/health/ready`
+
+### 方式二：本地源码开发模式（零外部容器依赖，自动加载根目录 `.env`）
+
+```bash
+# 1. 复制环境变量并修改密钥（默认 WAKER_STORAGE_MODE=memory 与 WAKER_STATE_STORE_TYPE=memory，无需安装 PG/Redis）
+cp .env.example .env && chmod 600 .env
+# 编辑 .env：设置至少 32 字节的 AUTH_JWT_SECRET，并填写 LLM_API_KEY（或设 LLM_MOCK_ENABLED=true）
+bash scripts/check_env.sh
+
+# 2. 使用内置 Maven Wrapper 安装兄弟模块并启动后端（默认端口 8010，自动读取根目录 .env）
+./mvnw -DskipTests install
+./mvnw -pl waker-server spring-boot:run
+
+# 3. 另开终端启动前端开发控制台（Node.js 22+，默认端口 5173，自动跟随 .env 中的 SERVER_PORT 代理）
+cd frontend
+npm ci
+npm run dev
+```
+
+打开浏览器访问 `http://127.0.0.1:5173`。若启用 `AUTH_ENABLED=true`，首次打开将引导初始化管理员账号（密码至少 8 位），后续亦支持使用个人访问令牌（PAT，前缀 `wkp_`）登录。
 
 ---
 
 ## ⚙️ 核心环境变量速查
 
-完整配置请查阅 [`.env.example`](./.env.example)：
+完整配置（含沙箱 `WAKER_SANDBOX_*` 与知识库 `WAKER_KNOWLEDGE_*` / `WAKER_RAGFLOW_*` / `WAKER_LIGHTRAG_*`）请查阅 [`.env.example`](./.env.example)：
 
 | 变量名 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| `LLM_BASE_URL` / `LLM_API_KEY` | — | OpenAI / LiteLLM 兼容接口与密钥 |
-| `LLM_DEFAULT_MODEL` | `gemini-3.5-flash-lite` | 全局默认模型（各数字员工可单独覆盖） |
+| `LLM_BASE_URL` / `LLM_API_KEY` | — | OpenAI / LiteLLM 兼容接口与密钥（未填且未开演示模式时启动即报错） |
+| `LLM_MOCK_ENABLED` | `false` | 设为 `true` 开启零密钥本地模拟 LLM 模式（可跑通流式对话与主动简报演示） |
+| `LLM_DEFAULT_MODEL` | `gpt-4o-mini` | 全局默认模型（各数字员工可单独覆盖） |
 | `LLM_MAX_CONCURRENT_CALLS` | `2` | LLM 并发信号量槽位（前台交互优先抢占） |
-| `LLM_FALLBACK_MODELS` | 空 | 逗号分隔的容灾降级模型列表（瞬态 `503` 自动切换） |
-| `WAKER_STATE_STORE_TYPE` | `redis` | Agent 会话态存储引擎：`redis` / `memory` / `file` |
+| `WAKER_STORAGE_MODE` | 本地 `memory` / 容器 `jdbc` | 业务存储模式：`memory`（零容器内存兜底）或 `jdbc`（PostgreSQL + Flyway） |
+| `WAKER_STATE_STORE_TYPE` | 本地 `memory` / 容器 `redis` | Agent 会话态存储引擎：`memory` / `redis` / `file` |
 | `AUTH_ENABLED` / `AUTH_JWT_SECRET` | `true` | 控制台鉴权开关与 JWT 签名密钥（≥ 32 字节） |
-| `WAKER_PROACTIVE_SCHEDULER_ENABLED` | `false` | 启用后台主动信号巡检与定时调度 |
-| `WAKER_CHANNELS_ENABLED` | `true` | 启用钉钉 Stream 与微信 iLink 渠道网桥 |
+| `WAKER_PROACTIVE_SCHEDULER_ENABLED` | `true` | 启用后台主动信号巡检与定时调度 |
+| `WAKER_MCP_PARALLEL_SEARCH_ENABLED` | `false` | 远程搜索 MCP 开关（默认关闭，避免未授权外联） |
+| `WAKER_CHANNELS_ENABLED` | `true` | 启用钉钉 Stream、飞书长连接与微信 iLink 渠道网桥 |
 | `WAKER_CHANNELS_SECRET_ENCRYPTION_KEY` | 空 | 渠道凭据落盘加密密钥（AES-256-GCM） |
 
 ---

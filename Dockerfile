@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Multi-stage ARM64 / multi-arch production image for Waker Java 21 + AgentScope 2.0.5
 
-FROM maven:3.9-eclipse-temurin-21-alpine AS builder
+FROM maven:3.9.9-eclipse-temurin-21-alpine AS builder
 WORKDIR /build
 
 COPY pom.xml ./
@@ -25,9 +25,10 @@ COPY waker-server/src waker-server/src
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -B -pl waker-server -am -DskipTests package
 
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:21.0.6_7-jre-alpine
 LABEL org.opencontainers.image.title="waker-java" \
-      org.opencontainers.image.description="Waker Java 21 Enterprise Proactive Digital Employee Platform"
+      org.opencontainers.image.version="0.1.0" \
+      org.opencontainers.image.description="Waker Java 21 Proactive Digital Employee Platform"
 
 RUN addgroup -S waker && adduser -S -G waker waker \
     && apk add --no-cache curl tzdata gcompat \

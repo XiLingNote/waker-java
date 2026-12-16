@@ -4,6 +4,8 @@ import java.nio.file.Path;
 
 /**
  * Strongly-typed configuration for ARM64-compatible workspace sandboxes.
+ * Bound from Spring environment properties under {@code waker.runtime.sandbox.*}
+ * via {@code WakerRuntimeProperties.SandboxConfigProperties}.
  */
 public record SandboxProperties(
         String mode,

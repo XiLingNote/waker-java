@@ -11,6 +11,10 @@ spring:
     enabled: false
 
 waker:
+  dotenv:
+    enabled: false
+  storage:
+    mode: memory
   auth:
     enabled: true
     jwt-secret: test-secret-key-with-more-than-32-characters-123456
@@ -34,6 +38,11 @@ waker:
       enabled: false
     state-store:
       type: memory
+    mcp:
+      enabled: false
+      servers:
+        parallel-search:
+          enabled: false
   workspace:
     data-dir: ${java.io.tmpdir}/waker-java-test-workspace-data
   proactive:
