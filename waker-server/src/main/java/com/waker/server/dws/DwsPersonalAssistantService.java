@@ -481,7 +481,81 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         if (settings.listensGroup() && !settings.watchChatIdList().isEmpty()) {
             targetKinds.add("group");
         }
-        group.reconcile(targetKinds, (kind, handle) -> startListenProcess(userId, kind, handle));
+        group.reconcile(
+                targetKinds,
+                (kind, handle) -> startListenProcess(userId, kind, handle),
+                (primaryKind, busHandle) -> startBusProcess(userId, primaryKind, busHandle));
+    }
+
+    private void startBusProcess(String userId, String primaryKind, ListenerHandle handle) {
+        String eventKey =
+                switch (primaryKind) {
+                    case "direct" -> "user_im_message_receive_o2o_all";
+                    case "group" -> "user_im_message_receive_group_all";
+                    default -> "user_im_message_receive_at";
+                };
+        List<String> args = List.of("event", "consume", eventKey, "--foreground");
+        Thread.startVirtualThread(() -> {
+            int attempt = 0;
+            while (!closed.get() && !handle.isStopped()) {
+                Process process;
+                try {
+                    process = cliExecutor.startLongRunning(userId, args);
+                    handle.attachProcess(process);
+                } catch (Exception ex) {
+                    log.warn("Failed to start DWS foreground bus for userId={}: {}", userId, ex.getMessage());
+                    return;
+                }
+
+                Thread stderrThread =
+                        Thread.startVirtualThread(() -> readListenerStderr(process.getErrorStream(), handle));
+                Thread stdoutThread = Thread.startVirtualThread(() -> drainStreamQuietly(process.getInputStream()));
+
+                int exitCode = -1;
+                try {
+                    exitCode = process.waitFor();
+                    stdoutThread.join(2000);
+                    stderrThread.join(2000);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    terminateGracefully(process);
+                    return;
+                }
+
+                if (handle.isStopped() || closed.get()) {
+                    return;
+                }
+                attempt++;
+                String hint = handle.stderrHint();
+                log.warn(
+                        "DWS foreground bus exited unexpectedly: userId={} eventKey={} exitCode={} attempt={} hint={}",
+                        userId,
+                        eventKey,
+                        exitCode,
+                        attempt,
+                        hint);
+                if (attempt > MAX_RECONNECT_ATTEMPTS || isNonRetryableAuthError(hint)) {
+                    return;
+                }
+                try {
+                    Thread.sleep(5_000L * attempt);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+        });
+    }
+
+    private static void drainStreamQuietly(InputStream stream) {
+        byte[] buf = new byte[4096];
+        try (InputStream in = stream) {
+            while (in.read(buf) != -1) {
+                // Discard bus stdout
+            }
+        } catch (IOException ignored) {
+            // Stream closed on process exit
+        }
     }
 
     private void startListenProcess(String userId, String listenKind, ListenerHandle handle) {
@@ -1181,20 +1255,40 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         }
     }
 
+    @FunctionalInterface
+    private interface BusStarter {
+        void start(String primaryKind, ListenerHandle handle);
+    }
+
     private static final class UserListenerGroup {
         private final String userId;
         private final ReentrantLock lock = new ReentrantLock();
         private final ConcurrentHashMap<String, ListenerHandle> handles = new ConcurrentHashMap<>();
+        private ListenerHandle busHandle;
         private volatile String groupError = "";
 
         UserListenerGroup(String userId) {
             this.userId = userId;
         }
 
-        void reconcile(List<String> desiredKinds, ListenerStarter starter) {
+        void reconcile(List<String> desiredKinds, ListenerStarter starter, BusStarter busStarter) {
             lock.lock();
             try {
                 this.groupError = "";
+                if (desiredKinds.isEmpty()) {
+                    if (busHandle != null) {
+                        busHandle.stop();
+                        busHandle = null;
+                    }
+                } else if (busHandle == null
+                        || busHandle.isStopped()
+                        || (!busHandle.isAlive() && !busHandle.lastError.isBlank())) {
+                    if (busHandle != null) {
+                        busHandle.stop();
+                    }
+                    busHandle = new ListenerHandle("bus");
+                    busStarter.start(desiredKinds.get(0), busHandle);
+                }
                 for (String existingKind : List.copyOf(handles.keySet())) {
                     if (!desiredKinds.contains(existingKind)) {
                         ListenerHandle removed = handles.remove(existingKind);
@@ -1233,6 +1327,10 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         void stopAll() {
             lock.lock();
             try {
+                if (busHandle != null) {
+                    busHandle.stop();
+                    busHandle = null;
+                }
                 for (ListenerHandle handle : List.copyOf(handles.values())) {
                     handle.stop();
                 }
