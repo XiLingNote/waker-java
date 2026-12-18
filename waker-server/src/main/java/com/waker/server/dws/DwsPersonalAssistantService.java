@@ -491,7 +491,7 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
                     case "group" -> "all-group";
                     default -> "at-me";
                 };
-        List<String> args = List.of("event", "+listen-im", "--kind", dwsKind, "--flatten", "--format", "ndjson");
+        List<String> args = List.of("event", "+listen-im", "--kind", dwsKind, "--format", "ndjson");
         Thread.startVirtualThread(() -> {
             int attempt = 0;
             while (!closed.get() && !handle.isStopped()) {
@@ -524,8 +524,17 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
                     return;
                 }
                 attempt++;
+                String hint = handle.stderrHint();
+                log.warn(
+                        "DWS listener exited unexpectedly: userId={} kind={} exitCode={} attempt={} hint={}",
+                        userId,
+                        listenKind,
+                        exitCode,
+                        attempt,
+                        hint);
                 if (attempt > MAX_RECONNECT_ATTEMPTS) {
-                    handle.markError("钉钉监听进程异常退出（退出码 " + exitCode + "），请确认 DWS 登录态有效后重试");
+                    String suffix = (hint != null && !hint.isBlank()) ? "（" + hint + "）" : "，请确认 DWS 登录态有效后重试";
+                    handle.markError("钉钉监听进程异常退出（退出码 " + exitCode + "）" + suffix);
                     return;
                 }
                 handle.markError("监听中断（退出码 " + exitCode + "），正在第 " + attempt + " 次重连...");
@@ -545,10 +554,16 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
             while ((line = reader.readLine()) != null) {
                 if (line.contains("[event] ready")) {
                     handle.markReady();
-                } else if (line.toLowerCase(Locale.ROOT).contains("error")
-                        || line.contains("unauthenticated")
-                        || line.contains("token")) {
-                    handle.recordStderrHint(truncate(line.trim(), 200));
+                } else {
+                    String lower = line.toLowerCase(Locale.ROOT);
+                    if (lower.contains("error")
+                            || lower.contains("cause")
+                            || lower.contains("unauthenticated")
+                            || lower.contains("token")
+                            || lower.contains("unknown flag")
+                            || lower.contains("not logged in")) {
+                        handle.recordStderrHint(truncate(line.trim(), 200));
+                    }
                 }
             }
         } catch (IOException ignored) {
@@ -1109,6 +1124,7 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         private volatile Process process;
         private volatile boolean ready;
         private volatile String lastError = "";
+        private volatile String stderrHint = "";
 
         ListenerHandle(String kind) {
             this.kind = kind;
@@ -1129,9 +1145,14 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         }
 
         void recordStderrHint(String hint) {
+            this.stderrHint = hint == null ? "" : hint;
             if (this.lastError.isBlank()) {
-                this.lastError = hint;
+                this.lastError = this.stderrHint;
             }
+        }
+
+        String stderrHint() {
+            return stderrHint;
         }
 
         boolean isStopped() {

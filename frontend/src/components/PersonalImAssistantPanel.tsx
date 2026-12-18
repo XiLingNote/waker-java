@@ -135,7 +135,20 @@ export function PersonalImAssistantPanel({
   const [dwsChatPickerOpen, setDwsChatPickerOpen] = useState(false);
   const [dwsChatSearchInput, setDwsChatSearchInput] = useState('');
   const [dwsChatSearchSubmitted, setDwsChatSearchSubmitted] = useState('');
-  const [dwsChatNameMap, setDwsChatNameMap] = useState<Record<string, string>>({});
+  const [dwsChatNameMap, setDwsChatNameMap] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem('waker.dws.chatNames.v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === 'object') {
+          return parsed as Record<string, string>;
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
 
   // ---------- 个人飞书 Lark 状态 ----------
   const [larkLoginSession, setLarkLoginSession] = useState<LarkAuthSessionInfo | null>(null);
@@ -249,6 +262,13 @@ export function PersonalImAssistantPanel({
         if (chat.chat_id && chat.name && next[chat.chat_id] !== chat.name) {
           next[chat.chat_id] = chat.name;
           changed = true;
+        }
+      }
+      if (changed) {
+        try {
+          localStorage.setItem('waker.dws.chatNames.v1', JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
         }
       }
       return changed ? next : prev;
@@ -1286,7 +1306,15 @@ export function PersonalImAssistantPanel({
                                 type="button"
                                 onClick={() => {
                                   if (!selected && chat.name) {
-                                    setDwsChatNameMap((prev) => ({ ...prev, [chat.chat_id]: chat.name }));
+                                    setDwsChatNameMap((prev) => {
+                                      const next = { ...prev, [chat.chat_id]: chat.name };
+                                      try {
+                                        localStorage.setItem('waker.dws.chatNames.v1', JSON.stringify(next));
+                                      } catch {
+                                        // ignore storage quota errors
+                                      }
+                                      return next;
+                                    });
                                   }
                                   setDwsWatchChatIds((prev) =>
                                     selected
@@ -1955,7 +1983,15 @@ export function PersonalImAssistantPanel({
                                 type="button"
                                 onClick={() => {
                                   if (!selected && chat.name) {
-                                    setDwsChatNameMap((prev) => ({ ...prev, [chat.chat_id]: chat.name }));
+                                    setDwsChatNameMap((prev) => {
+                                      const next = { ...prev, [chat.chat_id]: chat.name };
+                                      try {
+                                        localStorage.setItem('waker.dws.chatNames.v1', JSON.stringify(next));
+                                      } catch {
+                                        // ignore storage quota errors
+                                      }
+                                      return next;
+                                    });
                                   }
                                   setDwsWatchChatIds((prev) =>
                                     selected
