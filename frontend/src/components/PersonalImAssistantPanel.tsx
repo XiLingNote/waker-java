@@ -102,6 +102,11 @@ export function PersonalImAssistantPanel({
   const [dwsExcludedText, setDwsExcludedText] = useState('');
   const [dwsMaxPerHour, setDwsMaxPerHour] = useState(20);
   const [dwsCooldownSec, setDwsCooldownSec] = useState(60);
+  const [dwsWatchChatIds, setDwsWatchChatIds] = useState('');
+  const [dwsForwardToUser, setDwsForwardToUser] = useState('');
+  const [dwsChatPickerOpen, setDwsChatPickerOpen] = useState(false);
+  const [dwsChatSearchInput, setDwsChatSearchInput] = useState('');
+  const [dwsChatSearchSubmitted, setDwsChatSearchSubmitted] = useState('');
 
   // ---------- 个人飞书 Lark 状态 ----------
   const [larkLoginSession, setLarkLoginSession] = useState<LarkAuthSessionInfo | null>(null);
@@ -182,6 +187,12 @@ export function PersonalImAssistantPanel({
     enabled: activePlatform === 'feishu' && chatPickerOpen,
   });
 
+  const dwsChatsQuery = useQuery({
+    queryKey: ['dws-chats', dwsChatSearchSubmitted],
+    queryFn: () => wakerApi.listDwsChats(dwsChatSearchSubmitted),
+    enabled: activePlatform === 'dingtalk' && dwsChatPickerOpen,
+  });
+
   // 同步个人钉钉配置表单
   useEffect(() => {
     const s = dwsSettingsQuery.data;
@@ -194,6 +205,8 @@ export function PersonalImAssistantPanel({
     setDwsExcludedText((s.excluded_senders ?? []).join(', '));
     setDwsMaxPerHour(s.max_replies_per_hour ?? 20);
     setDwsCooldownSec(s.conversation_cooldown_seconds ?? 60);
+    setDwsWatchChatIds(s.watch_chat_ids ?? '');
+    setDwsForwardToUser(s.forward_to_user ?? '');
   }, [dwsSettingsQuery.data]);
 
   // 同步个人飞书配置表单
@@ -315,6 +328,8 @@ export function PersonalImAssistantPanel({
         excluded_senders: parseCsvIdList(dwsExcludedText),
         max_replies_per_hour: dwsMaxPerHour,
         conversation_cooldown_seconds: dwsCooldownSec,
+        watch_chat_ids: dwsWatchChatIds,
+        forward_to_user: dwsForwardToUser,
       }),
     onSuccess: (saved) => {
       notify(saved.enabled ? '已保存并启动个人钉钉消息接管' : '已保存个人钉钉配置并停用接管');
@@ -1024,6 +1039,7 @@ export function PersonalImAssistantPanel({
                 >
                   <option value="draft">草稿审核模式（推荐，人工点发）</option>
                   <option value="auto">全自动模式（以本人身份直接回复）</option>
+                  <option value="forward">分析并私聊转发给我（不回原群）</option>
                 </select>
               </div>
 
@@ -1037,6 +1053,7 @@ export function PersonalImAssistantPanel({
                   <option value="direct">仅单聊私信</option>
                   <option value="at_me">仅群聊 @我</option>
                   <option value="both">单聊 + 群聊 @我</option>
+                  <option value="group">指定钉钉群监控</option>
                 </select>
               </div>
 
@@ -1057,8 +1074,123 @@ export function PersonalImAssistantPanel({
               </div>
             </div>
 
+            {dwsScope === 'group' && (
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[var(--text-muted)]">
+                    监控的钉钉群会话 ID（逗号分隔，仅监控这些群的消息）
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setDwsChatPickerOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--brand)]"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    {dwsChatPickerOpen ? '收起钉钉群列表' : '从钉钉选群'}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={dwsWatchChatIds}
+                  onChange={(e) => setDwsWatchChatIds(e.target.value)}
+                  placeholder="例如：cidxxxx1, cidxxxx2（点击右侧「从钉钉选群」自动填入）"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[11px] outline-none focus:border-[var(--brand)]"
+                />
+                {dwsChatPickerOpen && (
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={dwsChatSearchInput}
+                        onChange={(e) => setDwsChatSearchInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            setDwsChatSearchSubmitted(dwsChatSearchInput);
+                          }
+                        }}
+                        placeholder="搜索群名称或会话 ID..."
+                        className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[11px] outline-none focus:border-[var(--brand)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setDwsChatSearchSubmitted(dwsChatSearchInput)}
+                        className="inline-flex items-center gap-1 rounded-md bg-[var(--brand)] px-2.5 py-1.5 text-[11px] font-medium text-white"
+                      >
+                        <Search className="h-3 w-3" />
+                        查询
+                      </button>
+                    </div>
+                    {dwsChatsQuery.isFetching ? (
+                      <div className="py-2 text-[11px] text-[var(--text-muted)]">正在加载钉钉群列表...</div>
+                    ) : (dwsChatsQuery.data?.chats ?? []).length === 0 ? (
+                      <div className="py-2 text-[11px] text-[var(--text-muted)]">
+                        {dwsChatsQuery.data?.notice || '未查到可用钉钉群，请先完成个人钉钉授权登录'}
+                      </div>
+                    ) : (
+                      <div className="max-h-44 overflow-y-auto divide-y divide-[var(--border-subtle)]">
+                        {(dwsChatsQuery.data?.chats ?? []).map((chat) => {
+                          const selected = hasWatchChatId(dwsWatchChatIds, chat.chat_id);
+                          return (
+                            <div
+                              key={chat.chat_id}
+                              className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-medium text-[var(--text-primary)]">{chat.name}</div>
+                                <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                                  {chat.chat_id}
+                                  {chat.description ? ` · ${chat.description}` : ''}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDwsWatchChatIds((prev) =>
+                                    selected
+                                      ? removeWatchChatId(prev, chat.chat_id)
+                                      : addWatchChatId(prev, chat.chat_id),
+                                  )
+                                }
+                                className={`shrink-0 rounded-md px-2 py-1 text-[10px] font-medium ${
+                                  selected
+                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                    : 'border border-[var(--border-subtle)] hover:border-[var(--brand)]'
+                                }`}
+                              >
+                                {selected ? '已加入' : '加入监控'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {dwsMode === 'forward' && (
+              <div>
+                <label className="block mb-1 text-[var(--text-muted)]">
+                  私聊转发接收人（钉钉姓名，留空则自动发给当前授权登录的本人）
+                </label>
+                <input
+                  type="text"
+                  value={dwsForwardToUser}
+                  onChange={(e) => setDwsForwardToUser(e.target.value)}
+                  placeholder="留空默认发给自己；或填写指定接收人姓名（如：张三）"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-[var(--brand)]"
+                />
+              </div>
+            )}
+
             <div>
-              <label className="block mb-1 text-[var(--text-muted)]">自定义回复提示词 / 口吻规则</label>
+              <label className="block mb-1 text-[var(--text-muted)]">
+                {dwsMode === 'forward'
+                  ? '分析关注重点与过滤规则（AI 仅转发高价值信息）'
+                  : '自定义回复提示词 / 口吻规则'}
+              </label>
               <textarea
                 rows={2}
                 value={dwsCustomInstructions}
@@ -1569,8 +1701,123 @@ export function PersonalImAssistantPanel({
               </div>
             </div>
 
+            {dwsScope === 'group' && (
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[var(--text-muted)]">
+                    监控的钉钉群会话 ID（逗号分隔，仅监控这些群的消息）
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setDwsChatPickerOpen((v) => !v)}
+                    className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium hover:border-[var(--brand)]"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    {dwsChatPickerOpen ? '收起钉钉群列表' : '从钉钉选群'}
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={dwsWatchChatIds}
+                  onChange={(e) => setDwsWatchChatIds(e.target.value)}
+                  placeholder="例如：cidxxxx1, cidxxxx2（点击右侧「从钉钉选群」自动填入）"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[11px] outline-none focus:border-[var(--brand)]"
+                />
+                {dwsChatPickerOpen && (
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={dwsChatSearchInput}
+                        onChange={(e) => setDwsChatSearchInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            setDwsChatSearchSubmitted(dwsChatSearchInput);
+                          }
+                        }}
+                        placeholder="搜索群名称或会话 ID..."
+                        className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[11px] outline-none focus:border-[var(--brand)]"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setDwsChatSearchSubmitted(dwsChatSearchInput)}
+                        className="inline-flex items-center gap-1 rounded-md bg-[var(--brand)] px-2.5 py-1.5 text-[11px] font-medium text-white"
+                      >
+                        <Search className="h-3 w-3" />
+                        查询
+                      </button>
+                    </div>
+                    {dwsChatsQuery.isFetching ? (
+                      <div className="py-2 text-[11px] text-[var(--text-muted)]">正在加载钉钉群列表...</div>
+                    ) : (dwsChatsQuery.data?.chats ?? []).length === 0 ? (
+                      <div className="py-2 text-[11px] text-[var(--text-muted)]">
+                        {dwsChatsQuery.data?.notice || '未查到可用钉钉群，请先完成个人钉钉授权登录'}
+                      </div>
+                    ) : (
+                      <div className="max-h-44 overflow-y-auto divide-y divide-[var(--border-subtle)]">
+                        {(dwsChatsQuery.data?.chats ?? []).map((chat) => {
+                          const selected = hasWatchChatId(dwsWatchChatIds, chat.chat_id);
+                          return (
+                            <div
+                              key={chat.chat_id}
+                              className="flex items-center justify-between gap-2 py-1.5 text-[11px]"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-medium text-[var(--text-primary)]">{chat.name}</div>
+                                <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                                  {chat.chat_id}
+                                  {chat.description ? ` · ${chat.description}` : ''}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDwsWatchChatIds((prev) =>
+                                    selected
+                                      ? removeWatchChatId(prev, chat.chat_id)
+                                      : addWatchChatId(prev, chat.chat_id),
+                                  )
+                                }
+                                className={`shrink-0 rounded-md px-2 py-1 text-[10px] font-medium ${
+                                  selected
+                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                    : 'border border-[var(--border-subtle)] hover:border-[var(--brand)]'
+                                }`}
+                              >
+                                {selected ? '已加入' : '加入监控'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {dwsMode === 'forward' && (
+              <div>
+                <label className="block mb-1 text-[var(--text-muted)]">
+                  私聊转发接收人（钉钉姓名，留空则自动发给当前授权登录的本人）
+                </label>
+                <input
+                  type="text"
+                  value={dwsForwardToUser}
+                  onChange={(e) => setDwsForwardToUser(e.target.value)}
+                  placeholder="留空默认发给自己；或填写指定接收人姓名（如：张三）"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 outline-none focus:border-[var(--brand)]"
+                />
+              </div>
+            )}
+
             <div>
-              <label className="block mb-1 text-[var(--text-muted)]">自定义回复提示词 / 口吻规则</label>
+              <label className="block mb-1 text-[var(--text-muted)]">
+                {dwsMode === 'forward'
+                  ? '分析关注重点与过滤规则（AI 仅转发高价值信息）'
+                  : '自定义回复提示词 / 口吻规则'}
+              </label>
               <textarea
                 rows={2}
                 value={larkCustomPrompt}

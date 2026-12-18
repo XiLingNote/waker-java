@@ -19,7 +19,8 @@ public class JdbcDwsAutoReplySettingsRepository implements DwsAutoReplySettingsR
     private static final String SELECT_COLUMNS =
             """
             SELECT user_id, enabled, mode, scope, employee_id, custom_instructions, excluded_senders_json,
-                   max_replies_per_hour, conversation_cooldown_seconds, version, created_at, updated_at
+                   max_replies_per_hour, conversation_cooldown_seconds, watch_chat_ids, forward_to_user,
+                   version, created_at, updated_at
             FROM dws_auto_reply_settings
             """;
 
@@ -50,6 +51,7 @@ public class JdbcDwsAutoReplySettingsRepository implements DwsAutoReplySettingsR
                 UPDATE dws_auto_reply_settings
                 SET enabled = ?, mode = ?, scope = ?, employee_id = ?, custom_instructions = ?,
                     excluded_senders_json = ?, max_replies_per_hour = ?, conversation_cooldown_seconds = ?,
+                    watch_chat_ids = ?, forward_to_user = ?,
                     version = version + 1, updated_at = ?
                 WHERE user_id = ?
                 """,
@@ -61,6 +63,8 @@ public class JdbcDwsAutoReplySettingsRepository implements DwsAutoReplySettingsR
                 excludedJson,
                 s.maxRepliesPerHour(),
                 s.conversationCooldownSeconds(),
+                s.watchChatIds(),
+                s.forwardToUser(),
                 now,
                 s.userId());
         if (updated == 0) {
@@ -69,8 +73,9 @@ public class JdbcDwsAutoReplySettingsRepository implements DwsAutoReplySettingsR
                         """
                         INSERT INTO dws_auto_reply_settings (
                             user_id, enabled, mode, scope, employee_id, custom_instructions, excluded_senders_json,
-                            max_replies_per_hour, conversation_cooldown_seconds, version, created_at, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                            max_replies_per_hour, conversation_cooldown_seconds, watch_chat_ids, forward_to_user,
+                            version, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                         """,
                         s.userId(),
                         s.enabled(),
@@ -81,6 +86,8 @@ public class JdbcDwsAutoReplySettingsRepository implements DwsAutoReplySettingsR
                         excludedJson,
                         s.maxRepliesPerHour(),
                         s.conversationCooldownSeconds(),
+                        s.watchChatIds(),
+                        s.forwardToUser(),
                         now,
                         now);
             } catch (DuplicateKeyException race) {
@@ -113,6 +120,8 @@ public class JdbcDwsAutoReplySettingsRepository implements DwsAutoReplySettingsR
                 excluded,
                 rs.getInt("max_replies_per_hour"),
                 rs.getInt("conversation_cooldown_seconds"),
+                rs.getString("watch_chat_ids"),
+                rs.getString("forward_to_user"),
                 rs.getLong("version"),
                 rs.getTimestamp("created_at").toInstant(),
                 rs.getTimestamp("updated_at").toInstant());

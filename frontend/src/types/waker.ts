@@ -1130,8 +1130,8 @@ export interface DwsDeviceLoginSnapshot {
   expires_at: string;
 }
 
-export type DwsAutoReplyMode = 'draft' | 'auto';
-export type DwsAutoReplyScope = 'direct' | 'at_me' | 'both';
+export type DwsAutoReplyMode = 'draft' | 'auto' | 'forward';
+export type DwsAutoReplyScope = 'direct' | 'at_me' | 'both' | 'group';
 
 export interface DwsAutoReplySettings {
   user_id: string;
@@ -1143,6 +1143,8 @@ export interface DwsAutoReplySettings {
   excluded_senders: string[];
   max_replies_per_hour: number;
   conversation_cooldown_seconds: number;
+  watch_chat_ids?: string;
+  forward_to_user?: string;
   version: number;
   updated_at: string;
   listener_running: boolean;
@@ -1160,6 +1162,8 @@ export interface UpdateDwsAutoReplySettingsPayload {
   excluded_senders?: string[];
   max_replies_per_hour?: number;
   conversation_cooldown_seconds?: number;
+  watch_chat_ids?: string;
+  forward_to_user?: string;
 }
 
 export interface DwsAutoReplyLogItem {

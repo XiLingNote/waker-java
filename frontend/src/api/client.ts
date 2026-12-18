@@ -1246,6 +1246,12 @@ export const wakerApi = {
     apiRequest<DwsAutoReplyLogItem>(`/api/dws/auto-reply/logs/${encodeURIComponent(logId)}/discard`, {
       method: 'POST',
     }),
+  listDwsChats: (q?: string) => {
+    const params = new URLSearchParams();
+    if (q && q.trim()) params.set('q', q.trim());
+    const qs = params.toString();
+    return apiRequest<LarkChatListResponse>(`/api/dws/chats${qs ? `?${qs}` : ''}`);
+  },
 
   // 个人飞书（Lark CLI）自助授权与消息接管
   getLarkStatus: () => apiRequest<LarkStatusInfo>('/api/lark/status'),

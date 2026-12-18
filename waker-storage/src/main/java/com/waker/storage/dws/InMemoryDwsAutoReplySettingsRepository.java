@@ -36,6 +36,8 @@ public final class InMemoryDwsAutoReplySettingsRepository implements DwsAutoRepl
                     s.excludedSenders(),
                     s.maxRepliesPerHour(),
                     s.conversationCooldownSeconds(),
+                    s.watchChatIds(),
+                    s.forwardToUser(),
                     existing == null ? 1L : existing.version() + 1,
                     existing == null ? now : existing.createdAt(),
                     now);

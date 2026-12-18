@@ -75,6 +75,10 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
 
     public record RuntimeState(boolean running, String state, List<String> activeKinds, String lastError) {}
 
+    public record ChatSummary(String chatId, String name, String chatMode, String description) {}
+
+    public record ChatListResult(List<ChatSummary> chats, String notice) {}
+
     private final DwsAutoReplySettingsRepository settingsRepo;
     private final DwsAutoReplyLogRepository logRepo;
     private final DwsCliExecutor cliExecutor;
@@ -84,6 +88,7 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
 
     private final ConcurrentHashMap<String, UserListenerGroup> listeners = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RateLimiterState> rateLimiters = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> selfRecipientByUser = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     public DwsPersonalAssistantService(
@@ -160,6 +165,8 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
                     current.excludedSenders(),
                     current.maxRepliesPerHour(),
                     current.conversationCooldownSeconds(),
+                    current.watchChatIds(),
+                    current.forwardToUser(),
                     current.version(),
                     current.createdAt(),
                     clock.instant()));
@@ -182,6 +189,8 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
                     current.excludedSenders(),
                     current.maxRepliesPerHour(),
                     current.conversationCooldownSeconds(),
+                    current.watchChatIds(),
+                    current.forwardToUser(),
                     current.version(),
                     current.createdAt(),
                     clock.instant()));
@@ -302,6 +311,9 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         if (!settings.enabled()) {
             return Optional.empty();
         }
+        if ("group".equals(event.listenKind()) && !isWatchedGroup(settings.watchChatIdList(), event.conversationId())) {
+            return Optional.empty();
+        }
         Instant now = clock.instant();
         String logId = "dwsr_" + UUID.randomUUID().toString().replace("-", "").substring(0, 14);
 
@@ -378,19 +390,26 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         }
 
         String trimmedReply = generated == null ? "" : generated.trim();
-        if (trimmedReply.isEmpty() || "[SKIP]".equalsIgnoreCase(trimmedReply)) {
+        if (trimmedReply.isEmpty()
+                || "[SKIP]".equalsIgnoreCase(trimmedReply)
+                || "[IGNORE]".equalsIgnoreCase(trimmedReply)) {
             logRepo.transition(
                     logId,
                     userId,
                     DwsAutoReplyLogRecord.STATUS_SENDING,
                     DwsAutoReplyLogRecord.STATUS_SKIPPED,
                     "",
-                    "模型判断该消息无需回复",
+                    settings.isForwardMode() ? "模型判断该消息无需关注" : "模型判断该消息无需回复",
                     clock.instant());
             return logRepo.findByIdAndUser(logId, userId);
         }
 
-        // 5. Draft mode vs Auto-send mode
+        // 5. Forward mode: analyze and forward privately without replying in the source group
+        if (settings.isForwardMode()) {
+            return forwardAnalysisToUser(userId, settings, event, trimmedReply, logId);
+        }
+
+        // 6. Draft mode vs Auto-send mode
         if (!settings.autoSend()) {
             logRepo.transition(
                     logId,
@@ -445,11 +464,19 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         if (settings.listensAtMe()) {
             targetKinds.add("at_me");
         }
+        if (settings.listensGroup() && !settings.watchChatIdList().isEmpty()) {
+            targetKinds.add("group");
+        }
         group.reconcile(targetKinds, (kind, handle) -> startListenProcess(userId, kind, handle));
     }
 
     private void startListenProcess(String userId, String listenKind, ListenerHandle handle) {
-        String dwsKind = "direct".equals(listenKind) ? "all-direct" : "at-me";
+        String dwsKind =
+                switch (listenKind) {
+                    case "direct" -> "all-direct";
+                    case "group" -> "all-group";
+                    default -> "at-me";
+                };
         List<String> args = List.of("event", "+listen-im", "--kind", dwsKind, "--flatten", "--format", "ndjson");
         Thread.startVirtualThread(() -> {
             int attempt = 0;
@@ -576,6 +603,180 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         return cliExecutor.exec(userId, args, SEND_TIMEOUT);
     }
 
+    private Optional<DwsAutoReplyLogRecord> forwardAnalysisToUser(
+            String userId,
+            DwsAutoReplySettingsRecord settings,
+            IncomingImEvent event,
+            String analysisText,
+            String logId) {
+        String target = resolveForwardTarget(userId, settings.forwardToUser());
+        if (target.isBlank()) {
+            logRepo.transition(
+                    logId,
+                    userId,
+                    DwsAutoReplyLogRecord.STATUS_SENDING,
+                    DwsAutoReplyLogRecord.STATUS_FAILED,
+                    analysisText,
+                    "未配置转发接收人且无法自动识别当前钉钉账号姓名",
+                    clock.instant());
+            return logRepo.findByIdAndUser(logId, userId);
+        }
+        String dmContent = formatForwardMessage(event, analysisText);
+        DwsCliExecutor.CommandOutcome outcome = sendDmViaDws(userId, target, dmContent);
+        if (outcome.isSuccess()) {
+            logRepo.transition(
+                    logId,
+                    userId,
+                    DwsAutoReplyLogRecord.STATUS_SENDING,
+                    DwsAutoReplyLogRecord.STATUS_SENT,
+                    analysisText,
+                    "已分析并私聊转发给 " + target,
+                    clock.instant());
+        } else {
+            logRepo.transition(
+                    logId,
+                    userId,
+                    DwsAutoReplyLogRecord.STATUS_SENDING,
+                    DwsAutoReplyLogRecord.STATUS_FAILED,
+                    analysisText,
+                    sanitizeError(outcome),
+                    clock.instant());
+        }
+        return logRepo.findByIdAndUser(logId, userId);
+    }
+
+    DwsCliExecutor.CommandOutcome sendDmViaDws(String userId, String targetNameOrId, String content) {
+        List<String> args = List.of(
+                "chat", "+dm", "--to", targetNameOrId.trim(), "--content", content, "--yes", "--format", "json");
+        return cliExecutor.exec(userId, args, SEND_TIMEOUT);
+    }
+
+    public ChatListResult listChats(String userId, String query) {
+        if (!cliExecutor.isAvailable()) {
+            return new ChatListResult(List.of(), "未检测到 dws 命令行工具，请手动填写群会话 ID");
+        }
+        DwsCliExecutor.CommandOutcome outcome =
+                cliExecutor.exec(userId, List.of("chat", "+my-groups", "--page-all", "--format", "json"), SEND_TIMEOUT);
+        if (!outcome.isSuccess()) {
+            return new ChatListResult(List.of(), "获取钉钉群列表失败: " + sanitizeError(outcome));
+        }
+        List<ChatSummary> chats = parseChatGroupsOutput(outcome.stdout(), query);
+        String notice = chats.isEmpty() ? "未找到匹配的钉钉群，请确认已授权登录个人钉钉或手动输入群会话 ID" : "";
+        return new ChatListResult(chats, notice);
+    }
+
+    static List<ChatSummary> parseChatGroupsOutput(String stdout, String query) {
+        if (stdout == null || stdout.isBlank()) {
+            return List.of();
+        }
+        try {
+            JsonNode root = JsonUtils.mapper().readTree(stdout.trim());
+            JsonNode items = root;
+            if (root != null && root.isObject()) {
+                for (String key : List.of("items", "groups", "list", "data")) {
+                    if (root.has(key) && root.get(key).isArray()) {
+                        items = root.get(key);
+                        break;
+                    }
+                }
+            }
+            if (items == null || !items.isArray()) {
+                return List.of();
+            }
+            String lowerQuery = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+            List<ChatSummary> result = new ArrayList<>();
+            for (JsonNode item : items) {
+                if (!item.isObject()) {
+                    continue;
+                }
+                String chatId = firstNonBlank(item, "openConversationId", "conversationId", "chatId", "id", "会话id");
+                String name = firstNonBlank(item, "name", "title", "名称");
+                if (chatId.isBlank()) {
+                    continue;
+                }
+                if (name.isBlank()) {
+                    name = chatId;
+                }
+                String type = firstNonBlank(item, "groupType", "conversationType", "type", "类型");
+                String memberCount = firstNonBlank(item, "memberCount", "人数");
+                String desc = memberCount.isBlank() ? "" : memberCount + " 人";
+                if (!lowerQuery.isEmpty()
+                        && !name.toLowerCase(Locale.ROOT).contains(lowerQuery)
+                        && !chatId.toLowerCase(Locale.ROOT).contains(lowerQuery)) {
+                    continue;
+                }
+                result.add(new ChatSummary(chatId, name, type.isBlank() ? "group" : type, desc));
+            }
+            return result;
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private String resolveForwardTarget(String userId, String configuredTarget) {
+        if (configuredTarget != null && !configuredTarget.isBlank()) {
+            return configuredTarget.trim();
+        }
+        String cached = selfRecipientByUser.get(userId);
+        if (cached != null && !cached.isBlank()) {
+            return cached;
+        }
+        DwsCliExecutor.CommandOutcome outcome =
+                cliExecutor.exec(userId, List.of("contact", "+me", "--format", "json"), SEND_TIMEOUT);
+        if (outcome.isSuccess() && outcome.stdout() != null && !outcome.stdout().isBlank()) {
+            try {
+                JsonNode node = JsonUtils.mapper().readTree(outcome.stdout().trim());
+                JsonNode target = node.has("data") && node.get("data").isObject() ? node.get("data") : node;
+                String name = firstNonBlank(target, "name", "userName", "nick");
+                if (!name.isBlank()) {
+                    selfRecipientByUser.put(userId, name);
+                    return name;
+                }
+            } catch (Exception ignored) {
+                // Fall back to empty string
+            }
+        }
+        return "";
+    }
+
+    private static String formatForwardMessage(IncomingImEvent event, String analysisText) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("**[群情监控分析]**\n");
+        if (!event.conversationId().isBlank()) {
+            sb.append("- **群会话**: `").append(event.conversationId()).append("`\n");
+        }
+        sb.append("- **发送人**: ").append(event.senderName()).append("\n");
+        sb.append("- **分析结论**:\n").append(analysisText).append("\n\n");
+        sb.append("> 原文摘要: ").append(truncate(event.content(), 300));
+        return sb.toString();
+    }
+
+    private static boolean isWatchedGroup(List<String> watchChatIds, String conversationId) {
+        if (watchChatIds == null || watchChatIds.isEmpty() || conversationId == null || conversationId.isBlank()) {
+            return false;
+        }
+        String target = conversationId.trim();
+        for (String watched : watchChatIds) {
+            if (watched.trim().equals(target)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String firstNonBlank(JsonNode node, String... keys) {
+        for (String key : keys) {
+            JsonNode v = node.get(key);
+            if (v != null && !v.isNull()) {
+                String text = v.isTextual() ? v.asText().trim() : v.asText("").trim();
+                if (!text.isBlank()) {
+                    return text;
+                }
+            }
+        }
+        return "";
+    }
+
     static Optional<IncomingImEvent> parseIncomingEvent(String listenKind, String ndjsonLine) {
         if (ndjsonLine == null || ndjsonLine.isBlank()) {
             return Optional.empty();
@@ -672,11 +873,19 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
             Model model = modelFactory.createModel(modelName);
 
             StringBuilder sys = new StringBuilder();
-            sys.append("你正在作为员工本人的钉钉个人助理代为起草/回复钉钉消息。\n");
-            sys.append("要求：\n");
-            sys.append("1. 使用简体中文，语气自然、礼貌、简洁干练，直接给出回复正文，不要加任何“回复如下：”之类的前缀。\n");
-            sys.append("2. 严禁虚构承诺、价格、排期或未核实的数据；拿不准的事项请礼貌说明稍后由本人确认。\n");
-            sys.append("3. 如果对方发来的是无需回复的纯通知、表情、无意义刷屏或系统广播，请仅输出 [SKIP]。\n");
+            if (settings.isForwardMode()) {
+                sys.append("你正在作为员工的钉钉群情分析专员，实时监控指定钉钉群聊消息并向老板/员工汇报高价值信息。\n");
+                sys.append("要求：\n");
+                sys.append("1. 使用简体中文，直接输出简洁的分析要点与建议动作（控制在 300 字以内），不要加“分析如下：”等冗余前缀。\n");
+                sys.append("2. 严格区分信息价值：若消息仅是日常寒暄、表情包、收到/好的等无实质内容，或与关注重点无关，请仅输出 [SKIP]。\n");
+                sys.append("3. 严禁编造未在原文中出现的事实、数字或排期。\n");
+            } else {
+                sys.append("你正在作为员工本人的钉钉个人助理代为起草/回复钉钉消息。\n");
+                sys.append("要求：\n");
+                sys.append("1. 使用简体中文，语气自然、礼貌、简洁干练，直接给出回复正文，不要加任何“回复如下：”之类的前缀。\n");
+                sys.append("2. 严禁虚构承诺、价格、排期或未核实的数据；拿不准的事项请礼貌说明稍后由本人确认。\n");
+                sys.append("3. 如果对方发来的是无需回复的纯通知、表情、无意义刷屏或系统广播，请仅输出 [SKIP]。\n");
+            }
             if (employee != null
                     && employee.systemPrompt() != null
                     && !employee.systemPrompt().isBlank()) {
@@ -693,11 +902,14 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
                         .append("\n");
             }
 
+            String sceneLabel =
+                    switch (event.listenKind()) {
+                        case "direct" -> "单聊消息";
+                        case "group" -> "指定监控群消息";
+                        default -> "群聊 @我 消息";
+                    };
             StringBuilder userPrompt = new StringBuilder();
-            userPrompt
-                    .append("消息场景：")
-                    .append("direct".equals(event.listenKind()) ? "单聊消息" : "群聊 @我 消息")
-                    .append("\n");
+            userPrompt.append("消息场景：").append(sceneLabel).append("\n");
             userPrompt.append("发送人：").append(event.senderName()).append("\n");
             if (!event.quotedContent().isBlank()) {
                 userPrompt
