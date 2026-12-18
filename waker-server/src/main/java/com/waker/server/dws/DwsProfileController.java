@@ -162,6 +162,8 @@ public final class DwsProfileController {
                                 current.excludedSenders(),
                                 current.maxRepliesPerHour(),
                                 current.conversationCooldownSeconds(),
+                                current.watchChatIds(),
+                                current.forwardToUser(),
                                 current.version(),
                                 current.createdAt(),
                                 Instant.now()));
@@ -207,6 +209,8 @@ public final class DwsProfileController {
                 request != null && request.conversationCooldownSeconds() != null
                         ? request.conversationCooldownSeconds()
                         : current.conversationCooldownSeconds(),
+                request != null && request.watchChatIds() != null ? request.watchChatIds() : current.watchChatIds(),
+                request != null && request.forwardToUser() != null ? request.forwardToUser() : current.forwardToUser(),
                 current.version(),
                 current.createdAt(),
                 Instant.now());
@@ -275,6 +279,30 @@ public final class DwsProfileController {
         return toLogDto(updated);
     }
 
+    @GetMapping("/chats")
+    public Map<String, Object> listChats(@RequestParam(name = "q", required = false) String query) {
+        AuthenticatedUser user = AuthContext.requireCurrent();
+        if (assistantService == null) {
+            throw new WakerException(ErrorCode.SERVICE_UNAVAILABLE, "DWS personal assistant service is unavailable");
+        }
+        DwsPersonalAssistantService.ChatListResult result = assistantService.listChats(user.userId(), query);
+        List<Map<String, Object>> chats = result.chats().stream()
+                .map(c -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("chat_id", c.chatId());
+                    m.put("name", c.name());
+                    m.put("chat_mode", c.chatMode());
+                    m.put("description", c.description());
+                    return m;
+                })
+                .toList();
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("chats", chats);
+        resp.put("total", chats.size());
+        resp.put("notice", result.notice());
+        return resp;
+    }
+
     private static Map<String, Object> toLoginResponse(DwsDeviceLoginManager.LoginSnapshot snap) {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("session_id", snap.sessionId());
@@ -307,6 +335,8 @@ public final class DwsProfileController {
         map.put("excluded_senders", s.excludedSenders());
         map.put("max_replies_per_hour", s.maxRepliesPerHour());
         map.put("conversation_cooldown_seconds", s.conversationCooldownSeconds());
+        map.put("watch_chat_ids", s.watchChatIds());
+        map.put("forward_to_user", s.forwardToUser());
         map.put("version", s.version());
         map.put("updated_at", s.updatedAt());
         map.put("listener_running", runtime.running());
@@ -361,5 +391,7 @@ public final class DwsProfileController {
             @JsonProperty("excluded_senders") @JsonAlias("excludedSenders") List<String> excludedSenders,
             @JsonProperty("max_replies_per_hour") @JsonAlias("maxRepliesPerHour") Integer maxRepliesPerHour,
             @JsonProperty("conversation_cooldown_seconds") @JsonAlias("conversationCooldownSeconds")
-                    Integer conversationCooldownSeconds) {}
+                    Integer conversationCooldownSeconds,
+            @JsonProperty("watch_chat_ids") @JsonAlias("watchChatIds") String watchChatIds,
+            @JsonProperty("forward_to_user") @JsonAlias("forwardToUser") String forwardToUser) {}
 }

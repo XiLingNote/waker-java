@@ -60,8 +60,8 @@ class FlywaySchemaMigrationTest {
                 .load();
         MigrateResult result = flyway.migrate();
 
-        assertEquals(9, result.migrationsExecuted);
-        assertEquals("009", result.targetSchemaVersion);
+        assertEquals(10, result.migrationsExecuted);
+        assertEquals("010", result.targetSchemaVersion);
 
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
         List<String> actualTables = jdbc.queryForList(

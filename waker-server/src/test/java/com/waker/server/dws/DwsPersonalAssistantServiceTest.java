@@ -193,6 +193,78 @@ class DwsPersonalAssistantServiceTest {
         assertFalse(unauth.authenticated());
     }
 
+    @Test
+    void groupMonitorFiltersWatchChatIdsAndForwardsAnalysisViaDm() {
+        var settingsRepo = new InMemoryDwsAutoReplySettingsRepository();
+        var logRepo = new InMemoryDwsAutoReplyLogRepository();
+        var cli = new RecordingDwsCliExecutor();
+        DwsPersonalAssistantService.ReplyGenerator gen =
+                (userId, settings, employee, event) -> "核心要点：生产环境接口 P99 延迟升高，需尽快排查。";
+
+        try (var service = new DwsPersonalAssistantService(settingsRepo, logRepo, cli, null, gen, Clock.systemUTC())) {
+            service.updateSettings(
+                    "u1",
+                    new DwsAutoReplySettingsRecord(
+                            "u1",
+                            true,
+                            DwsAutoReplySettingsRecord.MODE_FORWARD,
+                            DwsAutoReplySettingsRecord.SCOPE_GROUP,
+                            null,
+                            "只关注线上故障告警",
+                            List.of(),
+                            20,
+                            0,
+                            "cid_ops_alert,cid_release",
+                            "张三",
+                            0L,
+                            Instant.now(),
+                            Instant.now()));
+
+            // 1. Unwatched group should be silently ignored without invoking LLM or DWS
+            String unwatchedLine =
+                    "{\"type\":\"message\",\"event_id\":\"ev-unwatched\",\"conversation_id\":\"cid_random\",\"sender_open_dingtalk_id\":\"ou_1\",\"sender\":\"李四\",\"content\":\"中午吃什么\"}";
+            assertTrue(service.handleIncomingNdjsonLine("u1", "group", unwatchedLine)
+                    .isEmpty());
+            assertTrue(cli.executedArgs.isEmpty());
+
+            // 2. Watched group should analyze and forward via dws chat +dm to 张三 (not replying to group)
+            String watchedLine =
+                    "{\"type\":\"message\",\"event_id\":\"ev-watched\",\"conversation_id\":\"cid_ops_alert\",\"sender_open_dingtalk_id\":\"ou_2\",\"sender\":\"王五\",\"content\":\"报警：API 延迟超过 2 秒\"}";
+            var forwarded =
+                    service.handleIncomingNdjsonLine("u1", "group", watchedLine).orElseThrow();
+            assertEquals(DwsAutoReplyLogRecord.STATUS_SENT, forwarded.status());
+            assertTrue(forwarded.detail().contains("私聊转发给 张三"));
+            assertEquals(1, cli.executedArgs.size());
+            List<String> cmd = cli.executedArgs.get(0);
+            assertEquals("chat", cmd.get(0));
+            assertEquals("+dm", cmd.get(1));
+            assertTrue(cmd.contains("--to"));
+            assertTrue(cmd.contains("张三"));
+            assertFalse(cmd.contains("--group"));
+        }
+    }
+
+    @Test
+    void parseChatGroupsOutputExtractsAndFiltersGroups() {
+        String json =
+                """
+                {
+                  "items": [
+                    {"openConversationId": "cid_1", "name": "研发告警群", "groupType": "group", "memberCount": 18},
+                    {"openConversationId": "cid_2", "name": "产品讨论群", "groupType": "group", "memberCount": 12}
+                  ]
+                }
+                """;
+        var all = DwsPersonalAssistantService.parseChatGroupsOutput(json, "");
+        assertEquals(2, all.size());
+        assertEquals("cid_1", all.get(0).chatId());
+        assertEquals("研发告警群", all.get(0).name());
+
+        var filtered = DwsPersonalAssistantService.parseChatGroupsOutput(json, "告警");
+        assertEquals(1, filtered.size());
+        assertEquals("cid_1", filtered.get(0).chatId());
+    }
+
     private static final class RecordingDwsCliExecutor implements DwsCliExecutor {
         final List<List<String>> executedArgs = new CopyOnWriteArrayList<>();
 
