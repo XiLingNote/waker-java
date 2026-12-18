@@ -1075,6 +1075,7 @@ export function PersonalImAssistantPanel({
                   <option value="draft">草稿审核模式（推荐，人工点发）</option>
                   <option value="auto">全自动模式（以本人身份直接回复）</option>
                   <option value="forward">分析并私聊转发给我（不回原群）</option>
+                  <option value="ok_forward">回复 OK 表情并私聊转发给我</option>
                 </select>
               </div>
 
@@ -1247,7 +1248,7 @@ export function PersonalImAssistantPanel({
               </div>
             )}
 
-            {dwsMode === 'forward' && (
+            {(dwsMode === 'forward' || dwsMode === 'ok_forward') && (
               <div>
                 <label className="block mb-1 text-[var(--text-muted)]">
                   私聊转发接收人（钉钉姓名，留空则自动发给当前授权登录的本人）
@@ -1264,7 +1265,7 @@ export function PersonalImAssistantPanel({
 
             <div>
               <label className="block mb-1 text-[var(--text-muted)]">
-                {dwsMode === 'forward'
+                {dwsMode === 'forward' || dwsMode === 'ok_forward'
                   ? '分析关注重点与过滤规则（AI 仅转发高价值信息）'
                   : '自定义回复提示词 / 口吻规则'}
               </label>
@@ -1916,7 +1917,7 @@ export function PersonalImAssistantPanel({
               </div>
             )}
 
-            {dwsMode === 'forward' && (
+            {(dwsMode === 'forward' || dwsMode === 'ok_forward') && (
               <div>
                 <label className="block mb-1 text-[var(--text-muted)]">
                   私聊转发接收人（钉钉姓名，留空则自动发给当前授权登录的本人）
@@ -1933,7 +1934,7 @@ export function PersonalImAssistantPanel({
 
             <div>
               <label className="block mb-1 text-[var(--text-muted)]">
-                {dwsMode === 'forward'
+                {dwsMode === 'forward' || dwsMode === 'ok_forward'
                   ? '分析关注重点与过滤规则（AI 仅转发高价值信息）'
                   : '自定义回复提示词 / 口吻规则'}
               </label>

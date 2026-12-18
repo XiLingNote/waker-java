@@ -32,6 +32,7 @@ public record DwsAutoReplySettingsRecord(
     public static final String MODE_DRAFT = "draft";
     public static final String MODE_AUTO = "auto";
     public static final String MODE_FORWARD = "forward";
+    public static final String MODE_OK_FORWARD = "ok_forward";
     public static final String SCOPE_DIRECT = "direct";
     public static final String SCOPE_AT_ME = "at_me";
     public static final String SCOPE_BOTH = "both";
@@ -41,7 +42,7 @@ public record DwsAutoReplySettingsRecord(
     public static final int MAX_EXCLUDED_SENDERS = 100;
     public static final int MAX_FORWARD_TO_USER_CHARS = 160;
 
-    private static final Set<String> MODES = Set.of(MODE_DRAFT, MODE_AUTO, MODE_FORWARD);
+    private static final Set<String> MODES = Set.of(MODE_DRAFT, MODE_AUTO, MODE_FORWARD, MODE_OK_FORWARD);
     private static final Set<String> SCOPES = Set.of(SCOPE_DIRECT, SCOPE_AT_ME, SCOPE_BOTH, SCOPE_GROUP);
 
     public DwsAutoReplySettingsRecord {
@@ -135,7 +136,11 @@ public record DwsAutoReplySettingsRecord(
     }
 
     public boolean isForwardMode() {
-        return MODE_FORWARD.equals(mode);
+        return MODE_FORWARD.equals(mode) || MODE_OK_FORWARD.equals(mode);
+    }
+
+    public boolean isOkForwardMode() {
+        return MODE_OK_FORWARD.equals(mode);
     }
 
     private static String normalizeCsv(String raw) {

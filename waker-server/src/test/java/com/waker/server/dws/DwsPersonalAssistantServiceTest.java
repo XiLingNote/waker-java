@@ -265,6 +265,54 @@ class DwsPersonalAssistantServiceTest {
         assertEquals("cid_1", filtered.get(0).chatId());
     }
 
+    @Test
+    void okForwardModeAddsOkEmojiAndForwardsAnalysisViaDm() {
+        var settingsRepo = new InMemoryDwsAutoReplySettingsRepository();
+        var logRepo = new InMemoryDwsAutoReplyLogRepository();
+        var cli = new RecordingDwsCliExecutor();
+        DwsPersonalAssistantService.ReplyGenerator gen = (userId, settings, employee, event) -> "重点提醒：发布窗口已确认今晚 22:00。";
+
+        try (var service = new DwsPersonalAssistantService(settingsRepo, logRepo, cli, null, gen, Clock.systemUTC())) {
+            service.updateSettings(
+                    "u1",
+                    new DwsAutoReplySettingsRecord(
+                            "u1",
+                            true,
+                            DwsAutoReplySettingsRecord.MODE_OK_FORWARD,
+                            DwsAutoReplySettingsRecord.SCOPE_GROUP,
+                            null,
+                            "关注发布变更通知",
+                            List.of(),
+                            20,
+                            0,
+                            "cid_release",
+                            "张三",
+                            0L,
+                            Instant.now(),
+                            Instant.now()));
+
+            String watchedLine =
+                    "{\"type\":\"message\",\"event_id\":\"ev-ok-1\",\"message_id\":\"msg_ok_123\",\"conversation_id\":\"cid_release\",\"sender_open_dingtalk_id\":\"ou_2\",\"sender\":\"王五\",\"content\":\"今晚 22:00 开始发布\"}";
+            var result =
+                    service.handleIncomingNdjsonLine("u1", "group", watchedLine).orElseThrow();
+            assertEquals(DwsAutoReplyLogRecord.STATUS_SENT, result.status());
+            assertTrue(result.detail().contains("已回复 OK 表情并私聊转发给 张三"));
+            assertEquals(2, cli.executedArgs.size());
+
+            List<String> emojiCmd = cli.executedArgs.get(0);
+            assertEquals("chat", emojiCmd.get(0));
+            assertEquals("+messages-add-emoji", emojiCmd.get(1));
+            assertTrue(emojiCmd.contains("cid_release"));
+            assertTrue(emojiCmd.contains("msg_ok_123"));
+            assertTrue(emojiCmd.contains("OK"));
+
+            List<String> dmCmd = cli.executedArgs.get(1);
+            assertEquals("chat", dmCmd.get(0));
+            assertEquals("+dm", dmCmd.get(1));
+            assertTrue(dmCmd.contains("张三"));
+        }
+    }
+
     private static final class RecordingDwsCliExecutor implements DwsCliExecutor {
         final List<List<String>> executedArgs = new CopyOnWriteArrayList<>();
 
