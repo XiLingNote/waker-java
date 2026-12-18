@@ -21,6 +21,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class DwsUserProfileEnvProvider implements SandboxEnvProvider {
 
+    public static final String ENV_HOME = "HOME";
     public static final String ENV_DWS_CONFIG_DIR = "DWS_CONFIG_DIR";
     public static final String ENV_DWS_LANG = "DWS_LANG";
 
@@ -80,6 +81,7 @@ public final class DwsUserProfileEnvProvider implements SandboxEnvProvider {
         }
         Path userConfigDir = resolveUserConfigDir(userId);
         Map<String, String> env = new LinkedHashMap<>();
+        env.put(ENV_HOME, userConfigDir.toString());
         env.put(ENV_DWS_CONFIG_DIR, userConfigDir.toString());
         env.put(ENV_DWS_LANG, defaultLang);
         return Map.copyOf(env);

@@ -34,9 +34,9 @@ class DwsUserProfileEnvIsolationTest {
             BashTool bashTool = new BashTool(manager, "emp-assistant", envProvider);
 
             SandboxCommandResult aliceRes = SandboxExecutionContext.withUser(
-                    "user-alice", () -> bashTool.run("printf '%s|%s' \"$DWS_CONFIG_DIR\" \"$DWS_LANG\""));
+                    "user-alice", () -> bashTool.run("printf '%s|%s|%s' \"$HOME\" \"$DWS_CONFIG_DIR\" \"$DWS_LANG\""));
             SandboxCommandResult bobRes = SandboxExecutionContext.withUser(
-                    "user-bob", () -> bashTool.run("printf '%s|%s' \"$DWS_CONFIG_DIR\" \"$DWS_LANG\""));
+                    "user-bob", () -> bashTool.run("printf '%s|%s|%s' \"$HOME\" \"$DWS_CONFIG_DIR\" \"$DWS_LANG\""));
             SandboxCommandResult sysRes = SandboxExecutionContext.withUser(
                     "system", () -> bashTool.run("printf '%s' \"${DWS_CONFIG_DIR:-NONE}\""));
 
@@ -55,8 +55,8 @@ class DwsUserProfileEnvIsolationTest {
                     .normalize()
                     .toString();
 
-            assertEquals(aliceDir + "|zh", aliceRes.stdout());
-            assertEquals(bobDir + "|zh", bobRes.stdout());
+            assertEquals(aliceDir + "|" + aliceDir + "|zh", aliceRes.stdout());
+            assertEquals(bobDir + "|" + bobDir + "|zh", bobRes.stdout());
             assertNotEquals(aliceDir, bobDir);
             assertTrue(Files.isDirectory(Path.of(aliceDir)));
             assertTrue(Files.isDirectory(Path.of(bobDir)));
