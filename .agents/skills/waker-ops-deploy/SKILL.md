@@ -86,30 +86,32 @@ git push
 
 ## 三、构建镜像、发布与重启步骤
 
-> **重要**：所有 `docker compose` 命令必须显式携带 `--env-file .env`，并按实际需求叠加个人 IM CLI override 文件。
+> **重要**：
+> 1. 所有 `docker compose` 命令必须显式携带 `--env-file .env`，并在 `.env` 配置了 `WAKER_DWS_BIN` / `WAKER_LARK_BIN` 时**同时叠加**对应的 `-f deploy/docker-compose.dws.yml` 与 `-f deploy/docker-compose.lark.yml`，严禁遗漏任一挂载。
+> 2. **禁止无必要重建 `waker-server`**：仅改前端代码时必须加 `--no-deps waker-frontend`，避免 `waker-server` 容器指纹变化导致个人钉钉（DWS）/ 飞书（Lark）登录态失效而需要重新授权。
 
 ### 1. 全量重建并启动
-- **带个人钉钉（DWS）挂载**（推荐当前环境默认使用）：
-```bash
-docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dws.yml --env-file .env up -d --build
-```
-- **带个人飞书（Lark）挂载**：
-```bash
-docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.lark.yml --env-file .env up -d --build
-```
-- **同时挂载 DWS 与 Lark**：
+- **同时挂载 DWS 与 Lark**（当前环境推荐，确保钉钉与飞书 CLI 均可用）：
 ```bash
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dws.yml -f deploy/docker-compose.lark.yml --env-file .env up -d --build
 ```
+- **仅挂载个人钉钉（DWS）**：
+```bash
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dws.yml --env-file .env up -d --build
+```
+- **仅挂载个人飞书（Lark）**：
+```bash
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.lark.yml --env-file .env up -d --build
+```
 
-### 2. 仅重建单个服务（加速迭代）
+### 2. 仅重建单个服务（加速迭代且保护登录态）
+- 仅修改前端代码时（**必须加 `--no-deps`，不动 `waker-server`**）：
+```bash
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dws.yml -f deploy/docker-compose.lark.yml --env-file .env up -d --build --no-deps waker-frontend
+```
 - 仅修改后端 Java 代码时：
 ```bash
-docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dws.yml --env-file .env up -d --build waker-server
-```
-- 仅修改前端代码时：
-```bash
-docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dws.yml --env-file .env up -d --build waker-frontend
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dws.yml -f deploy/docker-compose.lark.yml --env-file .env up -d --build --no-deps waker-server
 ```
 
 ### 3. 仅重启（未改代码，仅调整容器状态）
