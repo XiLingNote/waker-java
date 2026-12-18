@@ -89,6 +89,7 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
     private final ConcurrentHashMap<String, UserListenerGroup> listeners = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RateLimiterState> rateLimiters = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, String> selfRecipientByUser = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CachedChatList> chatListCache = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     public DwsPersonalAssistantService(
@@ -655,14 +656,57 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         if (!cliExecutor.isAvailable()) {
             return new ChatListResult(List.of(), "未检测到 dws 命令行工具，请手动填写群会话 ID");
         }
-        DwsCliExecutor.CommandOutcome outcome =
-                cliExecutor.exec(userId, List.of("chat", "+my-groups", "--page-all", "--format", "json"), SEND_TIMEOUT);
+        String trimmedQuery = query == null ? "" : query.trim();
+        if (!trimmedQuery.isEmpty()) {
+            DwsCliExecutor.CommandOutcome searchOutcome = cliExecutor.exec(
+                    userId,
+                    List.of("chat", "+chat-search", "--query", trimmedQuery, "--limit", "50", "--format", "json"),
+                    SEND_TIMEOUT);
+            if (searchOutcome.isSuccess()) {
+                List<ChatSummary> searched = parseChatGroupsOutput(searchOutcome.stdout(), trimmedQuery);
+                String notice = searched.isEmpty() ? "未找到名称匹配的钉钉群，请尝试其他关键词或手动输入群会话 ID" : "";
+                return new ChatListResult(searched, notice);
+            }
+            CachedChatList cached = chatListCache.get(userId);
+            if (cached != null && !cached.isExpired(clock.instant())) {
+                List<ChatSummary> filtered = filterChats(cached.result().chats(), trimmedQuery);
+                return new ChatListResult(filtered, filtered.isEmpty() ? "未找到匹配的钉钉群" : "");
+            }
+            return new ChatListResult(List.of(), "搜索钉钉群失败: " + sanitizeError(searchOutcome));
+        }
+
+        CachedChatList cached = chatListCache.get(userId);
+        Instant now = clock.instant();
+        if (cached != null && !cached.isExpired(now)) {
+            return cached.result();
+        }
+
+        DwsCliExecutor.CommandOutcome outcome = cliExecutor.exec(
+                userId, List.of("chat", "+my-groups", "--limit", "200", "--format", "json"), SEND_TIMEOUT);
         if (!outcome.isSuccess()) {
             return new ChatListResult(List.of(), "获取钉钉群列表失败: " + sanitizeError(outcome));
         }
-        List<ChatSummary> chats = parseChatGroupsOutput(outcome.stdout(), query);
-        String notice = chats.isEmpty() ? "未找到匹配的钉钉群，请确认已授权登录个人钉钉或手动输入群会话 ID" : "";
-        return new ChatListResult(chats, notice);
+        List<ChatSummary> chats = parseChatGroupsOutput(outcome.stdout(), "");
+        String notice = chats.isEmpty()
+                ? "未找到可用的钉钉群，请确认已授权登录个人钉钉或手动输入群会话 ID"
+                : (chats.size() >= 200 ? "当前展示前 200 个群聊，如未找到目标群请使用上方关键词搜索" : "");
+        ChatListResult result = new ChatListResult(chats, notice);
+        chatListCache.put(userId, new CachedChatList(result, now.plusSeconds(120)));
+        return result;
+    }
+
+    private static List<ChatSummary> filterChats(List<ChatSummary> chats, String query) {
+        String lower = query.toLowerCase(Locale.ROOT);
+        return chats.stream()
+                .filter(c -> c.name().toLowerCase(Locale.ROOT).contains(lower)
+                        || c.chatId().toLowerCase(Locale.ROOT).contains(lower))
+                .toList();
+    }
+
+    private record CachedChatList(ChatListResult result, Instant expiresAt) {
+        boolean isExpired(Instant now) {
+            return now.isAfter(expiresAt);
+        }
     }
 
     static List<ChatSummary> parseChatGroupsOutput(String stdout, String query) {
@@ -673,7 +717,7 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
             JsonNode root = JsonUtils.mapper().readTree(stdout.trim());
             JsonNode items = root;
             if (root != null && root.isObject()) {
-                for (String key : List.of("items", "groups", "list", "data")) {
+                for (String key : List.of("items", "chats", "groups", "list", "data")) {
                     if (root.has(key) && root.get(key).isArray()) {
                         items = root.get(key);
                         break;
