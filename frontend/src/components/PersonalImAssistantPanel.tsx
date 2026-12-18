@@ -81,6 +81,33 @@ function getListenerStatusBadge(running: boolean | undefined, state: string | un
   return { status: 'disabled', label: '未启动' };
 }
 
+async function copyTextWithFallback(text: string): Promise<boolean> {
+  if (!text) return false;
+  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback for non-HTTPS origins or restricted clipboard permissions
+    }
+  }
+  if (typeof document !== 'undefined') {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    try {
+      return document.execCommand('copy');
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  }
+  return false;
+}
+
 export function PersonalImAssistantPanel({
   employees,
   onOpenChannels,
@@ -1007,25 +1034,62 @@ export function PersonalImAssistantPanel({
                     </button>
                   )}
                 </div>
-                {dwsLoginSession.user_code && (
-                  <div className="flex items-center gap-2">
-                    <span className="text-[var(--text-muted)]">授权码：</span>
-                    <code className="rounded bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-sm font-semibold tracking-wider">
-                      {dwsLoginSession.user_code}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void navigator.clipboard.writeText(dwsLoginSession.user_code);
-                        notify('已复制授权码');
-                      }}
-                      className="inline-flex items-center gap-1 text-[var(--brand)]"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                      复制
-                    </button>
-                  </div>
-                )}
+                {dwsLoginSession.user_code && (() => {
+                  const compactCode = dwsLoginSession.user_code.replace(/[\s-]+/g, '');
+                  const canSplitHalf = compactCode.length === 8;
+                  const firstHalf = canSplitHalf ? compactCode.slice(0, 4) : '';
+                  const secondHalf = canSplitHalf ? compactCode.slice(4) : '';
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-[var(--text-muted)]">授权码：</span>
+                        <code className="rounded bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-sm font-semibold tracking-wider select-all">
+                          {canSplitHalf ? `${firstHalf} - ${secondHalf}` : dwsLoginSession.user_code}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await copyTextWithFallback(compactCode);
+                            notify(ok ? `已复制完整授权码（${compactCode}）` : '复制失败，请手动选中复制', ok ? 'info' : 'error');
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--brand)] hover:border-[var(--brand)]"
+                        >
+                          <Copy className="h-3 w-3" />
+                          复制完整码
+                        </button>
+                        {canSplitHalf && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const ok = await copyTextWithFallback(firstHalf);
+                                notify(ok ? `已复制前4位（${firstHalf}）` : '复制失败，请手动选中复制', ok ? 'info' : 'error');
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--brand)]"
+                            >
+                              前4位: {firstHalf}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const ok = await copyTextWithFallback(secondHalf);
+                                notify(ok ? `已复制后4位（${secondHalf}）` : '复制失败，请手动选中复制', ok ? 'info' : 'error');
+                              }}
+                              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--brand)]"
+                            >
+                              后4位: {secondHalf}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                      {canSplitHalf && (
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          若钉钉授权页分段限制每次只能粘贴 4 位，可分别点击「前4位」「后4位」粘贴。
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 {dwsLoginSession.verification_url && (
                   <a
                     href={dwsLoginSession.verification_url}
