@@ -56,8 +56,11 @@
     - `waker-storage` 新增 Flyway `V010__dws_group_monitor_forward.sql`（`watch_chat_ids` 与 `forward_to_user`）并扩展 `DwsAutoReplySettingsRecord`（`scope=group`、`mode=forward`）及 JDBC/InMemory 仓库；
     - `waker-server` 扩展 `DwsPersonalAssistantService` 支持 `all-group` 监听与 `watchChatIds` 白名单 0-Token 过滤、AI 群情分析筛选（无关内容 `[SKIP]`）、`dws chat +dm` 私聊转发给指定接收人或当前授权本人，以及 `DwsProfileController` 新增 `GET /api/dws/chats`（`dws chat +my-groups`）；
     - 前端 `PersonalImAssistantPanel.tsx`、`waker.ts` 与 `client.ts` 补齐「指定钉钉群监控」、「从钉钉选群」与「分析并私聊转发给我」配置项。
+  - **DWS 监听进程 `HOME` 环境变量隔离修复**：
+    - 修复 `DwsUserProfileEnvProvider.resolveEnv` 未注入 `HOME` 导致 `EnvPolicy.sanitize` 后子进程缺失 `HOME`、`dws event +listen-im` 启动 `busctl` 子进程失败并超时报 `/tmp/dws-event-100` 不存在（退出码 5）的问题；现将个人隔离目录同时作为 `HOME` 注入。
+    - 增强 `DwsPersonalAssistantService` 对不可重试认证错误（`not logged in` / `token data not found` / `unauthenticated`）的快速失败提示，避免无意义退避重连；同步补充 `DwsUserProfileEnvIsolationTest` 隔离断言。
 - **下一步目标**：**按审计批次继续推进 `P0-2`（默认安全加固）、`P0-3`（主动投递闭环）、`P0-4`（HITL 实验性标注与参数绑定防重放）及 `P0-6`（README 与发布口径对齐）。**
-- **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-runtime` 88/88、`waker-server` 67/67）+ `frontend`（`tsc --noEmit`、Vitest 17/17 文件 94/94 用例、`vite build`）+ `check_sanitization.sh` 全绿
+- **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-server` 68/68）+ `check_sanitization.sh` 全绿
 
 ## Step 进度表
 

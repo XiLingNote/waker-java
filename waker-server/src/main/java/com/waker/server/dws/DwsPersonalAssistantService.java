@@ -532,7 +532,7 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
                         exitCode,
                         attempt,
                         hint);
-                if (attempt > MAX_RECONNECT_ATTEMPTS) {
+                if (attempt > MAX_RECONNECT_ATTEMPTS || isNonRetryableAuthError(hint)) {
                     String suffix = (hint != null && !hint.isBlank()) ? "（" + hint + "）" : "，请确认 DWS 登录态有效后重试";
                     handle.markError("钉钉监听进程异常退出（退出码 " + exitCode + "）" + suffix);
                     return;
@@ -546,6 +546,16 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
                 }
             }
         });
+    }
+
+    private static boolean isNonRetryableAuthError(String hint) {
+        if (hint == null || hint.isBlank()) {
+            return false;
+        }
+        String lower = hint.toLowerCase(Locale.ROOT);
+        return lower.contains("not logged in")
+                || lower.contains("token data not found")
+                || lower.contains("unauthenticated");
     }
 
     private void readListenerStderr(InputStream errStream, ListenerHandle handle) {
