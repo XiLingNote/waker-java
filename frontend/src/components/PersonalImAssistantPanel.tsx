@@ -193,12 +193,13 @@ export function PersonalImAssistantPanel({
     queryKey: ['dws-chats', dwsChatSearchSubmitted],
     queryFn: () => wakerApi.listDwsChats(dwsChatSearchSubmitted),
     enabled: activePlatform === 'dingtalk' && dwsChatPickerOpen,
+    staleTime: 60_000,
   });
 
   const dwsWatchChatIdList = useMemo(() => parseCsvIdList(dwsWatchChatIds), [dwsWatchChatIds]);
 
   const dwsChatNameLookupQuery = useQuery({
-    queryKey: ['dws-chats-lookup'],
+    queryKey: ['dws-chats', ''],
     queryFn: () => wakerApi.listDwsChats(),
     enabled:
       activePlatform === 'dingtalk' &&
