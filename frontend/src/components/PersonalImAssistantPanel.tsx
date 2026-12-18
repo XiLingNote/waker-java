@@ -21,6 +21,7 @@ import {
   Sparkles,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import { wakerApi } from '../api/client';
 import type {
@@ -107,6 +108,7 @@ export function PersonalImAssistantPanel({
   const [dwsChatPickerOpen, setDwsChatPickerOpen] = useState(false);
   const [dwsChatSearchInput, setDwsChatSearchInput] = useState('');
   const [dwsChatSearchSubmitted, setDwsChatSearchSubmitted] = useState('');
+  const [dwsChatNameMap, setDwsChatNameMap] = useState<Record<string, string>>({});
 
   // ---------- 个人飞书 Lark 状态 ----------
   const [larkLoginSession, setLarkLoginSession] = useState<LarkAuthSessionInfo | null>(null);
@@ -192,6 +194,38 @@ export function PersonalImAssistantPanel({
     queryFn: () => wakerApi.listDwsChats(dwsChatSearchSubmitted),
     enabled: activePlatform === 'dingtalk' && dwsChatPickerOpen,
   });
+
+  const dwsWatchChatIdList = useMemo(() => parseCsvIdList(dwsWatchChatIds), [dwsWatchChatIds]);
+
+  const dwsChatNameLookupQuery = useQuery({
+    queryKey: ['dws-chats-lookup'],
+    queryFn: () => wakerApi.listDwsChats(),
+    enabled:
+      activePlatform === 'dingtalk' &&
+      dwsScope === 'group' &&
+      dwsWatchChatIdList.length > 0 &&
+      Boolean(dwsStatusQuery.data?.authenticated),
+    staleTime: 60_000,
+  });
+
+  useEffect(() => {
+    const allChats = [
+      ...(dwsChatNameLookupQuery.data?.chats ?? []),
+      ...(dwsChatsQuery.data?.chats ?? []),
+    ];
+    if (allChats.length === 0) return;
+    setDwsChatNameMap((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const chat of allChats) {
+        if (chat.chat_id && chat.name && next[chat.chat_id] !== chat.name) {
+          next[chat.chat_id] = chat.name;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [dwsChatNameLookupQuery.data, dwsChatsQuery.data]);
 
   // 同步个人钉钉配置表单
   useEffect(() => {
@@ -1075,10 +1109,10 @@ export function PersonalImAssistantPanel({
             </div>
 
             {dwsScope === 'group' && (
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3 space-y-2">
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-[var(--text-muted)]">
-                    监控的钉钉群会话 ID（逗号分隔，仅监控这些群的消息）
+                    监控的钉钉群（仅监控以下群的消息）
                   </label>
                   <button
                     type="button"
@@ -1089,12 +1123,51 @@ export function PersonalImAssistantPanel({
                     {dwsChatPickerOpen ? '收起钉钉群列表' : '从钉钉选群'}
                   </button>
                 </div>
+
+                {dwsWatchChatIdList.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {dwsWatchChatIdList.map((chatId) => {
+                      const chatName = dwsChatNameMap[chatId];
+                      return (
+                        <span
+                          key={chatId}
+                          title={chatName ? `${chatName} (${chatId})` : chatId}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px]"
+                        >
+                          <span className="font-medium text-[var(--text-primary)]">
+                            {chatName || chatId}
+                          </span>
+                          {chatName && (
+                            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                              ({chatId.length > 12 ? `${chatId.slice(0, 8)}…` : chatId})
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDwsWatchChatIds((prev) => removeWatchChatId(prev, chatId))
+                            }
+                            aria-label={`移除 ${chatName || chatId}`}
+                            className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-rose-500"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    尚未选择监控群，请点击右上角「从钉钉选群」或下方手动输入群会话 ID。
+                  </div>
+                )}
+
                 <input
                   type="text"
                   value={dwsWatchChatIds}
                   onChange={(e) => setDwsWatchChatIds(e.target.value)}
-                  placeholder="例如：cidxxxx1, cidxxxx2（点击右侧「从钉钉选群」自动填入）"
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[11px] outline-none focus:border-[var(--brand)]"
+                  placeholder="手动输入或粘贴群会话 ID（逗号分隔），例如：cidxxxx1, cidxxxx2"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 font-mono text-[11px] text-[var(--text-muted)] outline-none focus:border-[var(--brand)] focus:text-[var(--text-primary)]"
                 />
                 {dwsChatPickerOpen && (
                   <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-2">
@@ -1145,13 +1218,16 @@ export function PersonalImAssistantPanel({
                               </div>
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  if (!selected && chat.name) {
+                                    setDwsChatNameMap((prev) => ({ ...prev, [chat.chat_id]: chat.name }));
+                                  }
                                   setDwsWatchChatIds((prev) =>
                                     selected
                                       ? removeWatchChatId(prev, chat.chat_id)
                                       : addWatchChatId(prev, chat.chat_id),
-                                  )
-                                }
+                                  );
+                                }}
                                 className={`shrink-0 rounded-md px-2 py-1 text-[10px] font-medium ${
                                   selected
                                     ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
@@ -1702,10 +1778,10 @@ export function PersonalImAssistantPanel({
             </div>
 
             {dwsScope === 'group' && (
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3 space-y-2">
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-[var(--text-muted)]">
-                    监控的钉钉群会话 ID（逗号分隔，仅监控这些群的消息）
+                    监控的钉钉群（仅监控以下群的消息）
                   </label>
                   <button
                     type="button"
@@ -1716,12 +1792,51 @@ export function PersonalImAssistantPanel({
                     {dwsChatPickerOpen ? '收起钉钉群列表' : '从钉钉选群'}
                   </button>
                 </div>
+
+                {dwsWatchChatIdList.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {dwsWatchChatIdList.map((chatId) => {
+                      const chatName = dwsChatNameMap[chatId];
+                      return (
+                        <span
+                          key={chatId}
+                          title={chatName ? `${chatName} (${chatId})` : chatId}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px]"
+                        >
+                          <span className="font-medium text-[var(--text-primary)]">
+                            {chatName || chatId}
+                          </span>
+                          {chatName && (
+                            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                              ({chatId.length > 12 ? `${chatId.slice(0, 8)}…` : chatId})
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDwsWatchChatIds((prev) => removeWatchChatId(prev, chatId))
+                            }
+                            aria-label={`移除 ${chatName || chatId}`}
+                            className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-rose-500"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    尚未选择监控群，请点击右上角「从钉钉选群」或下方手动输入群会话 ID。
+                  </div>
+                )}
+
                 <input
                   type="text"
                   value={dwsWatchChatIds}
                   onChange={(e) => setDwsWatchChatIds(e.target.value)}
-                  placeholder="例如：cidxxxx1, cidxxxx2（点击右侧「从钉钉选群」自动填入）"
-                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 font-mono text-[11px] outline-none focus:border-[var(--brand)]"
+                  placeholder="手动输入或粘贴群会话 ID（逗号分隔），例如：cidxxxx1, cidxxxx2"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 font-mono text-[11px] text-[var(--text-muted)] outline-none focus:border-[var(--brand)] focus:text-[var(--text-primary)]"
                 />
                 {dwsChatPickerOpen && (
                   <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 space-y-2">
@@ -1772,13 +1887,16 @@ export function PersonalImAssistantPanel({
                               </div>
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
+                                  if (!selected && chat.name) {
+                                    setDwsChatNameMap((prev) => ({ ...prev, [chat.chat_id]: chat.name }));
+                                  }
                                   setDwsWatchChatIds((prev) =>
                                     selected
                                       ? removeWatchChatId(prev, chat.chat_id)
                                       : addWatchChatId(prev, chat.chat_id),
-                                  )
-                                }
+                                  );
+                                }}
                                 className={`shrink-0 rounded-md px-2 py-1 text-[10px] font-medium ${
                                   selected
                                     ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
