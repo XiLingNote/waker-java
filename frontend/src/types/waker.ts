@@ -1130,7 +1130,7 @@ export interface DwsDeviceLoginSnapshot {
   expires_at: string;
 }
 
-export type DwsAutoReplyMode = 'draft' | 'auto' | 'forward';
+export type DwsAutoReplyMode = 'draft' | 'auto' | 'forward' | 'ok_forward';
 export type DwsAutoReplyScope = 'direct' | 'at_me' | 'both' | 'group';
 
 export interface DwsAutoReplySettings {

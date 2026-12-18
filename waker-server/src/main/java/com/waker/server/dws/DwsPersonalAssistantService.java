@@ -71,7 +71,20 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
             String senderOpenId,
             String senderName,
             String content,
-            String quotedContent) {}
+            String quotedContent,
+            String messageId) {
+        public IncomingImEvent(
+                String eventKey,
+                String listenKind,
+                String eventType,
+                String conversationId,
+                String senderOpenId,
+                String senderName,
+                String content,
+                String quotedContent) {
+            this(eventKey, listenKind, eventType, conversationId, senderOpenId, senderName, content, quotedContent, "");
+        }
+    }
 
     public record RuntimeState(boolean running, String state, List<String> activeKinds, String lastError) {}
 
@@ -622,16 +635,30 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
                     clock.instant());
             return logRepo.findByIdAndUser(logId, userId);
         }
+        String emojiNote = "";
+        if (settings.isOkForwardMode()) {
+            if (event.conversationId().isBlank() || event.messageId().isBlank()) {
+                emojiNote = "（缺少消息 ID，未贴 OK 表情）";
+            } else {
+                DwsCliExecutor.CommandOutcome emojiOutcome =
+                        addEmojiReactionViaDws(userId, event.conversationId(), event.messageId(), "OK");
+                emojiNote =
+                        emojiOutcome.isSuccess() ? "已回复 OK 表情并" : "（OK 表情回应失败: " + sanitizeError(emojiOutcome) + "）";
+            }
+        }
         String dmContent = formatForwardMessage(event, analysisText);
         DwsCliExecutor.CommandOutcome outcome = sendDmViaDws(userId, target, dmContent);
         if (outcome.isSuccess()) {
+            String detail = settings.isOkForwardMode()
+                    ? (emojiNote.startsWith("已回复") ? emojiNote + "私聊转发给 " + target : "已分析并私聊转发给 " + target + emojiNote)
+                    : "已分析并私聊转发给 " + target;
             logRepo.transition(
                     logId,
                     userId,
                     DwsAutoReplyLogRecord.STATUS_SENDING,
                     DwsAutoReplyLogRecord.STATUS_SENT,
                     analysisText,
-                    "已分析并私聊转发给 " + target,
+                    detail,
                     clock.instant());
         } else {
             logRepo.transition(
@@ -644,6 +671,23 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
                     clock.instant());
         }
         return logRepo.findByIdAndUser(logId, userId);
+    }
+
+    DwsCliExecutor.CommandOutcome addEmojiReactionViaDws(
+            String userId, String conversationId, String messageId, String emojiName) {
+        List<String> args = List.of(
+                "chat",
+                "+messages-add-emoji",
+                "--conversation-id",
+                conversationId.trim(),
+                "--msg-id",
+                messageId.trim(),
+                "--emoji",
+                emojiName,
+                "--yes",
+                "--format",
+                "json");
+        return cliExecutor.exec(userId, args, SEND_TIMEOUT);
     }
 
     DwsCliExecutor.CommandOutcome sendDmViaDws(String userId, String targetNameOrId, String content) {
@@ -864,7 +908,7 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
                 quoted = textOrEmpty(quotedNode, "content");
             }
             return Optional.of(new IncomingImEvent(
-                    eventKey, listenKind, type, conversationId, senderOpenId, senderName, content, quoted));
+                    eventKey, listenKind, type, conversationId, senderOpenId, senderName, content, quoted, messageId));
         } catch (Exception ex) {
             return Optional.empty();
         }
