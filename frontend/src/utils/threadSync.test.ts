@@ -2,10 +2,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { wakerApi } from '../api/client';
 import type { LocalThreadItem, RemoteThreadItem } from '../types/waker';
 import {
+  SCOPED_THREADS_STORAGE_PREFIX,
+  THREADS_STORAGE_KEY,
   deleteThreadOnServer,
   extractMessagePreview,
   filterThreadsByArchiveState,
+  isThreadNotFoundError,
+  loadLegacySharedThreads,
+  loadLocalThreads,
   mergeRemoteThreads,
+  resolveThreadsStorageKey,
+  saveLocalThreads,
   sortThreadsForDisplay,
   syncThreadArchiveToServer,
   syncThreadPinToServer,
@@ -185,5 +192,106 @@ describe('threadSync utilities', () => {
 
     await expect(syncThreadPinToServer('thr-b', false)).resolves.toBeUndefined();
     await expect(syncThreadArchiveToServer('thr-a', true)).resolves.toBeUndefined();
+  });
+
+  it('isolates localStorage thread buckets per userScope and blocks unauthenticated reads/writes', () => {
+    const store = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => store.clear(),
+    });
+
+    expect(resolveThreadsStorageKey(null)).toBeNull();
+    expect(resolveThreadsStorageKey('  ')).toBeNull();
+    expect(resolveThreadsStorageKey('user-a')).toBe(`${SCOPED_THREADS_STORAGE_PREFIX}user-a`);
+    expect(resolveThreadsStorageKey(undefined)).toBe(THREADS_STORAGE_KEY);
+
+    const userAThread: LocalThreadItem = {
+      threadId: 'thr-user-a-only',
+      title: '用户A的私有会话',
+      employeeId: 'general-assistant',
+      projectId: 'proj-user-a',
+      updatedAt: '2026-12-25T01:00:00Z',
+      messages: [{ id: '1', role: 'user', content: 'A的秘密', ts: '2026-12-25T01:00:00Z' }],
+    };
+    const userBThread: LocalThreadItem = {
+      threadId: 'thr-user-b-only',
+      title: '用户B的私有会话',
+      employeeId: 'research-analyst',
+      updatedAt: '2026-12-25T02:00:00Z',
+      messages: [],
+    };
+
+    saveLocalThreads([userAThread], 60, 'user-a');
+    saveLocalThreads([userBThread], 60, 'user-b');
+    // 未登录态（null）写入应被忽略，读取应为空
+    saveLocalThreads([userAThread], 60, null);
+
+    expect(loadLocalThreads(null)).toEqual([]);
+    expect(loadLocalThreads('user-a').map((t) => t.threadId)).toEqual(['thr-user-a-only']);
+    expect(loadLocalThreads('user-b').map((t) => t.threadId)).toEqual(['thr-user-b-only']);
+  });
+
+  it('rescues legacy v1 message history only for threads confirmed in current user remote list', () => {
+    const store = new Map<string, string>();
+    store.set(
+      THREADS_STORAGE_KEY,
+      JSON.stringify([
+        {
+          threadId: 'thr-other-user-stale',
+          title: '其他账号残留会话',
+          employeeId: 'general-assistant',
+          projectId: 'proj-other-user',
+          updatedAt: '2026-12-12T05:00:00Z',
+          messages: [{ id: 'x', role: 'user', content: '跨账号残留', ts: '2026-12-12T05:00:00Z' }],
+        },
+        {
+          threadId: 'thr-current-user-owned',
+          title: '当前账号已有会话',
+          employeeId: 'general-assistant',
+          updatedAt: '2026-12-25T03:00:00Z',
+          messages: [{ id: 'm1', role: 'user', content: '本人历史消息', ts: '2026-12-25T03:00:00Z' }],
+        },
+      ] satisfies LocalThreadItem[]),
+    );
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => store.clear(),
+    });
+
+    const legacy = loadLegacySharedThreads();
+    const remoteForUserB: RemoteThreadItem[] = [
+      {
+        thread_id: 'thr-current-user-owned',
+        title: '当前账号已有会话',
+        employee_id: 'general-assistant',
+        created_at: '2026-12-25T03:00:00Z',
+        updated_at: '2026-12-25T03:05:00Z',
+      },
+    ];
+
+    const merged = mergeRemoteThreads([], remoteForUserB, { legacyFallbackThreads: legacy });
+    expect(merged.map((t) => t.threadId)).toEqual(['thr-current-user-owned']);
+    expect(merged[0]?.messages).toHaveLength(1);
+    expect(merged[0]?.messages[0]?.content).toBe('本人历史消息');
+  });
+
+  it('detects Thread not found errors reliably', () => {
+    expect(isThreadNotFoundError('Thread not found: thr-mxjxpt40-crl2ig')).toBe(true);
+    expect(isThreadNotFoundError(new Error('Client error: Thread not found: thr-1'))).toBe(true);
+    expect(isThreadNotFoundError('Project not found: proj-1')).toBe(false);
+    expect(isThreadNotFoundError('network timeout')).toBe(false);
   });
 });

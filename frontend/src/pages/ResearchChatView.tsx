@@ -71,6 +71,7 @@ import { SubagentBatchDrawer } from '../components/SubagentBatchDrawer';
 import { ThreadShareModal } from '../components/ThreadShareModal';
 import { useToast } from '../components/ToastProvider';
 import { formatAguiExecutionError } from '../utils/llmErrorFormatting';
+import { isThreadNotFoundError } from '../utils/threadSync';
 import {
   DEFAULT_KNOWLEDGE_SCOPE,
   buildPromptForQueuedMessage,
@@ -162,12 +163,18 @@ export interface ResearchChatViewProps {
   activeThread?: LocalThreadItem;
   allThreads?: readonly LocalThreadItem[];
   projects: ProjectRecord[];
+  projectsLoaded?: boolean;
+  sessionReady?: boolean;
   initialPrompt?: string;
   onConsumeInitialPrompt?: () => void;
   onUpdateThread: (
     threadId: string,
     updater: (prev: LocalThreadItem | undefined) => LocalThreadItem,
   ) => void;
+  onInvalidateThread?: (
+    invalidThreadId: string,
+    replacementThread?: LocalThreadItem,
+  ) => string;
   onSelectProjectForThread: (threadId: string, projectId: string) => void;
   onRestoreArchivedThread?: (threadId: string) => void;
   modeOverrideRequest?: { mode: AgentSessionMode; nonce: number } | null;
@@ -253,9 +260,12 @@ export function ResearchChatView({
   activeThread,
   allThreads = [],
   projects,
+  projectsLoaded = false,
+  sessionReady = true,
   initialPrompt,
   onConsumeInitialPrompt,
   onUpdateThread,
+  onInvalidateThread,
   onSelectProjectForThread,
   onRestoreArchivedThread,
   modeOverrideRequest,
@@ -400,7 +410,7 @@ export function ResearchChatView({
   const { data: threadBatches = [] } = useQuery({
     queryKey: ['subagent-batches', activeThreadId],
     queryFn: () => wakerApi.listSubagentBatches(activeThreadId),
-    enabled: Boolean(activeThreadId),
+    enabled: sessionReady && Boolean(activeThreadId),
     staleTime: 10_000,
     retry: false,
   });
@@ -435,13 +445,21 @@ export function ResearchChatView({
 
   const effectiveEmpId =
     activeThread?.employeeId || selectedEmpId || employees[0]?.employee_id || 'general-assistant';
-  const effectiveProjectId = activeThread?.projectId || '';
+  const rawProjectId = activeThread?.projectId || '';
+  const effectiveProjectId = useMemo(() => {
+    if (!rawProjectId) return '';
+    if (projectsLoaded && !projects.some((p) => p.id === rawProjectId)) {
+      return '';
+    }
+    return rawProjectId;
+  }, [projects, projectsLoaded, rawProjectId]);
 
   const { data: projectDocs = [] } = useQuery({
     queryKey: ['project-documents', effectiveProjectId],
     queryFn: () => wakerApi.listProjectDocuments(effectiveProjectId),
-    enabled: Boolean(effectiveProjectId),
+    enabled: sessionReady && Boolean(effectiveProjectId),
     staleTime: 30_000,
+    retry: false,
   });
 
   // 加载当前线程的活动目标（Goal）
@@ -451,7 +469,7 @@ export function ResearchChatView({
   } = useQuery({
     queryKey: ['thread-goal', activeThreadId],
     queryFn: () => wakerApi.getThreadGoal(activeThreadId),
-    enabled: Boolean(activeThreadId),
+    enabled: sessionReady && Boolean(activeThreadId),
     retry: false,
   });
 
@@ -541,7 +559,7 @@ export function ResearchChatView({
   const { data: threadUsage, refetch: refetchThreadUsage } = useQuery({
     queryKey: ['thread-usage', activeThreadId, effectiveModelName || 'default'],
     queryFn: () => wakerApi.getThreadUsage(activeThreadId, effectiveModelName || undefined),
-    enabled: Boolean(activeThreadId),
+    enabled: sessionReady && Boolean(activeThreadId),
     retry: false,
     staleTime: 10_000,
   });
@@ -682,14 +700,16 @@ export function ResearchChatView({
   const { data: uploadLimits } = useQuery({
     queryKey: ['thread-upload-limits', activeThreadId],
     queryFn: () => wakerApi.getUploadLimits(activeThreadId),
-    enabled: Boolean(activeThreadId),
+    enabled: sessionReady && Boolean(activeThreadId),
     staleTime: 60_000,
+    retry: false,
   });
 
   const { data: threadUploads = [], refetch: refetchUploads } = useQuery({
     queryKey: ['thread-uploads', activeThreadId],
     queryFn: () => wakerApi.listThreadUploads(activeThreadId),
-    enabled: Boolean(activeThreadId),
+    enabled: sessionReady && Boolean(activeThreadId),
+    retry: false,
   });
 
   const totalUploadedSize = useMemo(
@@ -797,7 +817,7 @@ export function ResearchChatView({
   // 当切换到远程会话（特别是钉钉/飞书/微信机器人同步的会话）时，
   // 从后端 AgentStateStore 同步完整历史消息；若本地为空或少于后端消息数，则回填完整时间线。
   useEffect(() => {
-    if (!activeThreadId || !activeThread || streaming) return;
+    if (!sessionReady || !activeThreadId || !activeThread || streaming) return;
     const isChannelThread =
       Boolean(activeThread.channelType) || activeThread.source === 'channel';
 
@@ -842,14 +862,24 @@ export function ResearchChatView({
           };
         });
       })
-      .catch(() => {
-        // 离线或尚无持久化上下文时保留本地消息
+      .catch((err) => {
+        if (!cancelled && isThreadNotFoundError(err)) {
+          onInvalidateThread?.(activeThreadId);
+        }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [activeThreadId, activeThread?.channelType, activeThread?.source, streaming, onUpdateThread]);
+  }, [
+    sessionReady,
+    activeThreadId,
+    activeThread?.channelType,
+    activeThread?.source,
+    streaming,
+    onUpdateThread,
+    onInvalidateThread,
+  ]);
 
   const outlineChapters = useMemo(() => buildConversationOutline(messages), [messages]);
 
@@ -1030,13 +1060,14 @@ export function ResearchChatView({
   }, [messages.length, liveAssistant?.text, liveAssistant?.reasoning]);
 
   const appendMessage = useCallback(
-    (msg: ChatTimelineMessage, titleHint?: string) => {
+    (msg: ChatTimelineMessage, titleHint?: string, targetThreadId?: string) => {
+      const targetId = targetThreadId || activeThreadId;
       const now = new Date().toISOString();
       const preview = (msg.content || '').replace(/\s+/g, ' ').trim().slice(0, 160);
-      onUpdateThread(activeThreadId, (existing) => {
+      onUpdateThread(targetId, (existing) => {
         if (!existing) {
           return {
-            threadId: activeThreadId,
+            threadId: targetId,
             title: titleHint ? titleHint.slice(0, 32) : '新研究对话',
             employeeId: effectiveEmpId,
             projectId: effectiveProjectId || undefined,
@@ -1262,17 +1293,15 @@ export function ResearchChatView({
       const runId = `run-${Date.now().toString(36)}`;
       const startedAtMs = Date.now();
       const modelUsed = resolvedModel?.model_name || effectiveModelName || undefined;
+      const visibleText = (displayBubbleText ?? content).trim();
+      const userMessage: ChatTimelineMessage = {
+        id: `usr-${Date.now()}`,
+        role: 'user',
+        content: visibleText,
+        ts: new Date().toISOString(),
+      };
       if (appendUserBubble) {
-        const visibleText = (displayBubbleText ?? content).trim();
-        appendMessage(
-          {
-            id: `usr-${Date.now()}`,
-            role: 'user',
-            content: visibleText,
-            ts: new Date().toISOString(),
-          },
-          visibleText,
-        );
+        appendMessage(userMessage, visibleText);
       }
 
       setStreaming(true);
@@ -1297,11 +1326,12 @@ export function ResearchChatView({
         runId,
         startedAtMs,
       };
+      let targetThreadId = activeThreadId;
 
       try {
-        const finalState = await streamAguiRun({
+        let finalState = await streamAguiRun({
           employeeId: effectiveEmpId,
-          threadId: activeThreadId,
+          threadId: targetThreadId,
           runId,
           messageText: content,
           forwardedProps: Object.keys(forwardedProps).length > 0 ? forwardedProps : undefined,
@@ -1318,28 +1348,74 @@ export function ResearchChatView({
           },
         });
 
+        if (
+          finalState.error &&
+          isThreadNotFoundError(finalState.error) &&
+          onInvalidateThread
+        ) {
+          const freshThreadId = `thr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+          const nowIso = new Date().toISOString();
+          const replacementThread: LocalThreadItem = {
+            threadId: freshThreadId,
+            title: visibleText ? visibleText.slice(0, 32) : '新研究对话',
+            employeeId: effectiveEmpId,
+            projectId: effectiveProjectId || undefined,
+            lastMessagePreview: visibleText.slice(0, 160) || undefined,
+            updatedAt: nowIso,
+            messages: [userMessage],
+          };
+          targetThreadId = onInvalidateThread(activeThreadId, replacementThread);
+          const retryRunId = `run-${Date.now().toString(36)}`;
+          finalState = await streamAguiRun({
+            employeeId: effectiveEmpId,
+            threadId: targetThreadId,
+            runId: retryRunId,
+            messageText: content,
+            forwardedProps: Object.keys(forwardedProps).length > 0 ? forwardedProps : undefined,
+            signal: controller.signal,
+            onEvent: (_ev, state) => {
+              latestSnapshot = {
+                text: state.text,
+                reasoning: state.reasoning,
+                toolCalls: state.toolCalls,
+                runId: state.runId,
+                startedAtMs,
+              };
+              setLiveAssistant(latestSnapshot);
+            },
+          });
+        }
+
         const elapsedMs = Math.max(0, Date.now() - startedAtMs);
         if (finalState.error) {
-          appendMessage({
-            id: `err-${Date.now()}`,
-            role: 'system',
-            content: formatAguiExecutionError(finalState.error),
-            runId: finalState.runId,
-            durationMs: elapsedMs,
-            ts: new Date().toISOString(),
-          });
+          appendMessage(
+            {
+              id: `err-${Date.now()}`,
+              role: 'system',
+              content: formatAguiExecutionError(finalState.error),
+              runId: finalState.runId,
+              durationMs: elapsedMs,
+              ts: new Date().toISOString(),
+            },
+            undefined,
+            targetThreadId,
+          );
         } else {
-          appendMessage({
-            id: `ast-${Date.now()}`,
-            role: 'assistant',
-            content: finalState.text || '（研究任务执行完成，无文本返回）',
-            reasoning: finalState.reasoning || undefined,
-            toolCalls: finalState.toolCalls.length > 0 ? finalState.toolCalls : undefined,
-            runId: finalState.runId,
-            durationMs: elapsedMs,
-            modelName: modelUsed,
-            ts: new Date().toISOString(),
-          });
+          appendMessage(
+            {
+              id: `ast-${Date.now()}`,
+              role: 'assistant',
+              content: finalState.text || '（研究任务执行完成，无文本返回）',
+              reasoning: finalState.reasoning || undefined,
+              toolCalls: finalState.toolCalls.length > 0 ? finalState.toolCalls : undefined,
+              runId: finalState.runId,
+              durationMs: elapsedMs,
+              modelName: modelUsed,
+              ts: new Date().toISOString(),
+            },
+            undefined,
+            targetThreadId,
+          );
         }
       } catch (err) {
         const elapsedMs = Math.max(0, Date.now() - startedAtMs);
@@ -1349,32 +1425,44 @@ export function ResearchChatView({
             latestSnapshot.reasoning ||
             latestSnapshot.toolCalls.length > 0
           ) {
-            appendMessage({
-              id: `ast-abort-${Date.now()}`,
-              role: 'assistant',
-              content: latestSnapshot.text || '（已在生成过程中手动中断）',
-              reasoning: latestSnapshot.reasoning || undefined,
-              toolCalls: latestSnapshot.toolCalls.length > 0 ? latestSnapshot.toolCalls : undefined,
-              runId: latestSnapshot.runId,
-              durationMs: elapsedMs,
-              modelName: modelUsed,
-              ts: new Date().toISOString(),
-            });
+            appendMessage(
+              {
+                id: `ast-abort-${Date.now()}`,
+                role: 'assistant',
+                content: latestSnapshot.text || '（已在生成过程中手动中断）',
+                reasoning: latestSnapshot.reasoning || undefined,
+                toolCalls: latestSnapshot.toolCalls.length > 0 ? latestSnapshot.toolCalls : undefined,
+                runId: latestSnapshot.runId,
+                durationMs: elapsedMs,
+                modelName: modelUsed,
+                ts: new Date().toISOString(),
+              },
+              undefined,
+              targetThreadId,
+            );
           }
-          appendMessage({
-            id: `abort-${Date.now()}`,
-            role: 'system',
-            content: '已手动中断本次流式生成，可点击下方按钮一键重试。',
-            ts: new Date().toISOString(),
-          });
+          appendMessage(
+            {
+              id: `abort-${Date.now()}`,
+              role: 'system',
+              content: '已手动中断本次流式生成，可点击下方按钮一键重试。',
+              ts: new Date().toISOString(),
+            },
+            undefined,
+            targetThreadId,
+          );
         } else {
           notify(err instanceof Error ? err.message : '研究对话请求失败', 'error');
-          appendMessage({
-            id: `err-${Date.now()}`,
-            role: 'system',
-            content: `请求失败：${err instanceof Error ? err.message : String(err)}`,
-            ts: new Date().toISOString(),
-          });
+          appendMessage(
+            {
+              id: `err-${Date.now()}`,
+              role: 'system',
+              content: `请求失败：${err instanceof Error ? err.message : String(err)}`,
+              ts: new Date().toISOString(),
+            },
+            undefined,
+            targetThreadId,
+          );
         }
       } finally {
         setLiveAssistant(null);
@@ -1382,7 +1470,7 @@ export function ResearchChatView({
         setStreaming(false);
         onArtifactsUpdated();
         void refetchThreadUsage();
-        void queryClient.invalidateQueries({ queryKey: ['thread-changes', activeThreadId] });
+        void queryClient.invalidateQueries({ queryKey: ['thread-changes', targetThreadId] });
         void queryClient.invalidateQueries({ queryKey: ['console-usage'] });
         void queryClient.invalidateQueries({ queryKey: ['console-runs'] });
       }
@@ -1393,6 +1481,7 @@ export function ResearchChatView({
       appendMessage,
       approvalMode,
       effectiveEmpId,
+      onInvalidateThread,
       effectiveMode,
       effectiveModelName,
       effectiveProjectId,

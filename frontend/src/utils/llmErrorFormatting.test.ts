@@ -20,6 +20,14 @@ describe('formatAguiExecutionError', () => {
     expect(formatted).toContain(`原始错误：${raw}`);
   });
 
+  it('formats Thread not found cross-account or deleted session errors with guidance', () => {
+    const raw = 'Thread not found: thr-mxjxpt40-crl2ig';
+    const formatted = formatAguiExecutionError(raw);
+
+    expect(formatted).toContain('当前会话不存在或无访问权限');
+    expect(formatted).toContain(`原始错误：${raw}`);
+  });
+
   it('preserves default prefix formatting for generic errors', () => {
     expect(formatAguiExecutionError('tool execution failed')).toBe(
       '执行异常：tool execution failed',

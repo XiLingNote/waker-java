@@ -7,12 +7,35 @@ import type {
 } from '../types/waker';
 
 export const THREADS_STORAGE_KEY = 'waker_java_chat_threads_v1';
+export const SCOPED_THREADS_STORAGE_PREFIX = 'waker_java_chat_threads_v2:';
 
 const DEFAULT_TITLES = new Set(['', '新研究对话', '新协作会话']);
 
-export function loadLocalThreads(): LocalThreadItem[] {
+/**
+ * 解析当前用户作用域对应的本地会话存储 Key：
+ * - `userScope === null` 或空串：鉴权尚未就绪/未登录，返回 `null`（禁止读写他人缓存）；
+ * - `userScope === undefined`：向后兼容未显式传入作用域的默认调用；
+ * - 非空字符串（如 `user.id` 或免鉴权 `'anonymous'`）：按用户隔离分桶存储。
+ */
+export function resolveThreadsStorageKey(userScope?: string | null): string | null {
+  if (userScope === undefined) {
+    return THREADS_STORAGE_KEY;
+  }
+  if (userScope === null) {
+    return null;
+  }
+  const normalized = userScope.trim();
+  if (!normalized) {
+    return null;
+  }
+  return `${SCOPED_THREADS_STORAGE_PREFIX}${normalized}`;
+}
+
+export function loadLocalThreads(userScope?: string | null): LocalThreadItem[] {
+  const storageKey = resolveThreadsStorageKey(userScope);
+  if (!storageKey) return [];
   try {
-    const raw = localStorage.getItem(THREADS_STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed) ? sortThreadsForDisplay(parsed as LocalThreadItem[]) : [];
@@ -21,12 +44,48 @@ export function loadLocalThreads(): LocalThreadItem[] {
   }
 }
 
-export function saveLocalThreads(threads: LocalThreadItem[], maxItems = 60): void {
+/**
+ * 只读旧版全局共享缓存（v1），仅用于在拉回当前登录用户本人 `/api/threads` 列表后，
+ * 按本人已拥有的 `thread_id` 白名单无损恢复本地消息时间线，绝不跨账号混入其他用户的线程。
+ */
+export function loadLegacySharedThreads(): LocalThreadItem[] {
   try {
-    localStorage.setItem(THREADS_STORAGE_KEY, JSON.stringify(threads.slice(0, maxItems)));
+    const raw = localStorage.getItem(THREADS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as LocalThreadItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalThreads(
+  threads: LocalThreadItem[],
+  maxItems = 60,
+  userScope?: string | null,
+): void {
+  const storageKey = resolveThreadsStorageKey(userScope);
+  if (!storageKey) return;
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(threads.slice(0, maxItems)));
   } catch {
     // 忽略本地存储配额异常
   }
+}
+
+/**
+ * 判断错误对象或错误消息是否为后端跨用户隔离/不存在抛出的 `Thread not found`。
+ */
+export function isThreadNotFoundError(errOrMessage: unknown): boolean {
+  const raw =
+    typeof errOrMessage === 'string'
+      ? errOrMessage
+      : errOrMessage instanceof Error
+        ? errOrMessage.message
+        : errOrMessage !== null && errOrMessage !== undefined
+          ? String(errOrMessage)
+          : '';
+  return /thread not found(?::|\b)/i.test(raw);
 }
 
 export function extractMessagePreview(
@@ -93,8 +152,18 @@ export function filterThreadsByArchiveState(
 export function mergeRemoteThreads(
   localThreads: LocalThreadItem[],
   remoteThreads: RemoteThreadItem[],
+  options?: { legacyFallbackThreads?: readonly LocalThreadItem[] },
 ): LocalThreadItem[] {
   const byId = new Map<string, LocalThreadItem>();
+  const legacyMessagesById = new Map<string, ChatTimelineMessage[]>();
+
+  if (options?.legacyFallbackThreads) {
+    for (const legacy of options.legacyFallbackThreads) {
+      if (legacy?.threadId && Array.isArray(legacy.messages) && legacy.messages.length > 0) {
+        legacyMessagesById.set(legacy.threadId, legacy.messages);
+      }
+    }
+  }
 
   for (const item of localThreads) {
     if (!item?.threadId) continue;
@@ -119,6 +188,7 @@ export function mergeRemoteThreads(
     const remoteCompactCount =
       typeof remote.compact_count === 'number' ? remote.compact_count : undefined;
 
+    const rescuedMessages = legacyMessagesById.get(remote.thread_id) ?? [];
     const existing = byId.get(remote.thread_id);
     if (!existing) {
       byId.set(remote.thread_id, {
@@ -137,11 +207,13 @@ export function mergeRemoteThreads(
         compactedAt: remoteCompactedAt,
         compactCount: remoteCompactCount,
         updatedAt: remoteUpdatedAt,
-        messages: [],
+        messages: rescuedMessages,
       });
       continue;
     }
 
+    const effectiveMessages =
+      existing.messages && existing.messages.length > 0 ? existing.messages : rescuedMessages;
     const remoteTs = parseTimestamp(remoteUpdatedAt);
     const localTs = parseTimestamp(existing.updatedAt);
     const localIsDefaultTitle = DEFAULT_TITLES.has((existing.title || '').trim());
@@ -149,6 +221,7 @@ export function mergeRemoteThreads(
     if (remoteTs > localTs) {
       byId.set(remote.thread_id, {
         ...existing,
+        messages: effectiveMessages,
         title: remoteTitle || existing.title,
         employeeId: remoteEmployeeId || existing.employeeId,
         projectId: remoteProjectId,
@@ -177,6 +250,7 @@ export function mergeRemoteThreads(
     } else {
       byId.set(remote.thread_id, {
         ...existing,
+        messages: effectiveMessages,
         title: localIsDefaultTitle && remoteTitle ? remoteTitle : existing.title,
         employeeId: existing.employeeId || remoteEmployeeId,
         projectId: existing.projectId ?? remoteProjectId,

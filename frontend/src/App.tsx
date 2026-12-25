@@ -164,6 +164,11 @@ export function App() {
   });
 
   const isAuthenticated = !authEnabled || (Boolean(currentUser) && !meFailed && !authRequired);
+  const threadStorageScope: string | null = !authEnabled
+    ? 'anonymous'
+    : isAuthenticated && currentUser?.id
+      ? currentUser.id
+      : null;
 
   const { data: userPreferences } = useQuery({
     queryKey: ['auth-preferences', currentUser?.id ?? 'anonymous'],
@@ -399,6 +404,8 @@ export function App() {
     return (
       <>
         <ResearchWorkbenchShell
+          key={threadStorageScope ?? 'unauth'}
+          userScope={threadStorageScope}
           dark={dark}
           onToggleDark={handleToggleDark}
           authEnabled={authEnabled}
@@ -646,7 +653,14 @@ export function App() {
               onLaunchChat={launchChat}
             />
           )}
-          {view === 'chat' && <ChatWorkspacePage launchDraft={chatDraft} />}
+          {view === 'chat' && (
+            <ChatWorkspacePage
+              key={threadStorageScope ?? 'unauth'}
+              launchDraft={chatDraft}
+              userScope={threadStorageScope}
+              isAuthenticated={isAuthenticated}
+            />
+          )}
           {view === 'workspace' && (
             <WorkspacePage
               onOpenChatSession={({ sessionId, projectId }) =>

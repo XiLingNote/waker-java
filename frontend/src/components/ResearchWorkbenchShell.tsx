@@ -51,6 +51,7 @@ import {
 import {
   deleteThreadOnServer,
   filterThreadsByArchiveState,
+  loadLegacySharedThreads,
   loadLocalThreads,
   mergeRemoteThreads,
   saveLocalThreads,
@@ -69,6 +70,7 @@ import type {
 import type { SettingsTabKey } from './SettingsModal';
 
 interface ResearchWorkbenchShellProps {
+  userScope?: string | null;
   dark: boolean;
   onToggleDark: () => void;
   authEnabled: boolean;
@@ -108,6 +110,7 @@ function createThreadId(): string {
 }
 
 export function ResearchWorkbenchShell({
+  userScope,
   dark,
   onToggleDark,
   authEnabled,
@@ -121,6 +124,7 @@ export function ResearchWorkbenchShell({
 }: ResearchWorkbenchShellProps) {
   const { notify } = useToast();
   const queryClient = useQueryClient();
+  const canQueryProtected = (!authEnabled || isAuthenticated) && userScope !== null;
 
   const [subView, setSubView] = useState<ResearchSubViewKey>(() => {
     if (typeof window !== 'undefined' && window.location.pathname === '/workspace/usage') {
@@ -142,13 +146,13 @@ export function ResearchWorkbenchShell({
     nonce: number;
   } | null>(null);
 
-  // 研究线程状态（与控制台共享本地线程存储，并与后端 /api/threads 跨端同步）
-  const [threads, setThreads] = useState<LocalThreadItem[]>(loadLocalThreads);
+  // 研究线程状态（按登录用户作用域隔离本地线程存储，并与后端 /api/threads 跨端同步）
+  const [threads, setThreads] = useState<LocalThreadItem[]>(() => loadLocalThreads(userScope));
   const threadsRef = useRef<LocalThreadItem[]>(threads);
   threadsRef.current = threads;
 
   const [activeThreadId, setActiveThreadId] = useState<string>(() => {
-    const existing = loadLocalThreads();
+    const existing = loadLocalThreads(userScope);
     const firstActive = existing.find((t) => !t.archived);
     return firstActive?.threadId || existing[0]?.threadId || createThreadId();
   });
@@ -164,9 +168,10 @@ export function ResearchWorkbenchShell({
   const [renameDraft, setRenameDraft] = useState('');
   const [deleteTargetThread, setDeleteTargetThread] = useState<LocalThreadItem | null>(null);
 
-  const { data: projects = [] } = useQuery({
+  const { data: projects = [], isSuccess: projectsLoaded } = useQuery({
     queryKey: ['projects', 'active'],
     queryFn: () => wakerApi.listProjects('active'),
+    enabled: canQueryProtected,
   });
 
   const {
@@ -176,12 +181,13 @@ export function ResearchWorkbenchShell({
   } = useQuery({
     queryKey: ['thread-artifacts', activeThreadId],
     queryFn: () => wakerApi.listThreadArtifacts(activeThreadId),
-    enabled: Boolean(activeThreadId),
+    enabled: canQueryProtected && Boolean(activeThreadId),
+    retry: false,
   });
 
   useEffect(() => {
-    saveLocalThreads(threads, 80);
-  }, [threads]);
+    saveLocalThreads(threads, 80, userScope);
+  }, [threads, userScope]);
 
   // 全局 ⌘K / Ctrl+K 打开研究命令面板
   useEffect(() => {
@@ -211,15 +217,18 @@ export function ResearchWorkbenchShell({
     return () => document.removeEventListener('mousedown', onMouseDown);
   }, [openMenuThreadId]);
 
-  // 登录后自动拉取后端全部线程（含已归档）并与本地缓存合并去重
+  // 登录后自动拉取后端全部线程（含已归档）并与当前用户作用域本地缓存合并去重
   useEffect(() => {
-    if (authEnabled && !isAuthenticated) return;
+    if (!canQueryProtected) return;
     let cancelled = false;
     void wakerApi
       .listThreads({ include_archived: true, limit: 200 })
       .then((remote) => {
         if (cancelled || remote.length === 0) return;
-        setThreads((prev) => mergeRemoteThreads(prev, remote));
+        const legacyFallbackThreads = loadLegacySharedThreads();
+        setThreads((prev) =>
+          mergeRemoteThreads(prev, remote, { legacyFallbackThreads }),
+        );
       })
       .catch(() => {
         // 离线或后端不可达时保留本地线程列表
@@ -227,7 +236,7 @@ export function ResearchWorkbenchShell({
     return () => {
       cancelled = true;
     };
-  }, [authEnabled, isAuthenticated]);
+  }, [canQueryProtected]);
 
   // 响应外部唤醒（新建、项目会话打开、主动简报唤醒）
   useEffect(() => {
@@ -597,6 +606,34 @@ export function ResearchWorkbenchShell({
       notify(`已切换执行模式为 ${nextMode.toUpperCase()}`);
     },
     [notify, queryClient],
+  );
+
+  const handleInvalidateThread = useCallback(
+    (invalidThreadId: string, replacementThread?: LocalThreadItem): string => {
+      const remaining = threadsRef.current.filter((t) => t.threadId !== invalidThreadId);
+      if (replacementThread) {
+        setThreads((prev) => {
+          const filtered = prev.filter(
+            (t) =>
+              t.threadId !== invalidThreadId &&
+              t.threadId !== replacementThread.threadId,
+          );
+          return sortThreadsForDisplay([replacementThread, ...filtered]);
+        });
+        setActiveThreadId(replacementThread.threadId);
+        setThreadListTab('active');
+        void syncThreadToServer(replacementThread, { includeProjectId: true });
+        return replacementThread.threadId;
+      }
+      const fallbackId =
+        (remaining.find((t) => !t.archived) ?? remaining[0])?.threadId || createThreadId();
+      setThreads((prev) => prev.filter((t) => t.threadId !== invalidThreadId));
+      setActiveThreadId((prevActive) =>
+        prevActive === invalidThreadId ? fallbackId : prevActive,
+      );
+      return fallbackId;
+    },
+    [],
   );
 
   const handleSelectThreadFromPalette = useCallback((threadId: string) => {
@@ -1125,9 +1162,12 @@ export function ResearchWorkbenchShell({
               activeThread={activeThread}
               allThreads={threads}
               projects={projects}
+              projectsLoaded={projectsLoaded}
+              sessionReady={canQueryProtected}
               initialPrompt={pendingPrompt}
               onConsumeInitialPrompt={() => setPendingPrompt(undefined)}
               onUpdateThread={handleUpdateThread}
+              onInvalidateThread={handleInvalidateThread}
               onSelectProjectForThread={handleSelectProjectForThread}
               onRestoreArchivedThread={(threadId) => {
                 handleToggleArchiveThread(threadId, false);
@@ -1229,7 +1269,7 @@ export function ResearchWorkbenchShell({
       {/* 右栏：可折叠/可切换宽度的 Artifact 预览与编辑工作台 */}
       {artifactOpen && (
         <ArtifactInspectorPane
-          threadId={activeThreadId}
+          threadId={canQueryProtected ? activeThreadId : ''}
           artifacts={threadArtifacts}
           projects={projects}
           currentProjectId={activeThread?.projectId}

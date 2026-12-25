@@ -34,6 +34,8 @@ import { useToast } from '../components/ToastProvider';
 import { formatAguiExecutionError } from '../utils/llmErrorFormatting';
 import {
   deleteThreadOnServer,
+  isThreadNotFoundError,
+  loadLegacySharedThreads,
   loadLocalThreads,
   mergeRemoteThreads,
   saveLocalThreads,
@@ -56,27 +58,34 @@ export interface ChatLaunchDraft {
 
 interface ChatWorkspacePageProps {
   launchDraft: ChatLaunchDraft | null;
+  userScope?: string | null;
+  isAuthenticated?: boolean;
 }
 
 function newThreadId(): string {
   return `thr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
+export function ChatWorkspacePage({
+  launchDraft,
+  userScope,
+  isAuthenticated = true,
+}: ChatWorkspacePageProps) {
   const { notify } = useToast();
   const queryClient = useQueryClient();
+  const sessionReady = isAuthenticated && userScope !== null;
 
-  const [threads, setThreads] = useState<LocalThreadItem[]>(loadLocalThreads);
+  const [threads, setThreads] = useState<LocalThreadItem[]>(() => loadLocalThreads(userScope));
   const threadsRef = useRef<LocalThreadItem[]>(threads);
   threadsRef.current = threads;
 
   const [activeThreadId, setActiveThreadId] = useState<string>(() => {
-    const existing = loadLocalThreads();
+    const existing = loadLocalThreads(userScope);
     return existing[0]?.threadId || newThreadId();
   });
   const [selectedEmpId, setSelectedEmpId] = useState('general-assistant');
   const [selectedProjectId, setSelectedProjectId] = useState<string>(() => {
-    const existing = loadLocalThreads();
+    const existing = loadLocalThreads(userScope);
     return existing[0]?.projectId || '';
   });
   const [execMode, setExecMode] = useState<'agui' | 'hitl'>('agui');
@@ -103,11 +112,13 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
   const { data: employees = [] } = useQuery({
     queryKey: ['employees', 'enabled'],
     queryFn: () => wakerApi.listEmployees({ enabled: true }),
+    enabled: sessionReady,
   });
 
-  const { data: projects = [] } = useQuery({
+  const { data: projects = [], isSuccess: projectsLoaded } = useQuery({
     queryKey: ['projects', 'active'],
     queryFn: () => wakerApi.listProjects('active'),
+    enabled: sessionReady,
   });
 
   const activeThread = useMemo(
@@ -116,38 +127,52 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
   );
 
   const effectiveEmpId = activeThread?.employeeId || selectedEmpId || employees[0]?.employee_id || 'general-assistant';
-  const effectiveProjectId = activeThread ? activeThread.projectId || '' : selectedProjectId;
+  const rawProjectId = activeThread ? activeThread.projectId || '' : selectedProjectId;
+  const effectiveProjectId = useMemo(() => {
+    if (!rawProjectId) return '';
+    if (projectsLoaded && !projects.some((p) => p.id === rawProjectId)) {
+      return '';
+    }
+    return rawProjectId;
+  }, [projects, projectsLoaded, rawProjectId]);
 
   const { data: threadUploads = [], refetch: refetchUploads } = useQuery({
     queryKey: ['thread-uploads', activeThreadId],
     queryFn: () => wakerApi.listThreadUploads(activeThreadId),
-    enabled: drawerOpen && Boolean(activeThreadId),
+    enabled: sessionReady && drawerOpen && Boolean(activeThreadId),
+    retry: false,
   });
 
   const { data: threadArtifacts = [], refetch: refetchArtifacts } = useQuery({
     queryKey: ['thread-artifacts', activeThreadId],
     queryFn: () => wakerApi.listThreadArtifacts(activeThreadId),
-    enabled: drawerOpen && Boolean(activeThreadId),
+    enabled: sessionReady && drawerOpen && Boolean(activeThreadId),
+    retry: false,
   });
 
   const { data: sessionApprovals = [], refetch: refetchSessionApprovals } = useQuery({
     queryKey: ['session-approvals', activeThreadId],
     queryFn: () => wakerApi.listSessionApprovals(activeThreadId),
-    enabled: Boolean(activeThreadId) && (drawerOpen || execMode === 'hitl'),
+    enabled: sessionReady && Boolean(activeThreadId) && (drawerOpen || execMode === 'hitl'),
+    retry: false,
   });
 
   useEffect(() => {
-    saveLocalThreads(threads, 60);
-  }, [threads]);
+    saveLocalThreads(threads, 60, userScope);
+  }, [threads, userScope]);
 
-  // 挂载时自动拉取后端持久化线程列表并与本地缓存合并去重（失败优雅降级）
+  // 挂载时自动拉取后端持久化线程列表并与当前用户作用域本地缓存合并去重（失败优雅降级）
   useEffect(() => {
+    if (!sessionReady) return;
     let cancelled = false;
     void wakerApi
       .listThreads({ limit: 100 })
       .then((remote) => {
         if (cancelled || remote.length === 0) return;
-        setThreads((prev) => mergeRemoteThreads(prev, remote));
+        const legacyFallbackThreads = loadLegacySharedThreads();
+        setThreads((prev) =>
+          mergeRemoteThreads(prev, remote, { legacyFallbackThreads }),
+        );
       })
       .catch(() => {
         // 离线或未登录时保留本地线程
@@ -155,12 +180,12 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [sessionReady]);
 
   // 打开或切换线程时，从后端 AgentStateStore 同步完整历史消息：
   // 解决钉钉/飞书/微信机器人同步的会话在本地只缓存了部分消息（或为空）导致聊天记录缺失的问题。
   useEffect(() => {
-    if (!activeThreadId || streaming) return;
+    if (!sessionReady || !activeThreadId || streaming) return;
     let cancelled = false;
     void wakerApi
       .getThreadMessages(activeThreadId)
@@ -202,13 +227,21 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
           return next;
         });
       })
-      .catch(() => {
-        // 网络异常或尚无持久化上下文时保留本地消息
+      .catch((err) => {
+        if (!cancelled && isThreadNotFoundError(err)) {
+          setThreads((prev) => {
+            const next = prev.filter((t) => t.threadId !== activeThreadId);
+            setActiveThreadId((curr) =>
+              curr === activeThreadId ? next[0]?.threadId || newThreadId() : curr,
+            );
+            return next;
+          });
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [activeThreadId, activeThread?.channelType, activeThread?.source, streaming]);
+  }, [sessionReady, activeThreadId, activeThread?.channelType, activeThread?.source, streaming]);
 
   useEffect(() => {
     if (!launchDraft) return;
@@ -359,22 +392,39 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
     const content = input.trim();
     if (!content || streaming) return;
 
-    const tid = activeThreadId || newThreadId();
+    let tid = activeThreadId || newThreadId();
     const empId = effectiveEmpId;
     const runId = `run-${Date.now().toString(36)}`;
+    const userMsg: ChatTimelineMessage = {
+      id: `usr-${Date.now()}`,
+      role: 'user',
+      content,
+      ts: new Date().toISOString(),
+    };
 
     setInput('');
-    upsertThreadMessage(
-      tid,
-      empId,
-      {
-        id: `usr-${Date.now()}`,
-        role: 'user',
-        content,
-        ts: new Date().toISOString(),
-      },
-      content,
-    );
+    upsertThreadMessage(tid, empId, userMsg, content);
+
+    const replaceInvalidThread = (invalidTid: string): string => {
+      const freshTid = newThreadId();
+      const nowIso = new Date().toISOString();
+      const freshItem: LocalThreadItem = {
+        threadId: freshTid,
+        title: content.slice(0, 28) || '新协作会话',
+        employeeId: empId,
+        projectId: effectiveProjectId || undefined,
+        lastMessagePreview: content.slice(0, 160),
+        updatedAt: nowIso,
+        messages: [userMsg],
+      };
+      setThreads((prev) => [
+        freshItem,
+        ...prev.filter((t) => t.threadId !== invalidTid && t.threadId !== freshTid),
+      ]);
+      setActiveThreadId(freshTid);
+      void syncThreadToServer(freshItem, { includeProjectId: true });
+      return freshTid;
+    };
 
     setStreaming(true);
     if (execMode === 'agui') {
@@ -382,7 +432,7 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
       abortRef.current = controller;
       setLiveAssistant({ text: '', reasoning: '', toolCalls: [], runId });
       try {
-        const finalState = await streamAguiRun({
+        let finalState = await streamAguiRun({
           employeeId: empId,
           threadId: tid,
           runId,
@@ -398,6 +448,26 @@ export function ChatWorkspacePage({ launchDraft }: ChatWorkspacePageProps) {
             });
           },
         });
+        if (finalState.error && isThreadNotFoundError(finalState.error)) {
+          tid = replaceInvalidThread(tid);
+          const retryRunId = `run-${Date.now().toString(36)}`;
+          finalState = await streamAguiRun({
+            employeeId: empId,
+            threadId: tid,
+            runId: retryRunId,
+            messageText: content,
+            forwardedProps: effectiveProjectId ? { projectId: effectiveProjectId } : undefined,
+            signal: controller.signal,
+            onEvent: (_ev, state) => {
+              setLiveAssistant({
+                text: state.text,
+                reasoning: state.reasoning,
+                toolCalls: state.toolCalls,
+                runId: state.runId,
+              });
+            },
+          });
+        }
         if (finalState.error) {
           upsertThreadMessage(tid, empId, {
             id: `err-${Date.now()}`,

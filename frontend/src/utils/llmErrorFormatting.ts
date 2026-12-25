@@ -69,5 +69,12 @@ export function formatAguiExecutionError(
     );
   }
 
+  if (lower.includes('thread not found')) {
+    return (
+      '当前会话不存在或无访问权限（可能属于其他登录账号或已被删除），请新建对话后重试。\n' +
+      `原始错误：${trimmed}`
+    );
+  }
+
   return `${prefix}：${trimmed}`;
 }
