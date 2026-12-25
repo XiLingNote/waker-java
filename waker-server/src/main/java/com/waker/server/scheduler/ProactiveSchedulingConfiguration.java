@@ -31,9 +31,11 @@ import com.waker.storage.signal.SignalEventRepository;
 import com.waker.storage.signal.SignalSourceRepository;
 import io.agentscope.core.state.AgentStateStore;
 import java.net.http.HttpClient;
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -132,8 +134,27 @@ public class ProactiveSchedulingConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(DailyBackgroundBudget.class)
-    public DailyBackgroundBudget dailyBackgroundBudget(ObjectProvider<Clock> clockProvider) {
-        return new DailyBackgroundBudget(clockProvider.getIfAvailable(Clock::systemUTC));
+    public DailyBackgroundBudget dailyBackgroundBudget(
+            ObjectProvider<Clock> clockProvider, ObjectProvider<JdbcTemplate> jdbcTemplateProvider) {
+        Clock clock = clockProvider.getIfAvailable(Clock::systemUTC);
+        JdbcTemplate jdbcTemplate = jdbcTemplateProvider.getIfAvailable();
+        if (jdbcTemplate == null) {
+            return new DailyBackgroundBudget(clock);
+        }
+        return new DailyBackgroundBudget(clock, utcDay -> {
+            Instant dayStart = utcDay.atStartOfDay(ZoneOffset.UTC).toInstant();
+            Instant dayEnd = utcDay.plusDays(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+            Integer count = jdbcTemplate.queryForObject(
+                    """
+                    SELECT COUNT(*) FROM signal_events
+                    WHERE processed_at >= ? AND processed_at < ?
+                      AND gate_decision IN ('trigger', 'skip', 'error')
+                    """,
+                    Integer.class,
+                    Timestamp.from(dayStart),
+                    Timestamp.from(dayEnd));
+            return count == null ? 0 : count;
+        });
     }
 
     @Bean

@@ -343,7 +343,35 @@ class AuthAndObservabilityIntegrationTest {
                 .andReturn();
         assertTrue(completed.getResponse().getContentAsString().contains("RUN_FINISHED"));
 
-        MvcResult promRes = mockMvc.perform(get("/actuator/prometheus"))
+        // Anonymous access to sensitive actuator metrics/prometheus endpoints must be rejected with 401
+        mockMvc.perform(get("/actuator/prometheus")).andExpect(status().isUnauthorized());
+
+        // Non-admin user must receive 403 Forbidden on actuator metrics and global employee/skills mutations
+        mockMvc.perform(get("/actuator/prometheus").header(HttpHeaders.AUTHORIZATION, authHeader))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/skills/reload").header(HttpHeaders.AUTHORIZATION, authHeader))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(post("/api/employees")
+                        .header(HttpHeaders.AUTHORIZATION, authHeader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"id\":\"unauth-emp\",\"name\":\"Unauth\"}"))
+                .andExpect(status().isForbidden());
+
+        // Admin user can scrape /actuator/prometheus cleanly
+        MvcResult adminLoginRes = mockMvc.perform(post("/api/auth/login/local")
+                        .header("X-Forwarded-For", "198.51.100.77")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"admin\",\"password\":\"NewStrongPass456!\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String adminAuthHeader = "Bearer "
+                + objectMapper
+                        .readTree(adminLoginRes.getResponse().getContentAsString())
+                        .get("access_token")
+                        .asText();
+
+        MvcResult promRes = mockMvc.perform(
+                        get("/actuator/prometheus").header(HttpHeaders.AUTHORIZATION, adminAuthHeader))
                 .andExpect(status().isOk())
                 .andReturn();
         String metricsText = promRes.getResponse().getContentAsString();

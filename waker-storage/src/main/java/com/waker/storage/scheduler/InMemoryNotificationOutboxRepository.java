@@ -3,12 +3,16 @@ package com.waker.storage.scheduler;
 import com.waker.common.error.ErrorCode;
 import com.waker.common.error.WakerException;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Collectors;
 
 /**
  * Thread-safe in-memory fallback implementation of {@link NotificationOutboxRepository}.
@@ -77,6 +81,51 @@ public class InMemoryNotificationOutboxRepository implements NotificationOutboxR
                 .filter(r -> "pending".equals(r.status()))
                 .sorted(Comparator.comparing(
                         NotificationOutboxRecord::createdAt, Comparator.nullsLast(Comparator.naturalOrder())))
+                .limit(safeLimit)
+                .toList();
+    }
+
+    @Override
+    public List<NotificationOutboxRecord> listDispatchable(
+            int limit, Collection<String> allowedChannels, int maxRetries, Instant retryFailedBefore) {
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        int effectiveMaxRetries = Math.max(0, maxRetries);
+        Instant cutoff = retryFailedBefore != null ? retryFailedBefore : Instant.now();
+
+        Set<String> channelSet = allowedChannels == null
+                ? null
+                : allowedChannels.stream()
+                        .filter(c -> c != null && !c.isBlank())
+                        .map(c -> c.trim().toLowerCase(Locale.ROOT))
+                        .collect(Collectors.toSet());
+        if (channelSet != null && channelSet.isEmpty()) {
+            return List.of();
+        }
+
+        return store.values().stream()
+                .filter(r -> {
+                    if (channelSet != null) {
+                        String ch = r.channelType() == null
+                                ? ""
+                                : r.channelType().trim().toLowerCase(Locale.ROOT);
+                        if (!channelSet.contains(ch)) {
+                            return false;
+                        }
+                    }
+                    if ("pending".equals(r.status())) {
+                        return true;
+                    }
+                    if ("failed".equals(r.status()) && r.retryCount() < effectiveMaxRetries) {
+                        Instant updated = r.updatedAt() != null ? r.updatedAt() : r.createdAt();
+                        return updated == null || !updated.isAfter(cutoff);
+                    }
+                    return false;
+                })
+                .sorted(Comparator.comparingInt(NotificationOutboxRecord::retryCount)
+                        .thenComparing(
+                                NotificationOutboxRecord::updatedAt, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(
+                                NotificationOutboxRecord::createdAt, Comparator.nullsLast(Comparator.naturalOrder())))
                 .limit(safeLimit)
                 .toList();
     }

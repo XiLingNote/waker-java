@@ -14,11 +14,13 @@ export function AuthModal({ open, setupStatus, onAuthenticated }: AuthModalProps
   const { notify } = useToast();
   const needsSetup = Boolean(setupStatus?.needs_setup);
   const allowRegistration = Boolean(setupStatus?.allow_registration);
+  const bootstrapTokenRequired = Boolean(setupStatus?.bootstrap_token_required);
 
   const [mode, setMode] = useState<'login' | 'register' | 'pat'>('login');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [bootstrapToken, setBootstrapToken] = useState('');
   const [patToken, setPatToken] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
@@ -36,6 +38,7 @@ export function AuthModal({ open, setupStatus, onAuthenticated }: AuthModalProps
           username: username.trim(),
           email: email.trim() || undefined,
           password,
+          bootstrap_token: bootstrapToken.trim() || undefined,
         });
         notify('管理员账号初始化成功并已登录');
       } else if (effectiveMode === 'register') {
@@ -182,6 +185,21 @@ export function AuthModal({ open, setupStatus, onAuthenticated }: AuthModalProps
                   className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm outline-none focus:border-[var(--brand)]"
                 />
               </div>
+              {effectiveMode === 'initialize' && bootstrapTokenRequired && (
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                    初始化引导令牌（AUTH_BOOTSTRAP_TOKEN）
+                  </label>
+                  <input
+                    type="password"
+                    required
+                    value={bootstrapToken}
+                    onChange={(e) => setBootstrapToken(e.target.value)}
+                    placeholder="输入服务端 .env 中配置的引导令牌"
+                    className="font-mono-num w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-sm outline-none focus:border-[var(--brand)]"
+                  />
+                </div>
+              )}
             </>
           )}
 

@@ -17,13 +17,16 @@ import com.waker.storage.signal.ProactiveDigestRepository;
 import com.waker.storage.thread.ThreadMetaRecord;
 import com.waker.storage.thread.ThreadMetaRepository;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
@@ -39,6 +42,10 @@ public final class ProactiveImDispatcher {
 
     private static final Logger log = LoggerFactory.getLogger(ProactiveImDispatcher.class);
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+    public static final int DEFAULT_MAX_OUTBOX_RETRIES = 5;
+    public static final Duration DEFAULT_RETRY_BACKOFF = Duration.ofSeconds(30);
+    private static final List<String> KNOWN_IM_PROVIDERS = List.of("dingtalk", "feishu", "wechat");
+    private static final Set<String> VIRTUAL_FANOUT_CHANNELS = Set.of("web", "auto", "im", "all", "web_only");
 
     public record DispatchResult(int processedCount, int sentCount, int failedCount, int skippedCount) {}
 
@@ -81,7 +88,13 @@ public final class ProactiveImDispatcher {
             return new DispatchResult(0, 0, 0, 0);
         }
         try {
-            List<NotificationOutboxRecord> pending = outboxRepository.listPending(limit);
+            Instant now = clock.instant();
+            Set<String> dispatchableChannels = new LinkedHashSet<>(VIRTUAL_FANOUT_CHANNELS);
+            List<String> runningImProviders = resolveRunningImProviders();
+            dispatchableChannels.addAll(runningImProviders);
+
+            List<NotificationOutboxRecord> pending = outboxRepository.listDispatchable(
+                    limit, dispatchableChannels, DEFAULT_MAX_OUTBOX_RETRIES, now.minus(DEFAULT_RETRY_BACKOFF));
             int processed = 0;
             int sent = 0;
             int failed = 0;
@@ -91,12 +104,37 @@ public final class ProactiveImDispatcher {
                 String channel = entry.channelType() == null
                         ? ""
                         : entry.channelType().trim().toLowerCase(Locale.ROOT);
-                Optional<ChannelAdapter> adapterOpt = channelService.findAdapter(channel);
-                if (adapterOpt.isEmpty()) {
-                    skipped++;
+                if ("web_only".equals(channel)) {
+                    processed++;
+                    markWebDigestDeliveredIfPresent(entry);
+                    outboxRepository.markSent(entry.id());
+                    sent++;
                     continue;
                 }
-                if (!adapterOpt.get().isRunning()) {
+                if ("web".equals(channel) || "auto".equals(channel)) {
+                    processed++;
+                    fanoutBestEffortToConnectedIm(entry, runningImProviders);
+                    markWebDigestDeliveredIfPresent(entry);
+                    outboxRepository.markSent(entry.id());
+                    sent++;
+                    continue;
+                }
+                if ("im".equals(channel) || "all".equals(channel)) {
+                    processed++;
+                    int deliveredCount = fanoutBestEffortToConnectedIm(entry, runningImProviders);
+                    if (deliveredCount > 0) {
+                        outboxRepository.markSent(entry.id());
+                        sent++;
+                    } else {
+                        outboxRepository.markFailed(
+                                entry.id(), "No active connected IM target found for userId=" + entry.userId());
+                        failed++;
+                    }
+                    continue;
+                }
+
+                Optional<ChannelAdapter> adapterOpt = channelService.findAdapter(channel);
+                if (adapterOpt.isEmpty() || !adapterOpt.get().isRunning()) {
                     skipped++;
                     continue;
                 }
@@ -127,17 +165,14 @@ public final class ProactiveImDispatcher {
 
     /**
      * Dispatches a specific {@link ProactiveDigestRecord} directly to the user's connected IM target
-     * (used by manual trigger APIs or tests).
+     * (used by manual trigger APIs or tests). When the digest's stored deliveryChannel is {@code web} or {@code auto},
+     * automatically fans out to any running IM channel connected by the user.
      */
     public boolean dispatchDigest(ProactiveDigestRecord digest) {
         Objects.requireNonNull(digest, "digest must not be null");
         String channel = digest.deliveryChannel() == null
                 ? ""
                 : digest.deliveryChannel().trim().toLowerCase(Locale.ROOT);
-        Optional<ChannelAdapter> adapterOpt = channelService.findAdapter(channel);
-        if (adapterOpt.isEmpty() || !adapterOpt.get().isRunning()) {
-            return false;
-        }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("digest_id", digest.id());
         payload.put("session_id", digest.sessionId());
@@ -146,7 +181,75 @@ public final class ProactiveImDispatcher {
         payload.put("title", digest.title());
         payload.put("urgency", digest.urgency());
         payload.put("summary_markdown", digest.summaryMarkdown());
-        return deliverDigestPayload(digest.userId(), channel, JsonUtils.readTree(JsonUtils.toJson(payload)));
+        JsonNode payloadNode = JsonUtils.readTree(JsonUtils.toJson(payload));
+
+        if (channel.isEmpty() || VIRTUAL_FANOUT_CHANNELS.contains(channel)) {
+            boolean anyDelivered = false;
+            for (String provider : resolveRunningImProviders()) {
+                try {
+                    if (deliverDigestPayload(digest.userId(), provider, payloadNode)) {
+                        anyDelivered = true;
+                    }
+                } catch (Exception ex) {
+                    log.warn(
+                            "Failed to fan-out digestId={} to IM provider={}: {}",
+                            digest.id(),
+                            provider,
+                            ex.getMessage());
+                }
+            }
+            return anyDelivered;
+        }
+
+        Optional<ChannelAdapter> adapterOpt = channelService.findAdapter(channel);
+        if (adapterOpt.isEmpty() || !adapterOpt.get().isRunning()) {
+            return false;
+        }
+        return deliverDigestPayload(digest.userId(), channel, payloadNode);
+    }
+
+    private List<String> resolveRunningImProviders() {
+        return KNOWN_IM_PROVIDERS.stream()
+                .filter(p -> channelService
+                        .findAdapter(p)
+                        .map(ChannelAdapter::isRunning)
+                        .orElse(false))
+                .toList();
+    }
+
+    private int fanoutBestEffortToConnectedIm(NotificationOutboxRecord entry, List<String> runningImProviders) {
+        if (runningImProviders.isEmpty()
+                || entry.userId() == null
+                || entry.userId().isBlank()) {
+            return 0;
+        }
+        int count = 0;
+        for (String provider : runningImProviders) {
+            try {
+                if (dispatchOutboxEntry(entry, provider)) {
+                    count++;
+                }
+            } catch (Exception ex) {
+                log.warn(
+                        "Best-effort IM fan-out failed for outbox id={} provider={}: {}",
+                        entry.id(),
+                        provider,
+                        ex.getMessage());
+            }
+        }
+        return count;
+    }
+
+    private void markWebDigestDeliveredIfPresent(NotificationOutboxRecord entry) {
+        JsonNode payload = parseJsonSafe(entry.payloadJson());
+        String digestId = textField(payload, "digest_id");
+        if (!digestId.isEmpty()) {
+            Optional<ProactiveDigestRecord> existing = digestRepository.findById(digestId);
+            if (existing.isPresent()
+                    && "pending".equalsIgnoreCase(existing.get().deliveryStatus())) {
+                digestRepository.updateDeliveryStatus(digestId, "delivered", clock.instant());
+            }
+        }
     }
 
     private boolean dispatchOutboxEntry(NotificationOutboxRecord entry, String channel) {
@@ -282,16 +385,15 @@ public final class ProactiveImDispatcher {
         }
         List<ChannelConnectionRecord> connections =
                 connectionRepository.listConnectedByOwnerAndProvider(userId, channel);
-        if (connections.isEmpty()) {
-            return Optional.empty();
-        }
-        ChannelConnectionRecord primaryConn = connections.get(0);
-        Map<String, Object> connMeta = parseMap(primaryConn.metadataJson());
-        String preferredGroupName = stringObj(connMeta.get("notification_group_name"));
-
         List<ChannelThreadBindingRecord> userBindings = threadBindingRepository.listByUser(userId).stream()
                 .filter(b -> channel.equalsIgnoreCase(b.channelType()))
                 .toList();
+        if (connections.isEmpty() && userBindings.isEmpty()) {
+            return Optional.empty();
+        }
+        ChannelConnectionRecord primaryConn = connections.isEmpty() ? null : connections.get(0);
+        Map<String, Object> connMeta = primaryConn == null ? Map.of() : parseMap(primaryConn.metadataJson());
+        String preferredGroupName = stringObj(connMeta.get("notification_group_name"));
 
         ChannelThreadBindingRecord matchedBinding = null;
         if (explicitChatId != null && !explicitChatId.isBlank()) {
@@ -325,6 +427,9 @@ public final class ProactiveImDispatcher {
         }
 
         // Fallback when user has an active connection but no chat binding yet (e.g., direct WeChat DM)
+        if (primaryConn == null) {
+            return Optional.empty();
+        }
         String fallbackChatId = firstNonBlank(
                 explicitChatId,
                 firstNonBlank(stringObj(connMeta.get("last_chat_id")), primaryConn.externalAccountId()));

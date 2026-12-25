@@ -92,7 +92,16 @@ public final class ToolApprovalPolicy {
                     Pattern.compile("\\b(?:shutdown|reboot|poweroff|halt)\\b", Pattern.CASE_INSENSITIVE)),
             new NamedPattern(
                     "chmod_world_writable",
-                    Pattern.compile("\\bchmod\\s+(?:-R\\s+)?(?:0?777|a\\+rwx)\\b", Pattern.CASE_INSENSITIVE)));
+                    Pattern.compile("\\bchmod\\s+(?:-R\\s+)?(?:0?777|a\\+rwx)\\b", Pattern.CASE_INSENSITIVE)),
+            new NamedPattern(
+                    "remote_pipe_exec",
+                    Pattern.compile(
+                            "\\b(?:curl|wget)\\b[^|\\n]*\\|\\s*(?:sudo\\s+)?(?:ba)?sh\\b", Pattern.CASE_INSENSITIVE)),
+            new NamedPattern(
+                    "sensitive_host_file",
+                    Pattern.compile(
+                            "(?:/etc/(?:shadow|sudoers)|/proc/[^\\s/]+/environ|/var/run/docker\\.sock|(?:^|[\\s/\"'])\\.env(?:\\b|[\"']))",
+                            Pattern.CASE_INSENSITIVE)));
 
     private static final Pattern SHELL_MUTATING_PATTERN = Pattern.compile(
             "\\b(?:rm|mv|chmod|chown|kill|pkill|curl|wget|ssh|scp|git\\s+push|docker\\s+rm|kubectl\\s+(?:delete|apply|rollout)|pip\\s+install)\\b",
@@ -110,6 +119,10 @@ public final class ToolApprovalPolicy {
 
     public ToolApprovalPolicy(boolean denyCriticalRedline) {
         this.denyCriticalRedline = denyCriticalRedline;
+    }
+
+    public static boolean isShellToolName(String toolName) {
+        return toolName != null && SHELL_TOOL_NAMES.contains(normalize(toolName));
     }
 
     public Evaluation evaluate(
@@ -188,7 +201,7 @@ public final class ToolApprovalPolicy {
                             fingerprint);
                 }
             }
-            if ((effectiveHitlEnabled || hasInterruptRules)
+            if ((effectiveHitlEnabled || hasInterruptRules || approvalMode == ApprovalMode.AUTO)
                     && SHELL_MUTATING_PATTERN.matcher(cmd).find()) {
                 return new Evaluation(
                         DecisionAction.ASK,

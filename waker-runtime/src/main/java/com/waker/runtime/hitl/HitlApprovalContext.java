@@ -3,8 +3,10 @@ package com.waker.runtime.hitl;
 import com.waker.storage.approval.ToolApprovalRecord;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
@@ -31,6 +33,7 @@ public final class HitlApprovalContext {
     private final boolean hitlEnabled;
     private final Set<String> interruptOnTools;
     private final Set<String> approvedToolCallIds;
+    private final Map<String, String> approvedToolFingerprints;
     private final CopyOnWriteArrayList<ToolApprovalRecord> pendingApprovals = new CopyOnWriteArrayList<>();
     private final CopyOnWriteArrayList<String> deniedReasons = new CopyOnWriteArrayList<>();
 
@@ -46,6 +49,8 @@ public final class HitlApprovalContext {
         this.hitlEnabled = builder.hitlEnabled;
         this.interruptOnTools = Collections.unmodifiableSet(new LinkedHashSet<>(builder.interruptOnTools));
         this.approvedToolCallIds = Collections.unmodifiableSet(new LinkedHashSet<>(builder.approvedToolCallIds));
+        this.approvedToolFingerprints =
+                Collections.unmodifiableMap(new LinkedHashMap<>(builder.approvedToolFingerprints));
     }
 
     public static Builder builder() {
@@ -117,6 +122,21 @@ public final class HitlApprovalContext {
         return toolCallId != null && approvedToolCallIds.contains(toolCallId);
     }
 
+    public Map<String, String> approvedToolFingerprints() {
+        return approvedToolFingerprints;
+    }
+
+    public boolean isApprovedToolCall(String toolCallId, String fingerprint) {
+        if (toolCallId == null) {
+            return false;
+        }
+        String boundFp = approvedToolFingerprints.get(toolCallId);
+        if (boundFp != null) {
+            return Objects.equals(boundFp, fingerprint);
+        }
+        return approvedToolCallIds.contains(toolCallId);
+    }
+
     public void addPendingApproval(ToolApprovalRecord record) {
         if (record != null) {
             pendingApprovals.addIfAbsent(record);
@@ -166,6 +186,7 @@ public final class HitlApprovalContext {
         private boolean hitlEnabled = true;
         private final Set<String> interruptOnTools = new LinkedHashSet<>();
         private final Set<String> approvedToolCallIds = new LinkedHashSet<>();
+        private final Map<String, String> approvedToolFingerprints = new LinkedHashMap<>();
 
         public Builder sessionId(String sessionId) {
             this.sessionId = sessionId;
@@ -212,6 +233,20 @@ public final class HitlApprovalContext {
                         this.approvedToolCallIds.add(id.trim());
                     }
                 }
+            }
+            return this;
+        }
+
+        public Builder approvedToolFingerprints(Map<String, String> fingerprints) {
+            this.approvedToolFingerprints.clear();
+            if (fingerprints != null) {
+                fingerprints.forEach((id, fp) -> {
+                    if (hasText(id) && hasText(fp)) {
+                        String trimmedId = id.trim();
+                        this.approvedToolFingerprints.put(trimmedId, fp.trim());
+                        this.approvedToolCallIds.add(trimmedId);
+                    }
+                });
             }
             return this;
         }

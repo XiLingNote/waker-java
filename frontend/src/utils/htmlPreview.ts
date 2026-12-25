@@ -118,6 +118,68 @@ export function openHtmlInSandboxedTab(
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 120_000);
 }
 
+export function buildUtf8TextPreviewDocument(
+  textContent: string,
+  title = '文档预览',
+): string {
+  const safeTitle = escapeHtmlAttr(title);
+  const safeBody = textContent
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${safeTitle}</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #fafafa;
+      color: #18181b;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "PingFang SC", "Microsoft YaHei", monospace;
+    }
+    header {
+      position: sticky;
+      top: 0;
+      padding: 10px 20px;
+      background: #ffffff;
+      border-bottom: 1px solid #e4e4e7;
+      font-size: 13px;
+      font-weight: 600;
+      color: #3f3f46;
+    }
+    pre {
+      margin: 0;
+      padding: 20px 24px 48px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 13px;
+      line-height: 1.65;
+    }
+  </style>
+</head>
+<body>
+  <header>${safeTitle}</header>
+  <pre>${safeBody}</pre>
+</body>
+</html>`;
+}
+
+export function openTextInUtf8Tab(
+  textContent: string,
+  title = '文档预览',
+  target?: Window | null,
+): void {
+  const doc = buildUtf8TextPreviewDocument(textContent, title);
+  const blob = new Blob([doc], { type: 'text/html;charset=utf-8' });
+  const blobUrl = URL.createObjectURL(blob);
+  navigateOrOpenTab(blobUrl, target);
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 120_000);
+}
+
 function resolveAllowedArtifactPrefix(pathname: string): string | null {
   for (const pattern of ALLOWED_ARTIFACT_ROUTE_PATTERNS) {
     const matched = pattern.exec(pathname);

@@ -384,8 +384,13 @@ public class WakerRuntimeAutoConfiguration {
     public HitlExecutionService hitlExecutionService(
             DigitalEmployeeAgentFactory agentFactory,
             ToolApprovalRepository toolApprovalRepository,
-            ObjectProvider<RunRecorder> runRecorderProvider) {
-        return new HitlExecutionService(agentFactory, toolApprovalRepository, runRecorderProvider.getIfAvailable());
+            ObjectProvider<RunRecorder> runRecorderProvider,
+            ObjectProvider<AgentStateStore> agentStateStoreProvider) {
+        return new HitlExecutionService(
+                agentFactory,
+                toolApprovalRepository,
+                runRecorderProvider.getIfAvailable(),
+                agentStateStoreProvider.getIfAvailable());
     }
 
     @Bean

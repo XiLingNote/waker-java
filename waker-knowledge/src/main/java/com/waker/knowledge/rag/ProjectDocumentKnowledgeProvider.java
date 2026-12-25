@@ -72,46 +72,65 @@ public final class ProjectDocumentKnowledgeProvider implements KnowledgeProvider
         if (userId == null || userId.isBlank()) {
             throw new WakerException(ErrorCode.INVALID_ARGUMENT, "scope.userId must not be blank");
         }
-        List<String> targetProjectIds = resolveTargetProjectIds(query, scope);
-        if (targetProjectIds.isEmpty()) {
-            return List.of();
-        }
-
         List<String> queryTerms = TextSearchTokenizer.tokenize(query.query());
         String normalizedQuery = query.query().trim().toLowerCase(Locale.ROOT);
         List<ScoredDocument> scored = new ArrayList<>();
 
-        for (String projectId : targetProjectIds) {
-            if (projectRepository != null) {
-                ProjectRecord project = projectRepository
-                        .findById(projectId)
-                        .orElseThrow(() -> new WakerException(ErrorCode.NOT_FOUND, "Project not found: " + projectId));
-                if (!Objects.equals(userId, project.userId())) {
-                    throw new WakerException(
-                            ErrorCode.FORBIDDEN, "Cross-project document access denied for projectId=" + projectId);
+        List<String> targetProjectIds = resolveTargetProjectIds(query, scope, userId);
+        if (!targetProjectIds.isEmpty()) {
+            for (String projectId : targetProjectIds) {
+                if (projectRepository != null) {
+                    ProjectRecord project = projectRepository
+                            .findById(projectId)
+                            .orElseThrow(
+                                    () -> new WakerException(ErrorCode.NOT_FOUND, "Project not found: " + projectId));
+                    if (!Objects.equals(userId, project.userId())) {
+                        throw new WakerException(
+                                ErrorCode.FORBIDDEN, "Cross-project document access denied for projectId=" + projectId);
+                    }
                 }
-            }
 
-            List<ProjectDocumentRecord> docs =
-                    projectDocumentRepository.listActiveByProject(projectId, userId, MAX_SCAN_LIMIT, 0);
-            if (docs == null || docs.isEmpty()) {
-                continue;
-            }
-
-            Set<String> allowedDocIds = resolveAllowedDocumentIds(scope, projectId);
-            for (ProjectDocumentRecord doc : docs) {
-                if (doc == null
-                        || doc.isTrashed()
-                        || !Objects.equals(userId, doc.userId())
-                        || !Objects.equals(projectId, doc.projectId())) {
+                List<ProjectDocumentRecord> docs =
+                        projectDocumentRepository.listActiveByProject(projectId, userId, MAX_SCAN_LIMIT, 0);
+                if (docs == null || docs.isEmpty()) {
                     continue;
                 }
-                if (!allowedDocIds.isEmpty() && !allowedDocIds.contains(doc.id())) {
-                    continue;
+
+                Set<String> allowedDocIds = resolveAllowedDocumentIds(scope, projectId);
+                for (ProjectDocumentRecord doc : docs) {
+                    if (doc == null
+                            || doc.isTrashed()
+                            || !Objects.equals(userId, doc.userId())
+                            || !Objects.equals(projectId, doc.projectId())) {
+                        continue;
+                    }
+                    if (!allowedDocIds.isEmpty() && !allowedDocIds.contains(doc.id())) {
+                        continue;
+                    }
+                    double score = computeRelevance(doc, normalizedQuery, queryTerms);
+                    if (score > 0.0) {
+                        scored.add(new ScoredDocument(doc, score));
+                    }
                 }
-                double score = computeRelevance(doc, normalizedQuery, queryTerms);
-                if (score > 0.0) {
-                    scored.add(new ScoredDocument(doc, score));
+            }
+        } else if (isUnscopedAllMode(query, scope)) {
+            List<ProjectDocumentRecord> allUserDocs =
+                    projectDocumentRepository.listActiveByUser(userId, MAX_SCAN_LIMIT, 0);
+            if (allUserDocs != null) {
+                for (ProjectDocumentRecord doc : allUserDocs) {
+                    if (doc == null || doc.isTrashed() || !Objects.equals(userId, doc.userId())) {
+                        continue;
+                    }
+                    String docProjectId = doc.projectId();
+                    Set<String> allowedDocIds =
+                            docProjectId == null ? Set.of() : resolveAllowedDocumentIds(scope, docProjectId);
+                    if (!allowedDocIds.isEmpty() && !allowedDocIds.contains(doc.id())) {
+                        continue;
+                    }
+                    double score = computeRelevance(doc, normalizedQuery, queryTerms);
+                    if (score > 0.0) {
+                        scored.add(new ScoredDocument(doc, score));
+                    }
                 }
             }
         }
@@ -154,8 +173,8 @@ public final class ProjectDocumentKnowledgeProvider implements KnowledgeProvider
         return List.copyOf(hits);
     }
 
-    private static List<String> resolveTargetProjectIds(
-            KnowledgeContracts.KnowledgeQuery query, KnowledgeContracts.KnowledgeScope scope) {
+    private List<String> resolveTargetProjectIds(
+            KnowledgeContracts.KnowledgeQuery query, KnowledgeContracts.KnowledgeScope scope, String userId) {
         if (scope.projectId() != null && !scope.projectId().isBlank()) {
             return List.of(scope.projectId().trim());
         }
@@ -172,7 +191,34 @@ public final class ProjectDocumentKnowledgeProvider implements KnowledgeProvider
             }
             return List.copyOf(ids);
         }
+        if (isUnscopedAllMode(query, scope) && projectRepository != null) {
+            List<ProjectRecord> userProjects = projectRepository.listByUser(userId, false);
+            if (userProjects != null && !userProjects.isEmpty()) {
+                Set<String> ids = new LinkedHashSet<>();
+                for (ProjectRecord project : userProjects) {
+                    if (project != null
+                            && !project.archived()
+                            && Objects.equals(userId, project.userId())
+                            && project.id() != null
+                            && !project.id().isBlank()) {
+                        ids.add(project.id().trim());
+                    }
+                }
+                return List.copyOf(ids);
+            }
+        }
         return List.of();
+    }
+
+    private static boolean isUnscopedAllMode(
+            KnowledgeContracts.KnowledgeQuery query, KnowledgeContracts.KnowledgeScope scope) {
+        if (scope.mode() != KnowledgeContracts.ScopeMode.ALL) {
+            return false;
+        }
+        if (scope.projectId() != null && !scope.projectId().isBlank()) {
+            return false;
+        }
+        return !query.metadata().containsKey("selected_project_ids");
     }
 
     private static Set<String> resolveAllowedDocumentIds(KnowledgeContracts.KnowledgeScope scope, String projectId) {

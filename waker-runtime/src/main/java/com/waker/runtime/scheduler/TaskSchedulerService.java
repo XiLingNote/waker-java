@@ -627,7 +627,8 @@ public final class TaskSchedulerService implements AutoCloseable, DisposableBean
             return new OutboxDispatchResult(0, 0, 0);
         }
         try {
-            List<NotificationOutboxRecord> pending = outboxRepository.listPending(limit);
+            List<NotificationOutboxRecord> pending = outboxRepository.listDispatchable(
+                    limit, null, 5, Instant.now().minusSeconds(30));
             int sent = 0;
             int failed = 0;
             for (NotificationOutboxRecord entry : pending) {

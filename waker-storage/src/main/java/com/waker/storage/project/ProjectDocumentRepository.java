@@ -17,6 +17,10 @@ public interface ProjectDocumentRepository {
 
     List<ProjectDocumentRecord> listActiveByProject(String projectId, String userId, int limit, int offset);
 
+    default List<ProjectDocumentRecord> listActiveByUser(String userId, int limit, int offset) {
+        return List.of();
+    }
+
     int countActiveByProject(String projectId, String userId);
 
     int updateSummary(String id, String summary);

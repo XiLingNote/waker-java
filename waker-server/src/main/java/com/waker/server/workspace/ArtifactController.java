@@ -71,7 +71,7 @@ public final class ArtifactController {
         String encodedName =
                 URLEncoder.encode(file.filename(), StandardCharsets.UTF_8).replace("+", "%20");
         HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.parseMediaType(file.mimeType()));
+        headers.setContentType(WorkspaceFileStore.resolveResponseMediaType(file.mimeType()));
         headers.setContentLength(file.bytes().length);
         headers.set(HttpHeaders.CONTENT_DISPOSITION, dispositionType + "; filename*=UTF-8''" + encodedName);
         headers.set("X-Content-Type-Options", "nosniff");

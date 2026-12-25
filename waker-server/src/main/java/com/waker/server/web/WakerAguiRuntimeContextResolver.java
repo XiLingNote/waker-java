@@ -162,9 +162,15 @@ public final class WakerAguiRuntimeContextResolver implements AguiRuntimeContext
         }
         String forwardedApprovalMode = extractForwardedEnum(
                 input, ALLOWED_APPROVAL_MODES, "approvalMode", "approval_mode", "tool_approval_mode");
-        if (forwardedApprovalMode != null) {
-            builder.put(WakerSessionContextHook.CTX_KEY_APPROVAL_MODE, forwardedApprovalMode);
+        if ("full".equals(forwardedApprovalMode) && !isCurrentUserAdmin(request)) {
+            log.warn(
+                    "Downgrading client-requested approvalMode='full' to 'ask' for non-admin userId={} threadId={}",
+                    userId,
+                    threadId);
+            forwardedApprovalMode = "ask";
         }
+        String effectiveApprovalMode = forwardedApprovalMode != null ? forwardedApprovalMode : "auto";
+        builder.put(WakerSessionContextHook.CTX_KEY_APPROVAL_MODE, effectiveApprovalMode);
 
         applyForwardedKnowledgeScope(input, userId, threadId, builder);
 
@@ -265,6 +271,17 @@ public final class WakerAguiRuntimeContextResolver implements AguiRuntimeContext
             return true;
         }
         return projectRepository.findByIdAndUser(projectId, userId).isPresent();
+    }
+
+    private static boolean isCurrentUserAdmin(AguiRuntimeContextRequest<?> request) {
+        if (request != null && request.getNativeRequest() instanceof HttpServletRequest servletRequest) {
+            Object attr = servletRequest.getAttribute(TraceAndAuthFilter.AUTHENTICATED_USER_ATTR);
+            if (attr instanceof AuthenticatedUser user) {
+                return user.isAdmin();
+            }
+        }
+        AuthenticatedUser current = AuthContext.current();
+        return current != null && current.isAdmin();
     }
 
     private static String resolveCurrentUserId(AguiRuntimeContextRequest<?> request) {

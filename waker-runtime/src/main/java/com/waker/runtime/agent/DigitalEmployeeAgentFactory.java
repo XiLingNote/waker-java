@@ -536,7 +536,12 @@ public final class DigitalEmployeeAgentFactory implements AutoCloseable, Disposa
                             "Absolute workspaceDir must not contain '..' segments: " + configured);
                 }
             }
-            return candidate.normalize();
+            Path normalizedAbsolute = candidate.normalize();
+            if (!normalizedAbsolute.startsWith(workspaceRoot)) {
+                throw new WakerException(
+                        "WORKSPACE_PATH_TRAVERSAL", "Absolute workspaceDir escapes workspaceRoot: " + configured);
+            }
+            return normalizedAbsolute;
         }
         Path resolved = workspaceRoot.resolve(candidate).normalize();
         if (!resolved.startsWith(workspaceRoot)) {

@@ -50,6 +50,7 @@ export interface SetupStatus {
   allow_registration: boolean;
   needs_setup: boolean;
   registration_enabled: boolean;
+  bootstrap_token_required?: boolean;
 }
 
 export interface AuthUser {

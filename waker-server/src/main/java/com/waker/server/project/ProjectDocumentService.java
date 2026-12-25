@@ -138,6 +138,9 @@ public final class ProjectDocumentService {
         }
 
         String mimeType = fileStore.detectMimeType(safeName, bytes);
+        String initialSummary = (markdownText != null && !markdownText.isBlank())
+                ? buildDeterministicSummary(markdownText, 1200)
+                : null;
         Instant now = Instant.now();
         String docId = UUID.randomUUID().toString();
         ProjectDocumentRecord record = new ProjectDocumentRecord(
@@ -150,7 +153,7 @@ public final class ProjectDocumentService {
                 mimeType,
                 fileStore.toRelativePath(originalPath),
                 markdownRelpath,
-                null,
+                initialSummary,
                 sourceThreadId,
                 sourceKind,
                 sourceName,
@@ -296,15 +299,24 @@ public final class ProjectDocumentService {
                 String text = extractText(chunks);
                 if (!text.isBlank()) {
                     String cleaned = text.replaceAll("\\s+", " ").trim();
-                    return cleaned.length() <= 200 ? cleaned : cleaned.substring(0, 200);
+                    String concise = cleaned.length() <= 200 ? cleaned : cleaned.substring(0, 200);
+                    String excerpt = buildDeterministicSummary(snippet, 1000);
+                    return excerpt.isBlank() ? concise : concise + "\n" + excerpt;
                 }
             } catch (Exception ex) {
                 log.debug("Async summary LLM fallback for {}: {}", filename, ex.getMessage());
             }
         }
+        return buildDeterministicSummary(snippet, 1200);
+    }
+
+    private static String buildDeterministicSummary(String rawText, int maxChars) {
+        if (rawText == null || rawText.isBlank()) {
+            return "";
+        }
         String fallback =
-                snippet.replaceAll("#+\\s*", "").replaceAll("\\s+", " ").trim();
-        return fallback.length() <= 140 ? fallback : fallback.substring(0, 140) + "...";
+                rawText.replaceAll("#+\\s*", "").replaceAll("\\s+", " ").trim();
+        return fallback.length() <= maxChars ? fallback : fallback.substring(0, maxChars) + "...";
     }
 
     private static String extractText(List<ChatResponse> chunks) {

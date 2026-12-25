@@ -6,9 +6,13 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
@@ -86,6 +90,42 @@ public class JdbcNotificationOutboxRepository implements NotificationOutboxRepos
                 "SELECT * FROM notification_outbox WHERE status = 'pending' ORDER BY created_at ASC LIMIT ?",
                 ROW_MAPPER,
                 safeLimit);
+    }
+
+    @Override
+    public List<NotificationOutboxRecord> listDispatchable(
+            int limit, Collection<String> allowedChannels, int maxRetries, Instant retryFailedBefore) {
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        int effectiveMaxRetries = Math.max(0, maxRetries);
+        Instant cutoff = retryFailedBefore != null ? retryFailedBefore : Instant.now();
+
+        List<String> cleanChannels = allowedChannels == null
+                ? List.of()
+                : allowedChannels.stream()
+                        .filter(c -> c != null && !c.isBlank())
+                        .map(c -> c.trim().toLowerCase(Locale.ROOT))
+                        .distinct()
+                        .toList();
+        if (allowedChannels != null && cleanChannels.isEmpty()) {
+            return List.of();
+        }
+
+        StringBuilder sql = new StringBuilder(
+                "SELECT * FROM notification_outbox WHERE (status = 'pending' OR (status = 'failed' AND retry_count < ? AND updated_at <= ?))");
+        List<Object> params = new ArrayList<>();
+        params.add(effectiveMaxRetries);
+        params.add(Timestamp.from(cutoff));
+
+        if (allowedChannels != null) {
+            String placeholders = cleanChannels.stream().map(c -> "?").collect(Collectors.joining(", "));
+            sql.append(" AND LOWER(channel_type) IN (").append(placeholders).append(')');
+            params.addAll(cleanChannels);
+        }
+
+        sql.append(" ORDER BY retry_count ASC, updated_at ASC, created_at ASC LIMIT ?");
+        params.add(safeLimit);
+
+        return jdbcTemplate.query(sql.toString(), ROW_MAPPER, params.toArray());
     }
 
     @Override

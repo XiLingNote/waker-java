@@ -49,7 +49,11 @@ public final class AuthController {
     public SetupStatusResponse setupStatus() {
         AuthService.SetupStatus status = authService.setupStatus();
         return new SetupStatusResponse(
-                status.initialized(), status.allowRegistration(), !status.initialized(), status.allowRegistration());
+                status.initialized(),
+                status.allowRegistration(),
+                !status.initialized(),
+                status.allowRegistration(),
+                !status.initialized() && status.bootstrapTokenRequired());
     }
 
     @GetMapping("/providers")
@@ -58,10 +62,17 @@ public final class AuthController {
     }
 
     @PostMapping("/initialize")
-    public AuthSessionResponse initialize(@RequestBody InitializeRequest request, HttpServletResponse response) {
+    public AuthSessionResponse initialize(
+            @RequestBody InitializeRequest request,
+            @RequestHeader(value = "X-Bootstrap-Token", required = false) String headerBootstrapToken,
+            HttpServletResponse response) {
         String username =
                 (request.username() == null || request.username().isBlank()) ? request.email() : request.username();
-        AuthService.AuthSession session = authService.initializeAdmin(username, request.email(), request.password());
+        String effectiveBootstrapToken = (headerBootstrapToken != null && !headerBootstrapToken.isBlank())
+                ? headerBootstrapToken
+                : request.bootstrapToken();
+        AuthService.AuthSession session =
+                authService.initializeAdmin(username, request.email(), request.password(), effectiveBootstrapToken);
         writeAuthCookie(response, session.accessToken());
         return AuthSessionResponse.from(session);
     }
@@ -208,9 +219,15 @@ public final class AuthController {
             @JsonProperty("initialized") boolean initialized,
             @JsonProperty("allow_registration") boolean allowRegistration,
             @JsonProperty("needs_setup") boolean needsSetup,
-            @JsonProperty("registration_enabled") boolean registrationEnabled) {}
+            @JsonProperty("registration_enabled") boolean registrationEnabled,
+            @JsonProperty("bootstrap_token_required") boolean bootstrapTokenRequired) {}
 
-    public record InitializeRequest(String username, String email, String password) {}
+    public record InitializeRequest(
+            String username,
+            String email,
+            String password,
+            @com.fasterxml.jackson.annotation.JsonAlias("bootstrapToken") @JsonProperty("bootstrap_token")
+                    String bootstrapToken) {}
 
     public record LoginRequest(String username, String password) {}
 

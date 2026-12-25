@@ -17,6 +17,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
@@ -30,6 +32,9 @@ import org.slf4j.LoggerFactory;
 public class SignalWatcher {
 
     private static final Logger log = LoggerFactory.getLogger(SignalWatcher.class);
+
+    private static final Set<String> RETRYABLE_GATE_DECISIONS =
+            Set.of("pending", "error", "deferred", "budget_exceeded");
 
     private final SignalSourceRepository sourceRepository;
     private final SignalEventRepository eventRepository;
@@ -125,8 +130,12 @@ public class SignalWatcher {
         WebhookSignatureVerifier.verifyOrThrow(secret, rawBody, signatureHeader);
 
         SignalItem item = SafeHttpSignalFetcher.parseWebhookPayload(rawBody, source);
-        sourceRepository.updatePollState(source.id(), clock.instant(), item.computeContentHash());
-        return ingestItems(source, List.of(item));
+        SignalIngestionResult result = ingestItems(source, List.of(item));
+        boolean hasTransientUnfinished =
+                result.budgetExceededCount() > 0 || hasRetryableEvent(source.id(), item.computeContentHash());
+        String nextFp = hasTransientUnfinished ? source.lastFingerprint() : item.computeContentHash();
+        sourceRepository.updatePollState(source.id(), clock.instant(), nextFp);
+        return result;
     }
 
     /**
@@ -173,13 +182,21 @@ public class SignalWatcher {
                     now);
 
             boolean inserted = eventRepository.insertIfAbsent(event);
+            SignalEventRecord eventToEvaluate = event;
             if (!inserted) {
-                // Zero-token deduplication: duplicate content hash is dropped without calling LLM
-                deduplicatedCount++;
-                continue;
+                Optional<SignalEventRecord> existingOpt = eventRepository.findBySourceAndHash(source.id(), contentHash);
+                if (existingOpt.isPresent()
+                        && isRetryableDecision(existingOpt.get().gateDecision())) {
+                    eventToEvaluate = existingOpt.get();
+                } else {
+                    // Zero-token deduplication: already evaluated terminal signal is dropped without calling LLM
+                    deduplicatedCount++;
+                    continue;
+                }
+            } else {
+                newCount++;
             }
-            newCount++;
-            RelevanceGateResult gateResult = relevanceGate.evaluateAndAct(source, event);
+            RelevanceGateResult gateResult = relevanceGate.evaluateAndAct(source, eventToEvaluate);
             if (gateResult.budgetExceeded()) {
                 budgetExceededCount++;
             } else if ("trigger".equalsIgnoreCase(gateResult.decision())) {
@@ -210,11 +227,31 @@ public class SignalWatcher {
             return new SignalIngestionResult(source.id(), 0, 0, 0, 0, 0, 0, List.of());
         }
         SignalFetchResult fetchResult = signalFetcher.fetch(source);
+        List<SignalItem> items = fetchResult.items() == null ? List.of() : fetchResult.items();
+        SignalIngestionResult result = ingestItems(source, items);
         Instant now = clock.instant();
-        String nextFingerprint =
-                fetchResult.nextFingerprint() != null ? fetchResult.nextFingerprint() : source.lastFingerprint();
+        boolean hasTransientFailure = items.stream()
+                .filter(Objects::nonNull)
+                .anyMatch(it -> hasRetryableEvent(source.id(), it.computeContentHash()));
+        String nextFingerprint = (!hasTransientFailure && fetchResult.nextFingerprint() != null)
+                ? fetchResult.nextFingerprint()
+                : source.lastFingerprint();
         sourceRepository.updatePollState(source.id(), now, nextFingerprint);
-        return ingestItems(source, fetchResult.items());
+        return result;
+    }
+
+    private boolean hasRetryableEvent(String sourceId, String contentHash) {
+        return eventRepository
+                .findBySourceAndHash(sourceId, contentHash)
+                .map(ev -> isRetryableDecision(ev.gateDecision()))
+                .orElse(false);
+    }
+
+    private static boolean isRetryableDecision(String decision) {
+        if (decision == null || decision.isBlank()) {
+            return true;
+        }
+        return RETRYABLE_GATE_DECISIONS.contains(decision.trim().toLowerCase(Locale.ROOT));
     }
 
     private static boolean isDueForCronPoll(SignalSourceRecord source, Instant now) {

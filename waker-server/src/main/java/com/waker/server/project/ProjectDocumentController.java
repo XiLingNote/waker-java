@@ -4,6 +4,7 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.waker.common.error.ErrorCode;
 import com.waker.common.error.WakerException;
 import com.waker.server.auth.AuthContext;
+import com.waker.server.workspace.WorkspaceFileStore;
 import com.waker.storage.project.ProjectDocumentRecord;
 import java.io.IOException;
 import java.net.URLEncoder;
@@ -118,7 +119,7 @@ public final class ProjectDocumentController {
         String encodedName =
                 URLEncoder.encode(content.filename(), StandardCharsets.UTF_8).replace("+", "%20");
         HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.parseMediaType(content.mimeType()));
+        headers.setContentType(WorkspaceFileStore.resolveResponseMediaType(content.mimeType()));
         headers.setContentLength(content.bytes().length);
         headers.set(HttpHeaders.CONTENT_DISPOSITION, dispositionType + "; filename*=UTF-8''" + encodedName);
         headers.set("X-Content-Type-Options", "nosniff");

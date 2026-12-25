@@ -59,8 +59,12 @@
   - **DWS 监听进程 `HOME` 环境变量隔离修复**：
     - 修复 `DwsUserProfileEnvProvider.resolveEnv` 未注入 `HOME` 导致 `EnvPolicy.sanitize` 后子进程缺失 `HOME`、`dws event +listen-im` 启动 `busctl` 子进程失败并超时报 `/tmp/dws-event-100` 不存在（退出码 5）的问题；现将个人隔离目录同时作为 `HOME` 注入。
     - 增强 `DwsPersonalAssistantService` 对不可重试认证错误（`not logged in` / `token data not found` / `unauthenticated`）的快速失败提示，避免无意义退避重连；并集成 `dws event consume --foreground` 托管模式，规避 Alpine/gcompat 容器中 `dws` 后台 fork `busctl` 子进程失败导致 `/tmp/dws-event-100` 发现超时的兼容性问题。同步补充 `DwsUserProfileEnvIsolationTest` 隔离断言。
-- **下一步目标**：**按审计批次继续推进 `P0-2`（默认安全加固）、`P0-3`（主动投递闭环）、`P0-4`（HITL 实验性标注与参数绑定防重放）及 `P0-6`（README 与发布口径对齐）。**
-- **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-server` 68/68）+ `check_sanitization.sh` 全绿
+  - **2026-12-25 问题总清单全量代码 Bug 集中修复（P0 安全加固 + 知识库/预览 + 主动闭环 + HITL 可靠性）**：
+    - **P0 安全加固**：`deploy/docker-compose.yml` 移除 `AUTH_JWT_SECRET` 与 `DB_PASSWORD` 公开默认值兜底（改为必填 `${VAR:?...}`），并在 `WakerStartupConfigValidator` 与 `scripts/check_env.sh` 拦截已知开发弱密钥/默认密码；新增可选首次管理员引导令牌 `AUTH_BOOTSTRAP_TOKEN`（`AuthProperties` / `AuthService` 恒定时间比对 / `AuthController` / 前端 `AuthModal`）；为 `DigitalEmployeeController` 与 `SkillsController` 全量写接口补齐管理员 RBAC 鉴权；禁止员工 `workspace_dir` 配置逃逸出 `workspaceRoot` 的绝对路径；在 `WakerAguiRuntimeContextResolver` 中禁止非管理员请求 `approvalMode=full`（自动降级为 `ask`）并为未显式指定模式会话默认启用 `auto` Shell 修改/外联命令拦截；在 `TraceAndAuthFilter` 中对非公开 `/actuator/**`（如 `/actuator/prometheus`、`/actuator/metrics`）强制管理员认证。
+    - **知识库「全部」范围与文档预览编码修复**：在 `ProjectDocumentRepository`（JDBC + InMemory）新增 `listActiveByUser`，修复 `ProjectDocumentKnowledgeProvider` 在未绑定单项目的 `ALL` 模式下未扫描用户活跃项目文档的问题；`ProjectDocumentService` 上传文档时同步写入确定性全文初始摘要确保即传即搜；在 `WorkspaceFileStore.resolveResponseMediaType`、`ProjectDocumentController`、`ArtifactController` 及前端 `htmlPreview.ts` / `client.ts` 补齐 UTF-8 字符集与 HTML UTF-8 文本预览页，解决中文文档在线预览乱码。
+    - **主动闭环与 HITL 可靠性修复**：优化 `RelevanceGate` 用户订阅简报源评分提示词（解决常规订阅更新被误判 0.1 跳过）、支持源级阈值/关注词配置与多渠道投递扇出，并使用 `<untrusted_external_signal>` 边界标签隔离外部信号提示注入；`SignalWatcher` 支持对瞬态失败/推迟（`error`/`deferred`/`budget_exceeded`）信号重评估，且在存在瞬态未决项时不提前推进 `lastFingerprint`；`DailyBackgroundBudget` 支持从 JDBC `signal_events` 恢复当日 UTC 已消耗配额；默认开启 `waker.channels.proactive-dispatch-enabled=true`，`NotificationOutboxRepository.listDispatchable` 与 `ProactiveImDispatcher` 支持按活跃渠道过滤、失败退避重试（消除跨渠道/同渠道队头阻塞）及 `web` 简报自动向已绑定 IM 渠道扇出推送；`HitlToolApprovalHook` 将已批准重放校验绑定至 `toolName + 参数指纹`，`HitlExecutionService` 通过 `AgentStateStore` 持久化多工具部分审批恢复暂存状态，并在 `HitlAndTeamConfiguration` 新增定时过期审批单清理任务。
+- **下一步目标**：**完成线上/测试环境实测复核与发布 Tag/镜像、README 能力口径收口。**
+- **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-server` 69/69）+ 前端 `tsc` & Vitest（17/17 套件，95/95）& `vite build` 全绿 + `check_sanitization.sh` 全绿
 
 ## Step 进度表
 

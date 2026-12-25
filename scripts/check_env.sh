@@ -93,10 +93,16 @@ DB_PASSWORD="$(read_env_val DB_PASSWORD "")"
 WAKER_STORAGE_MODE="$(read_env_val WAKER_STORAGE_MODE memory)"
 
 if [[ "${AUTH_ENABLED,,}" == "true" ]]; then
-  if [[ -z "$AUTH_JWT_SECRET" || "${AUTH_JWT_SECRET,,}" == replace-with-* ]]; then
-    err "AUTH_JWT_SECRET is unset or still uses the .env.example placeholder. Generate one with: openssl rand -hex 32"
+  if [[ -z "$AUTH_JWT_SECRET" || "${AUTH_JWT_SECRET,,}" == replace-with-* || "$AUTH_JWT_SECRET" == "dev-only-change-me-in-env-file-32bytes-minimum" || "${AUTH_JWT_SECRET,,}" == change_me* ]]; then
+    err "AUTH_JWT_SECRET is unset or uses a known placeholder/default secret. Generate one with: openssl rand -hex 32"
   elif (( ${#AUTH_JWT_SECRET} < 32 )); then
     err "AUTH_JWT_SECRET must be at least 32 bytes (current length: ${#AUTH_JWT_SECRET})"
+  fi
+fi
+
+if [[ "$MODE" == "compose" || "${WAKER_STORAGE_MODE,,}" == "jdbc" ]]; then
+  if [[ -z "$DB_PASSWORD" || "${DB_PASSWORD,,}" == replace-with-* || "${DB_PASSWORD,,}" == "change_me" || "${DB_PASSWORD,,}" == "change_me_in_env" ]]; then
+    err "DB_PASSWORD is unset or uses a known placeholder/default password. Set a strong PostgreSQL password in .env"
   fi
 fi
 

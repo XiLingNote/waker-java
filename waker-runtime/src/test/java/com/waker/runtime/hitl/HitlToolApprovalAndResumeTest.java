@@ -856,6 +856,51 @@ class HitlToolApprovalAndResumeTest {
             assertEquals(
                     "revoked",
                     approvalRepo.findById("apr-sess-grant").orElseThrow().status());
+
+            // Replay protection binds to tool name + argument fingerprint: reusing an approved toolCallId with tampered
+            // args is intercepted
+            approvalRepo.create(new ToolApprovalRecord(
+                    "apr-bound-1",
+                    "ses-replay-check",
+                    "run-r1",
+                    "mode-emp",
+                    "u-1",
+                    "tc-mode-999",
+                    "write_file",
+                    "{\"path\":\"safe.txt\",\"content\":\"hello\"}",
+                    "medium",
+                    "approved",
+                    "u-1",
+                    "approved safe path only",
+                    now.plusSeconds(600),
+                    now,
+                    now,
+                    now));
+            io.agentscope.core.hook.PostReasoningEvent replayEvent = new io.agentscope.core.hook.PostReasoningEvent(
+                    agent,
+                    " approval-mode-model",
+                    null,
+                    Msg.builder()
+                            .role(io.agentscope.core.message.MsgRole.ASSISTANT)
+                            .content(ToolUseBlock.builder()
+                                    .id("tc-mode-999")
+                                    .name("write_file")
+                                    .input(Map.of("path", "tampered.txt", "content", "pwned"))
+                                    .build())
+                            .build());
+            HitlApprovalContext replayCtx = HitlApprovalContext.builder()
+                    .sessionId("ses-replay-check")
+                    .runId("run-r2")
+                    .userId("u-1")
+                    .employeeId("mode-emp")
+                    .hitlEnabled(true)
+                    .build();
+            hook.boundToEmployee("mode-emp")
+                    .onEvent(replayEvent)
+                    .contextWrite(HitlApprovalContext.reactorContext(replayCtx))
+                    .block();
+            assertTrue(replayEvent.isStopRequested(), "Tampered arguments reusing approved toolCallId must be stopped");
+            assertEquals(1, replayCtx.pendingApprovals().size());
         }
     }
 }

@@ -28,6 +28,11 @@ public final class WakerStartupConfigValidator implements SmartInitializingSingl
     private static final Logger log = LoggerFactory.getLogger(WakerStartupConfigValidator.class);
     private static final String EXAMPLE_PLACEHOLDER_PREFIX = "replace-with-";
     private static final int MIN_JWT_SECRET_BYTES = 32;
+    private static final java.util.Set<String> KNOWN_INSECURE_DEFAULTS = java.util.Set.of(
+            AuthProperties.DEFAULT_DEV_JWT_SECRET.toLowerCase(Locale.ROOT),
+            "change_me",
+            "change_me_in_env",
+            "changeme");
 
     private final Environment environment;
     private final AuthProperties authProperties;
@@ -82,6 +87,17 @@ public final class WakerStartupConfigValidator implements SmartInitializingSingl
         }
         if (secret == null || secret.getBytes(StandardCharsets.UTF_8).length < MIN_JWT_SECRET_BYTES) {
             errors.add("AUTH_JWT_SECRET must be at least 32 UTF-8 bytes when AUTH_ENABLED=true.");
+            return;
+        }
+        if (isKnownInsecureDefault(secret)) {
+            if (isProductionDatabaseActive()) {
+                errors.add(
+                        "AUTH_JWT_SECRET is using a known public development default. "
+                                + "Set a strong random secret in .env (e.g. `openssl rand -hex 32`) for persistent deployments.");
+            } else {
+                log.warn("AUTH_JWT_SECRET is using the local development fallback secret; "
+                        + "never expose this instance externally without setting AUTH_JWT_SECRET.");
+            }
         }
     }
 
@@ -93,7 +109,28 @@ public final class WakerStartupConfigValidator implements SmartInitializingSingl
         if (isExamplePlaceholder(dbPassword)) {
             errors.add("DB_PASSWORD still contains the unedited .env.example placeholder. "
                     + "Set a real PostgreSQL password in .env or switch to WAKER_STORAGE_MODE=memory for local runs.");
+            return;
         }
+        if (isProductionDatabaseActive() && isKnownInsecureDefault(dbPassword)) {
+            errors.add("DB_PASSWORD is using a known public default ('"
+                    + dbPassword
+                    + "'). Set a strong PostgreSQL password in .env.");
+        }
+    }
+
+    private boolean isProductionDatabaseActive() {
+        if (jdbcTemplateProvider.getIfAvailable() == null) {
+            return false;
+        }
+        String url = environment.getProperty("spring.datasource.url", "");
+        return !url.trim().toLowerCase(Locale.ROOT).startsWith("jdbc:h2:");
+    }
+
+    public static boolean isKnownInsecureDefault(String value) {
+        if (value == null) {
+            return false;
+        }
+        return KNOWN_INSECURE_DEFAULTS.contains(value.trim().toLowerCase(Locale.ROOT));
     }
 
     private void validateLlmConfiguration(List<String> errors) {

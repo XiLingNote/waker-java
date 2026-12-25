@@ -158,6 +158,25 @@ class WakerKnowledgeToolsScopeTest {
             String emptySelectedText = textOf(
                     tools.knowledgeSearch("latency budget", null, "proj-alpha", null, null, 5, emptySelectedCtx));
             assertTrue(emptySelectedText.contains("No knowledge sources are selected"));
+
+            // 7. All scope without bound projectId hits all active user projects + external datasets (and isolates
+            // other users)
+            projectRepo.create(new ProjectRecord(
+                    "proj-other", "u-other", "Other User Project", "", "", false, true, "{}", now, now));
+            docRepo.create(
+                    doc("doc-other", "proj-other", "u-other", "Other Secret", "Other latency budget is 777ms", now));
+
+            RuntimeContext allScopeCtx = RuntimeContext.builder()
+                    .userId("u-1")
+                    .sessionId("thr-all")
+                    .put(WakerKnowledgeTools.CTX_KEY_KNOWLEDGE_SCOPE_MODE, "all")
+                    .build();
+            String allScopeText =
+                    textOf(tools.knowledgeSearch("latency budget", null, null, null, null, 10, allScopeCtx));
+            assertTrue(allScopeText.contains("42ms"), "Expected proj-alpha doc in ALL scope: " + allScopeText);
+            assertTrue(allScopeText.contains("99ms"), "Expected proj-beta doc in ALL scope: " + allScopeText);
+            assertTrue(allScopeText.contains("15ms"), "Expected external dataset in ALL scope: " + allScopeText);
+            assertFalse(allScopeText.contains("777ms"), "Must never leak other user's project doc: " + allScopeText);
         }
     }
 

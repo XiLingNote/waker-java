@@ -46,6 +46,7 @@ public final class HitlToolApprovalHook implements Hook {
 
     private static final Logger log = LoggerFactory.getLogger(HitlToolApprovalHook.class);
     private static final TypeReference<List<String>> STRING_LIST_TYPE = new TypeReference<>() {};
+    private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final Duration DEFAULT_APPROVAL_TTL = Duration.ofHours(1);
 
     private final ToolApprovalRepository approvalRepository;
@@ -143,10 +144,18 @@ public final class HitlToolApprovalHook implements Hook {
         ToolApprovalPolicy.ApprovalMode approvalMode = resolveApprovalMode(runtimeContext);
 
         boolean hitlEnabled = hitlCtx != null && hitlCtx.hitlEnabled();
-        if (approvalMode == null && !hitlEnabled && effectiveInterruptOn.isEmpty()) {
-            // Backward compatibility: leave non-HITL invocations without explicit approvalMode untouched
+        boolean hasShellToolCall = toolCalls.stream()
+                .map(ToolUseBlock::getName)
+                .filter(Objects::nonNull)
+                .anyMatch(ToolApprovalPolicy::isShellToolName);
+        if (approvalMode == null && !hitlEnabled && effectiveInterruptOn.isEmpty() && !hasShellToolCall) {
+            // Backward compatibility: leave non-HITL, non-shell invocations without explicit approvalMode untouched
             return;
         }
+        ToolApprovalPolicy.ApprovalMode effectiveApprovalMode =
+                (approvalMode == null && !hitlEnabled && effectiveInterruptOn.isEmpty() && hasShellToolCall)
+                        ? ToolApprovalPolicy.ApprovalMode.AUTO
+                        : approvalMode;
 
         String sessionId = resolveSessionId(hitlCtx, runtimeContext);
         String runId = resolveRunId(hitlCtx);
@@ -162,13 +171,20 @@ public final class HitlToolApprovalHook implements Hook {
             String toolCallId = hasText(toolCall.getId())
                     ? toolCall.getId()
                     : "tc-" + UUID.randomUUID().toString().substring(0, 8);
-            if (isAlreadyApproved(hitlCtx, existingSessionApprovals, toolCallId)) {
+            Map<String, Object> args = toolCall.getInput() == null ? Map.of() : toolCall.getInput();
+            String currentFingerprint = ToolApprovalPolicy.computeFingerprint(employeeId, toolCall.getName(), args);
+            if (isAlreadyApproved(
+                    hitlCtx,
+                    existingSessionApprovals,
+                    employeeId,
+                    toolCallId,
+                    toolCall.getName(),
+                    currentFingerprint)) {
                 continue;
             }
 
-            Map<String, Object> args = toolCall.getInput() == null ? Map.of() : toolCall.getInput();
             ToolApprovalPolicy.Evaluation evaluation = policy.evaluate(
-                    employeeId, toolCall.getName(), args, effectiveInterruptOn, hitlEnabled, approvalMode);
+                    employeeId, toolCall.getName(), args, effectiveInterruptOn, hitlEnabled, effectiveApprovalMode);
 
             if (evaluation.action() == ToolApprovalPolicy.DecisionAction.ALLOW) {
                 continue;
@@ -189,7 +205,8 @@ public final class HitlToolApprovalHook implements Hook {
                 continue;
             }
 
-            ToolApprovalRecord pendingRecord = findActivePending(existingSessionApprovals, toolCallId, now)
+            ToolApprovalRecord pendingRecord = findActivePending(
+                            existingSessionApprovals, employeeId, toolCallId, currentFingerprint, now)
                     .orElseGet(() -> createPendingRecord(
                             sessionId,
                             runId,
@@ -259,11 +276,16 @@ public final class HitlToolApprovalHook implements Hook {
     }
 
     private static Optional<ToolApprovalRecord> findActivePending(
-            List<ToolApprovalRecord> existing, String toolCallId, Instant now) {
+            List<ToolApprovalRecord> existing,
+            String employeeId,
+            String toolCallId,
+            String currentFingerprint,
+            Instant now) {
         for (ToolApprovalRecord record : existing) {
             if (Objects.equals(toolCallId, record.toolCallId())
                     && record.isPending()
-                    && (record.expiresAt() == null || record.expiresAt().isAfter(now))) {
+                    && (record.expiresAt() == null || record.expiresAt().isAfter(now))
+                    && matchesRecordFingerprint(record, employeeId, currentFingerprint)) {
                 return Optional.of(record);
             }
         }
@@ -271,16 +293,50 @@ public final class HitlToolApprovalHook implements Hook {
     }
 
     private static boolean isAlreadyApproved(
-            HitlApprovalContext hitlCtx, List<ToolApprovalRecord> existing, String toolCallId) {
-        if (hitlCtx != null && hitlCtx.isApprovedToolCallId(toolCallId)) {
-            return true;
-        }
+            HitlApprovalContext hitlCtx,
+            List<ToolApprovalRecord> existing,
+            String employeeId,
+            String toolCallId,
+            String toolName,
+            String currentFingerprint) {
+        boolean foundAnyRecordForId = false;
         for (ToolApprovalRecord record : existing) {
             if (Objects.equals(toolCallId, record.toolCallId()) && "approved".equalsIgnoreCase(record.status())) {
-                return true;
+                foundAnyRecordForId = true;
+                if (matchesRecordFingerprint(record, employeeId, currentFingerprint)) {
+                    return true;
+                }
+                log.warn(
+                        "Rejected HITL replay with modified tool/arguments for toolCallId={}, approvedTool={}, attemptedTool={}",
+                        toolCallId,
+                        record.toolName(),
+                        toolName);
             }
         }
-        return false;
+        if (foundAnyRecordForId) {
+            return false;
+        }
+        return hitlCtx != null && hitlCtx.isApprovedToolCall(toolCallId, currentFingerprint);
+    }
+
+    private static boolean matchesRecordFingerprint(
+            ToolApprovalRecord record, String employeeId, String currentFingerprint) {
+        String effectiveEmp = hasText(record.employeeId()) ? record.employeeId() : employeeId;
+        Map<String, Object> recordArgs = parseArgsMap(record.toolArgsJson());
+        String recordFp = ToolApprovalPolicy.computeFingerprint(effectiveEmp, record.toolName(), recordArgs);
+        return Objects.equals(recordFp, currentFingerprint);
+    }
+
+    private static Map<String, Object> parseArgsMap(String rawJson) {
+        if (!hasText(rawJson)) {
+            return Map.of();
+        }
+        try {
+            Map<String, Object> parsed = JsonUtils.fromJson(rawJson, MAP_TYPE);
+            return parsed == null ? Map.of() : parsed;
+        } catch (Exception ex) {
+            return Map.of();
+        }
     }
 
     private Set<String> loadEmployeeInterruptOn(String employeeId) {

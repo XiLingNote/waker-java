@@ -644,8 +644,17 @@ public final class WakerSessionContextHook implements Hook {
     public static Optional<String> buildKnowledgeScopePrompt(
             String rawMode, List<String> datasetIds, List<String> projectIds) {
         String mode = normalizeAllowed(rawMode, ALLOWED_KNOWLEDGE_SCOPE_MODES);
-        if (mode == null || "all".equals(mode)) {
+        if (mode == null) {
             return Optional.empty();
+        }
+        if ("all".equals(mode)) {
+            return Optional.of(
+                    """
+                    <knowledge_scope mode="all">
+                    Knowledge Retrieval Policy: ALL authorized sources enabled.
+                    When answering questions about uploaded documents, project materials, specifications, or enterprise knowledge, call `knowledge_search` directly—even if the conversation is not bound to a single project, `knowledge_search` automatically searches across all of the user's active project document shelves and external knowledge bases.
+                    </knowledge_scope>"""
+                            .trim());
         }
         StringBuilder sb = new StringBuilder();
         sb.append("<knowledge_scope mode=\"").append(mode).append("\">\n");

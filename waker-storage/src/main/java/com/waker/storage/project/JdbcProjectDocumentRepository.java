@@ -112,6 +112,24 @@ public class JdbcProjectDocumentRepository implements ProjectDocumentRepository 
     }
 
     @Override
+    public List<ProjectDocumentRecord> listActiveByUser(String userId, int limit, int offset) {
+        int safeLimit = Math.max(1, Math.min(limit, 500));
+        int safeOffset = Math.max(0, offset);
+        return jdbcTemplate.query(
+                """
+                SELECT pd.* FROM project_documents pd
+                LEFT JOIN projects p ON p.id = pd.project_id
+                WHERE pd.user_id = ? AND pd.trashed_at IS NULL AND (p.id IS NULL OR p.archived = FALSE)
+                ORDER BY pd.created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                ROW_MAPPER,
+                userId,
+                safeLimit,
+                safeOffset);
+    }
+
+    @Override
     public int countActiveByProject(String projectId, String userId) {
         Integer count = jdbcTemplate.queryForObject(
                 """

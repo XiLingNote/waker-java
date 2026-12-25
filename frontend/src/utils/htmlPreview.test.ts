@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildSandboxedNewTabDocument,
+  buildUtf8TextPreviewDocument,
   isPreviewableHtmlSnippet,
   prepareHtmlPreview,
   type HtmlAssetFetcher,
@@ -28,6 +29,14 @@ describe('htmlPreview helpers', () => {
     expect(doc).not.toContain('allow-same-origin');
     expect(doc).toContain('<title>Demo &quot;Page&quot;</title>');
     expect(doc).toContain('srcdoc="&lt;!doctype html&gt;');
+  });
+
+  it('wraps plain text and Markdown in an explicit UTF-8 HTML document to prevent Chinese garbled text', () => {
+    const doc = buildUtf8TextPreviewDocument('# 知识库设计规范\n中文内容与 <script> 标签转义', '知识库设计规范.md');
+    expect(doc).toContain('<meta charset="utf-8" />');
+    expect(doc).toContain('<title>知识库设计规范.md</title>');
+    expect(doc).toContain('# 知识库设计规范');
+    expect(doc).toContain('&lt;script&gt;');
   });
 
   it('inlines sibling CSS/JS/image assets within the same thread route and blocks cross-thread URLs', async () => {

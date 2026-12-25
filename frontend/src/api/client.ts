@@ -2,6 +2,7 @@ import {
   navigateOrOpenTab,
   openHtmlInSandboxedTab,
   openPlaceholderTab,
+  openTextInUtf8Tab,
   prepareHtmlPreview,
 } from '../utils/htmlPreview';
 import type {
@@ -290,6 +291,21 @@ async function fillAuthorizedPreview(url: string, placeholder: Window | null): P
     return;
   }
 
+  const isUtf8TextPreview =
+    lowerMime.startsWith('text/') ||
+    lowerMime.includes('application/json') ||
+    lowerMime.includes('application/xml') ||
+    lowerMime.includes('application/x-yaml') ||
+    lowerMime.includes('application/yaml') ||
+    lowerMime.includes('application/javascript') ||
+    /\.(md|markdown|txt|log|json|csv|tsv|yaml|yml|xml)$/i.test(cleanUrlPath);
+
+  if (isUtf8TextPreview) {
+    const rawText = await blob.text();
+    openTextInUtf8Tab(rawText, filename || '文档预览', placeholder);
+    return;
+  }
+
   const blobUrl = URL.createObjectURL(blob);
   navigateOrOpenTab(blobUrl, placeholder);
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
@@ -313,7 +329,12 @@ export async function downloadAuthorizedFile(
 export const wakerApi = {
   // 鉴权与系统状态
   getSetupStatus: () => apiRequest<SetupStatus>('/api/auth/setup-status'),
-  initializeAdmin: async (payload: { username: string; email?: string; password: string }) => {
+  initializeAdmin: async (payload: {
+    username: string;
+    email?: string;
+    password: string;
+    bootstrap_token?: string;
+  }) => {
     const res = await apiRequest<AuthSession>('/api/auth/initialize', {
       method: 'POST',
       body: JSON.stringify(payload),

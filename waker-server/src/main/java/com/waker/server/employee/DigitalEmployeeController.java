@@ -6,6 +6,7 @@ import com.waker.common.error.ErrorCode;
 import com.waker.common.error.WakerException;
 import com.waker.runtime.employee.DigitalEmployeeProfile;
 import com.waker.server.auth.AuthContext;
+import com.waker.server.auth.AuthenticatedUser;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,7 +51,7 @@ public final class DigitalEmployeeController {
 
     @PostMapping
     public ResponseEntity<Map<String, Object>> create(@RequestBody CreateEmployeeRequest request) {
-        AuthContext.requireCurrent();
+        requireAdmin();
         if (request == null) {
             throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Request body is required");
         }
@@ -84,7 +85,7 @@ public final class DigitalEmployeeController {
     public Map<String, Object> patch(
             @PathVariable("employeeId") String employeeId,
             @RequestBody(required = false) UpdateEmployeeRequest request) {
-        AuthContext.requireCurrent();
+        requireAdmin();
         return updateInternal(employeeId, request);
     }
 
@@ -92,26 +93,26 @@ public final class DigitalEmployeeController {
     public Map<String, Object> put(
             @PathVariable("employeeId") String employeeId,
             @RequestBody(required = false) UpdateEmployeeRequest request) {
-        AuthContext.requireCurrent();
+        requireAdmin();
         return updateInternal(employeeId, request);
     }
 
     @PostMapping("/{employeeId}/enable")
     public Map<String, Object> enable(@PathVariable("employeeId") String employeeId) {
-        AuthContext.requireCurrent();
+        requireAdmin();
         return toResponse(employeeService.setEnabled(employeeId, true));
     }
 
     @PostMapping("/{employeeId}/disable")
     public Map<String, Object> disable(@PathVariable("employeeId") String employeeId) {
-        AuthContext.requireCurrent();
+        requireAdmin();
         return toResponse(employeeService.setEnabled(employeeId, false));
     }
 
     @PutMapping("/{employeeId}/policy")
     public Map<String, Object> updatePolicy(
             @PathVariable("employeeId") String employeeId, @RequestBody(required = false) UpdatePolicyRequest request) {
-        AuthContext.requireCurrent();
+        requireAdmin();
         if (request == null) {
             throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Policy request body is required");
         }
@@ -130,9 +131,18 @@ public final class DigitalEmployeeController {
 
     @DeleteMapping("/{employeeId}")
     public Map<String, Object> delete(@PathVariable("employeeId") String employeeId) {
-        AuthContext.requireCurrent();
+        requireAdmin();
         employeeService.delete(employeeId);
         return Map.of("employee_id", employeeId, "deleted", true, "status", "deleted");
+    }
+
+    private static AuthenticatedUser requireAdmin() {
+        AuthenticatedUser user = AuthContext.requireCurrent();
+        if (!user.isAdmin()) {
+            throw new WakerException(
+                    ErrorCode.FORBIDDEN, "Admin privileges required to modify global digital employees");
+        }
+        return user;
     }
 
     private Map<String, Object> updateInternal(String employeeId, UpdateEmployeeRequest request) {

@@ -31,6 +31,7 @@ waker:
     lock-window-seconds: ${AUTH_LOCK_WINDOW_SECONDS:300}
     allow-registration: ${AUTH_ALLOW_REGISTRATION:false}
     pat-prefix: ${AUTH_PAT_PREFIX:wkp_}
+    bootstrap-token: ${AUTH_BOOTSTRAP_TOKEN:}
   runtime:
     workspace-root: ${WAKER_WORKSPACE_ROOT:.waker/workspace}
     default-model: ${LLM_DEFAULT_MODEL:gpt-4o-mini}
@@ -149,7 +150,7 @@ waker:
     fetch-timeout-ms: ${WAKER_PROACTIVE_FETCH_TIMEOUT_MS:10000}
   channels:
     enabled: ${WAKER_CHANNELS_ENABLED:true}
-    proactive-dispatch-enabled: ${WAKER_CHANNELS_PROACTIVE_DISPATCH_ENABLED:false}
+    proactive-dispatch-enabled: ${WAKER_CHANNELS_PROACTIVE_DISPATCH_ENABLED:true}
     poll-interval-ms: ${WAKER_CHANNELS_POLL_INTERVAL_MS:30000}
     connect-code-ttl-seconds: ${WAKER_CHANNELS_CONNECT_CODE_TTL_SECONDS:600}
     max-pending-connect-codes: ${WAKER_CHANNELS_MAX_PENDING_CONNECT_CODES:5}

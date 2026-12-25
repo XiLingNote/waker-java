@@ -14,7 +14,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-waker_java}
       POSTGRES_USER: ${DB_USERNAME:-waker}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-change_me_in_env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
     volumes:
       - waker_postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -74,13 +74,14 @@ services:
       WAKER_STORAGE_MODE: ${CONTAINER_STORAGE_MODE:-jdbc}
       DB_URL: ${CONTAINER_DB_URL:-jdbc:postgresql://postgres:5432/waker_java}
       DB_USERNAME: ${DB_USERNAME:-waker}
-      DB_PASSWORD: ${DB_PASSWORD:-change_me_in_env}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
       REDIS_HOST: ${CONTAINER_REDIS_HOST:-redis}
       REDIS_PORT: ${REDIS_PORT:-6379}
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       WAKER_STATE_STORE_TYPE: ${CONTAINER_STATE_STORE_TYPE:-redis}
       AUTH_ENABLED: ${AUTH_ENABLED:-true}
-      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-only-change-me-in-env-file-32bytes-minimum}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET must be set in .env (min 32 bytes)}
+      AUTH_BOOTSTRAP_TOKEN: ${AUTH_BOOTSTRAP_TOKEN:-}
       LLM_MOCK_ENABLED: ${LLM_MOCK_ENABLED:-false}
       LLM_REQUIRE_API_KEY: ${LLM_REQUIRE_API_KEY:-true}
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}

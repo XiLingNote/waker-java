@@ -7,6 +7,7 @@ import com.waker.runtime.skills.SkillDocument;
 import com.waker.runtime.skills.SkillMetadata;
 import com.waker.runtime.skills.SkillMutationService;
 import com.waker.server.auth.AuthContext;
+import com.waker.server.auth.AuthenticatedUser;
 import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -69,7 +70,7 @@ public final class SkillsController {
 
     @PostMapping("/reload")
     public Map<String, Object> reloadSkills() {
-        AuthContext.requireCurrent();
+        requireAdmin();
         skillCatalog.reload();
         return Map.of(
                 "status",
@@ -98,7 +99,7 @@ public final class SkillsController {
             @RequestParam(name = "file", required = false) MultipartFile file,
             @RequestParam(name = "archive", required = false) MultipartFile archive,
             @RequestParam(name = "overwrite", defaultValue = "false") boolean overwrite) {
-        AuthContext.requireCurrent();
+        requireAdmin();
         MultipartFile target = file != null ? file : archive;
         if (target == null || target.isEmpty()) {
             throw new WakerException(ErrorCode.INVALID_ARGUMENT, "Skill archive file must not be empty");
@@ -115,7 +116,7 @@ public final class SkillsController {
 
     @PostMapping("/{name}/enable")
     public Map<String, Object> enableSkill(@PathVariable("name") String name) {
-        AuthContext.requireCurrent();
+        requireAdmin();
         skillMutationService.enableSkill(name);
         SkillMetadata meta = skillCatalog.findMetadata(name).orElse(null);
         Map<String, Object> body = new LinkedHashMap<>();
@@ -130,7 +131,7 @@ public final class SkillsController {
 
     @PostMapping("/{name}/disable")
     public Map<String, Object> disableSkill(@PathVariable("name") String name) {
-        AuthContext.requireCurrent();
+        requireAdmin();
         skillMutationService.disableSkill(name);
         SkillMetadata meta = skillCatalog.findMetadata(name).orElse(null);
         Map<String, Object> body = new LinkedHashMap<>();
@@ -145,12 +146,20 @@ public final class SkillsController {
 
     @DeleteMapping("/{name}")
     public Map<String, Object> uninstallSkill(@PathVariable("name") String name) {
-        AuthContext.requireCurrent();
+        requireAdmin();
         boolean removed = skillMutationService.uninstallSkill(name);
         if (!removed) {
             throw new WakerException(ErrorCode.NOT_FOUND, "Skill not found: " + name);
         }
         return Map.of("status", "deleted", "name", name);
+    }
+
+    private static AuthenticatedUser requireAdmin() {
+        AuthenticatedUser user = AuthContext.requireCurrent();
+        if (!user.isAdmin()) {
+            throw new WakerException(ErrorCode.FORBIDDEN, "Admin privileges required to modify global skills");
+        }
+        return user;
     }
 
     private static Map<String, Object> toMetadataMap(SkillMetadata meta) {

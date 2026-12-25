@@ -281,10 +281,12 @@ public final class DigitalEmployeeService {
         try {
             agentFactory.resolveWorkspace(profile);
         } catch (WakerException ex) {
-            ErrorCode mapped =
-                    ErrorCode.PATH_TRAVERSAL_DENIED.code().equals(ex.errorCode().code())
-                            ? ErrorCode.PATH_TRAVERSAL_DENIED
-                            : ErrorCode.INVALID_ARGUMENT;
+            ErrorCode mapped = (ErrorCode.PATH_TRAVERSAL_DENIED
+                                    .code()
+                                    .equals(ex.errorCode().code())
+                            || "WORKSPACE_PATH_TRAVERSAL".equals(ex.code()))
+                    ? ErrorCode.PATH_TRAVERSAL_DENIED
+                    : ErrorCode.INVALID_ARGUMENT;
             throw new WakerException(mapped, ex.getMessage(), ex);
         }
         return profile;
@@ -320,12 +322,9 @@ public final class DigitalEmployeeService {
         }
         Path p = Path.of(trimmed);
         if (p.isAbsolute()) {
-            for (Path part : p) {
-                if ("..".equals(part.toString())) {
-                    throw new WakerException(
-                            ErrorCode.PATH_TRAVERSAL_DENIED, "workspace_dir must not contain '..': " + workspaceDir);
-                }
-            }
+            throw new WakerException(
+                    ErrorCode.PATH_TRAVERSAL_DENIED,
+                    "workspace_dir must be a relative path within workspaceRoot: " + workspaceDir);
         }
         return trimmed;
     }

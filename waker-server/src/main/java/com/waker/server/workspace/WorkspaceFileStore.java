@@ -220,7 +220,45 @@ public final class WorkspaceFileStore {
         if (mimeType == null) {
             return false;
         }
-        return ACTIVE_CONTENT_MIMES.contains(mimeType.toLowerCase(Locale.ROOT));
+        String base = stripMimeParams(mimeType).toLowerCase(Locale.ROOT);
+        return ACTIVE_CONTENT_MIMES.contains(base);
+    }
+
+    public static org.springframework.http.MediaType resolveResponseMediaType(String rawMimeType) {
+        String effective =
+                (rawMimeType == null || rawMimeType.isBlank()) ? "application/octet-stream" : rawMimeType.trim();
+        org.springframework.http.MediaType parsed = org.springframework.http.MediaType.parseMediaType(effective);
+        if (parsed.getCharset() != null) {
+            return parsed;
+        }
+        if (isUtf8TextMediaType(parsed)) {
+            return new org.springframework.http.MediaType(parsed, StandardCharsets.UTF_8);
+        }
+        return parsed;
+    }
+
+    private static boolean isUtf8TextMediaType(org.springframework.http.MediaType mediaType) {
+        String type = mediaType.getType().toLowerCase(Locale.ROOT);
+        String subtype = mediaType.getSubtype().toLowerCase(Locale.ROOT);
+        if ("text".equals(type)) {
+            return true;
+        }
+        if ("application".equals(type)) {
+            return "json".equals(subtype)
+                    || "xml".equals(subtype)
+                    || "javascript".equals(subtype)
+                    || "x-javascript".equals(subtype)
+                    || "x-yaml".equals(subtype)
+                    || "yaml".equals(subtype)
+                    || subtype.endsWith("+json")
+                    || subtype.endsWith("+xml");
+        }
+        return "image".equals(type) && "svg+xml".equals(subtype);
+    }
+
+    private static String stripMimeParams(String mimeType) {
+        int semi = mimeType.indexOf(';');
+        return (semi >= 0 ? mimeType.substring(0, semi) : mimeType).trim();
     }
 
     public boolean isConvertibleToMarkdown(String filename, byte[] bytes) {

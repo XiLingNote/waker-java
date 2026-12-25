@@ -14,19 +14,25 @@ import com.waker.sandbox.SandboxExecutionContext;
 import com.waker.storage.approval.ToolApprovalRecord;
 import com.waker.storage.approval.ToolApprovalRepository;
 import io.agentscope.core.agent.RuntimeContext;
+import io.agentscope.core.message.ContentBlock;
 import io.agentscope.core.message.GenerateReason;
 import io.agentscope.core.message.Msg;
 import io.agentscope.core.message.MsgRole;
+import io.agentscope.core.message.TextBlock;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolUseBlock;
+import io.agentscope.core.state.AgentStateStore;
+import io.agentscope.core.state.State;
 import io.agentscope.core.tool.ToolCallParam;
 import io.agentscope.harness.agent.HarnessAgent;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -42,23 +48,34 @@ public class HitlExecutionService {
 
     private static final Logger log = LoggerFactory.getLogger(HitlExecutionService.class);
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
+    private static final String STAGED_STATE_KEY_PREFIX = "hitl_staged:";
 
     private final DigitalEmployeeAgentFactory agentFactory;
     private final ToolApprovalRepository approvalRepository;
     private final RunRecorder runRecorder;
+    private final AgentStateStore agentStateStore;
     private final ConcurrentHashMap<String, StagedRunState> stagedRuns = new ConcurrentHashMap<>();
 
     public HitlExecutionService(DigitalEmployeeAgentFactory agentFactory, ToolApprovalRepository approvalRepository) {
-        this(agentFactory, approvalRepository, null);
+        this(agentFactory, approvalRepository, null, null);
     }
 
     public HitlExecutionService(
             DigitalEmployeeAgentFactory agentFactory,
             ToolApprovalRepository approvalRepository,
             RunRecorder runRecorder) {
+        this(agentFactory, approvalRepository, runRecorder, null);
+    }
+
+    public HitlExecutionService(
+            DigitalEmployeeAgentFactory agentFactory,
+            ToolApprovalRepository approvalRepository,
+            RunRecorder runRecorder,
+            AgentStateStore agentStateStore) {
         this.agentFactory = Objects.requireNonNull(agentFactory, "agentFactory must not be null");
         this.approvalRepository = Objects.requireNonNull(approvalRepository, "approvalRepository must not be null");
         this.runRecorder = runRecorder;
+        this.agentStateStore = agentStateStore;
     }
 
     public HitlExecutionResult executeWithHitl(String employeeId, String sessionId, String userId, String prompt) {
@@ -149,10 +166,11 @@ public class HitlExecutionService {
             }
             if (interruptOnOverride != null && !interruptOnOverride.isEmpty()) {
                 String runKey = resolvedSessionId + "::" + runId;
-                StagedRunState staged = stagedRuns.computeIfAbsent(runKey, ignored -> new StagedRunState());
+                StagedRunState staged = getOrLoadStagedRun(runKey, resolvedUserId, resolvedSessionId, runId);
                 staged.lock.lock();
                 try {
                     staged.interruptOnOverride.addAll(interruptOnOverride);
+                    persistStagedRun(resolvedUserId, resolvedSessionId, runId, staged);
                 } finally {
                     staged.lock.unlock();
                 }
@@ -220,6 +238,7 @@ public class HitlExecutionService {
                     staged.lock.lock();
                     try {
                         staged.approvedToolCallIds.clear();
+                        staged.approvedFingerprints.clear();
                     } finally {
                         staged.lock.unlock();
                     }
@@ -304,17 +323,25 @@ public class HitlExecutionService {
                 .build();
 
         String runKey = decidedRecord.sessionId() + "::" + decidedRecord.runId();
-        StagedRunState staged = stagedRuns.computeIfAbsent(runKey, ignored -> new StagedRunState());
+        StagedRunState staged =
+                getOrLoadStagedRun(runKey, decidedRecord.userId(), decidedRecord.sessionId(), decidedRecord.runId());
         List<Msg> messagesToResume;
         Set<String> approvedToolIds;
+        Map<String, String> approvedFingerprints;
         Set<String> carriedInterruptOn;
         List<ToolApprovalRecord> remainingPending;
 
         staged.lock.lock();
         try {
             staged.toolResultMsgs.add(toolResultMsg);
+            staged.persistedResults.add(toPersistedResult(decidedRecord, toolResultBlock, !approve));
             if (approve) {
                 staged.approvedToolCallIds.add(decidedRecord.toolCallId());
+                String approvedFp = ToolApprovalPolicy.computeFingerprint(
+                        decidedRecord.employeeId(),
+                        decidedRecord.toolName(),
+                        parseToolArgs(decidedRecord.toolArgsJson()));
+                staged.approvedFingerprints.put(decidedRecord.toolCallId(), approvedFp);
             }
             remainingPending = approvalRepository.listBySession(decidedRecord.sessionId()).stream()
                     .filter(r -> Objects.equals(decidedRecord.runId(), r.runId()) && r.isPending())
@@ -322,6 +349,7 @@ public class HitlExecutionService {
                     .toList();
 
             if (!remainingPending.isEmpty()) {
+                persistStagedRun(decidedRecord.userId(), decidedRecord.sessionId(), decidedRecord.runId(), staged);
                 return new HitlExecutionResult(
                         HitlExecutionResult.Status.APPROVAL_REQUIRED,
                         decidedRecord.sessionId(),
@@ -335,8 +363,10 @@ public class HitlExecutionService {
             }
             messagesToResume = List.copyOf(staged.toolResultMsgs);
             approvedToolIds = Set.copyOf(staged.approvedToolCallIds);
+            approvedFingerprints = Map.copyOf(staged.approvedFingerprints);
             carriedInterruptOn = Set.copyOf(staged.interruptOnOverride);
             stagedRuns.remove(runKey, staged);
+            deletePersistedStagedRun(decidedRecord.userId(), decidedRecord.sessionId(), decidedRecord.runId());
         } finally {
             staged.lock.unlock();
         }
@@ -359,6 +389,7 @@ public class HitlExecutionService {
                 .hitlEnabled(true)
                 .interruptOnTools(carriedInterruptOn)
                 .approvedToolCallIds(approvedToolIds)
+                .approvedToolFingerprints(approvedFingerprints)
                 .build();
 
         PriorityLlmLimiter.Priority effectivePriority =
@@ -406,10 +437,12 @@ public class HitlExecutionService {
                     null);
             if (!carriedInterruptOn.isEmpty()) {
                 String nextRunKey = decidedRecord.sessionId() + "::" + resumeRunId;
-                StagedRunState nextStaged = stagedRuns.computeIfAbsent(nextRunKey, ignored -> new StagedRunState());
+                StagedRunState nextStaged =
+                        getOrLoadStagedRun(nextRunKey, decidedRecord.userId(), decidedRecord.sessionId(), resumeRunId);
                 nextStaged.lock.lock();
                 try {
                     nextStaged.interruptOnOverride.addAll(carriedInterruptOn);
+                    persistStagedRun(decidedRecord.userId(), decidedRecord.sessionId(), resumeRunId, nextStaged);
                 } finally {
                     nextStaged.lock.unlock();
                 }
@@ -557,10 +590,120 @@ public class HitlExecutionService {
         return s == null ? "" : s;
     }
 
+    private StagedRunState getOrLoadStagedRun(String runKey, String userId, String sessionId, String runId) {
+        return stagedRuns.computeIfAbsent(runKey, ignored -> {
+            StagedRunState state = new StagedRunState();
+            if (agentStateStore != null && hasText(sessionId) && hasText(runId)) {
+                try {
+                    Optional<PersistedStagedRun> loaded = agentStateStore.get(
+                            userId, sessionId, STAGED_STATE_KEY_PREFIX + runId, PersistedStagedRun.class);
+                    if (loaded.isEmpty()) {
+                        loaded = agentStateStore.get(
+                                null, sessionId, STAGED_STATE_KEY_PREFIX + runId, PersistedStagedRun.class);
+                    }
+                    if (loaded.isPresent()) {
+                        PersistedStagedRun snap = loaded.get();
+                        if (snap.toolResults() != null) {
+                            for (PersistedToolResult item : snap.toolResults()) {
+                                if (item == null) {
+                                    continue;
+                                }
+                                state.persistedResults.add(item);
+                                ToolResultBlock block = (item.error()
+                                                ? ToolResultBlock.error(nullToEmpty(item.outputText()))
+                                                : ToolResultBlock.text(nullToEmpty(item.outputText())))
+                                        .withIdAndName(item.toolCallId(), item.toolName());
+                                state.toolResultMsgs.add(Msg.builder()
+                                        .name("tool")
+                                        .role(MsgRole.TOOL)
+                                        .content(block)
+                                        .build());
+                            }
+                        }
+                        if (snap.approvedToolCallIds() != null) {
+                            state.approvedToolCallIds.addAll(snap.approvedToolCallIds());
+                        }
+                        if (snap.approvedFingerprints() != null) {
+                            state.approvedFingerprints.putAll(snap.approvedFingerprints());
+                        }
+                        if (snap.interruptOnOverride() != null) {
+                            state.interruptOnOverride.addAll(snap.interruptOnOverride());
+                        }
+                    }
+                } catch (Exception ex) {
+                    log.debug("Failed to load staged HITL state for runKey={}: {}", runKey, ex.getMessage());
+                }
+            }
+            return state;
+        });
+    }
+
+    private void persistStagedRun(String userId, String sessionId, String runId, StagedRunState staged) {
+        if (agentStateStore == null || !hasText(sessionId) || !hasText(runId)) {
+            return;
+        }
+        try {
+            PersistedStagedRun snapshot = new PersistedStagedRun(
+                    List.copyOf(staged.persistedResults),
+                    Set.copyOf(staged.approvedToolCallIds),
+                    Map.copyOf(staged.approvedFingerprints),
+                    Set.copyOf(staged.interruptOnOverride));
+            agentStateStore.save(userId, sessionId, STAGED_STATE_KEY_PREFIX + runId, snapshot);
+        } catch (Exception ex) {
+            log.debug(
+                    "Failed to persist staged HITL state for session={} run={}: {}", sessionId, runId, ex.getMessage());
+        }
+    }
+
+    private void deletePersistedStagedRun(String userId, String sessionId, String runId) {
+        if (agentStateStore == null || !hasText(sessionId) || !hasText(runId)) {
+            return;
+        }
+        try {
+            agentStateStore.delete(userId, sessionId, STAGED_STATE_KEY_PREFIX + runId);
+            agentStateStore.delete(null, sessionId, STAGED_STATE_KEY_PREFIX + runId);
+        } catch (Exception ex) {
+            log.debug(
+                    "Failed to delete staged HITL state for session={} run={}: {}", sessionId, runId, ex.getMessage());
+        }
+    }
+
+    private static PersistedToolResult toPersistedResult(
+            ToolApprovalRecord record, ToolResultBlock block, boolean rejected) {
+        StringBuilder out = new StringBuilder();
+        if (block != null && block.getOutput() != null) {
+            for (ContentBlock cb : block.getOutput()) {
+                if (cb instanceof TextBlock tb && tb.getText() != null) {
+                    if (!out.isEmpty()) {
+                        out.append('\n');
+                    }
+                    out.append(tb.getText());
+                } else if (cb != null) {
+                    if (!out.isEmpty()) {
+                        out.append('\n');
+                    }
+                    out.append(cb);
+                }
+            }
+        }
+        return new PersistedToolResult(record.toolCallId(), record.toolName(), out.toString(), rejected);
+    }
+
     private static final class StagedRunState {
         private final ReentrantLock lock = new ReentrantLock();
         private final List<Msg> toolResultMsgs = new ArrayList<>();
+        private final List<PersistedToolResult> persistedResults = new ArrayList<>();
         private final Set<String> approvedToolCallIds = new LinkedHashSet<>();
+        private final Map<String, String> approvedFingerprints = new LinkedHashMap<>();
         private final Set<String> interruptOnOverride = new LinkedHashSet<>();
     }
+
+    public record PersistedToolResult(String toolCallId, String toolName, String outputText, boolean error) {}
+
+    public record PersistedStagedRun(
+            List<PersistedToolResult> toolResults,
+            Set<String> approvedToolCallIds,
+            Map<String, String> approvedFingerprints,
+            Set<String> interruptOnOverride)
+            implements State {}
 }

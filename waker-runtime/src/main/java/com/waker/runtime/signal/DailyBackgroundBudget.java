@@ -7,6 +7,7 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 
 /**
  * Thread-safe, lock-free daily (UTC) quota tracker preventing background proactive signal scoring
@@ -16,13 +17,19 @@ public final class DailyBackgroundBudget {
 
     private final ConcurrentHashMap<LocalDate, AtomicInteger> dailyUsage = new ConcurrentHashMap<>();
     private final Clock clock;
+    private final Function<LocalDate, Integer> persistedUsageLoader;
 
     public DailyBackgroundBudget() {
-        this(Clock.systemUTC());
+        this(Clock.systemUTC(), null);
     }
 
     public DailyBackgroundBudget(Clock clock) {
+        this(clock, null);
+    }
+
+    public DailyBackgroundBudget(Clock clock, Function<LocalDate, Integer> persistedUsageLoader) {
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.persistedUsageLoader = persistedUsageLoader;
     }
 
     /**
@@ -36,7 +43,7 @@ public final class DailyBackgroundBudget {
         }
         LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
         cleanupStaleDays(today);
-        AtomicInteger counter = dailyUsage.computeIfAbsent(today, key -> new AtomicInteger(0));
+        AtomicInteger counter = counterForDay(today);
         AtomicBoolean reserved = new AtomicBoolean(false);
         counter.updateAndGet(current -> {
             if (current >= dailyLimit) {
@@ -51,8 +58,27 @@ public final class DailyBackgroundBudget {
 
     public int currentUsage() {
         LocalDate today = LocalDate.now(clock.withZone(ZoneOffset.UTC));
-        AtomicInteger counter = dailyUsage.get(today);
-        return counter == null ? 0 : counter.get();
+        return counterForDay(today).get();
+    }
+
+    private AtomicInteger counterForDay(LocalDate day) {
+        AtomicInteger existing = dailyUsage.get(day);
+        if (existing != null) {
+            return existing;
+        }
+        int seed = 0;
+        if (persistedUsageLoader != null) {
+            try {
+                Integer loaded = persistedUsageLoader.apply(day);
+                if (loaded != null && loaded > 0) {
+                    seed = loaded;
+                }
+            } catch (Exception ignored) {
+                // Fall back to in-memory zero baseline if database is temporarily unavailable
+            }
+        }
+        final int initialSeed = seed;
+        return dailyUsage.computeIfAbsent(day, ignored -> new AtomicInteger(initialSeed));
     }
 
     public int remaining(int dailyLimit) {

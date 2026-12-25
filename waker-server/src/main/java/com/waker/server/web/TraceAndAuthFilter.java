@@ -113,6 +113,15 @@ public final class TraceAndAuthFilter extends OncePerRequestFilter {
                 }
                 try {
                     AuthenticatedUser user = authService.authenticate(token);
+                    if (requiresAdminForPath(path) && !user.isAdmin()) {
+                        writeError(
+                                response,
+                                ErrorCode.FORBIDDEN,
+                                ErrorCode.FORBIDDEN.code(),
+                                "Admin privileges required",
+                                traceId);
+                        return;
+                    }
                     request.setAttribute(AUTHENTICATED_USER_ATTR, user);
                     AuthContext.set(user);
                     try (TraceContext.Scope ignoredUser =
@@ -141,6 +150,9 @@ public final class TraceAndAuthFilter extends OncePerRequestFilter {
         if ("/agui".equals(path) || path.startsWith("/agui/")) {
             return true;
         }
+        if ("/actuator".equals(path) || path.startsWith("/actuator/")) {
+            return !isPublicActuatorPath(path);
+        }
         if (!path.startsWith("/api/") && !"/api".equals(path)) {
             return false;
         }
@@ -155,6 +167,16 @@ public final class TraceAndAuthFilter extends OncePerRequestFilter {
             return false;
         }
         return true;
+    }
+
+    private static boolean isPublicActuatorPath(String path) {
+        return "/actuator/health".equals(path) || path.startsWith("/actuator/health/") || "/actuator/info".equals(path);
+    }
+
+    private static boolean requiresAdminForPath(String path) {
+        return path != null
+                && ("/actuator".equals(path) || path.startsWith("/actuator/"))
+                && !isPublicActuatorPath(path);
     }
 
     private static boolean isWebhookIngressPath(String path, String method) {

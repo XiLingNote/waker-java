@@ -98,4 +98,39 @@ class AuthServicesUnitTest {
         assertEquals(ErrorCode.NOT_FOUND, unknown.errorCode());
         assertEquals(404, unknown.httpStatus());
     }
+
+    @Test
+    void initializeAdminEnforcesBootstrapTokenWhenConfigured() {
+        AuthProperties guardedProps = new AuthProperties(
+                true,
+                "unit-test-jwt-secret-key-at-least-32-chars",
+                3600,
+                3,
+                60,
+                false,
+                "wkp_",
+                "init-bootstrap-secret-2026");
+        AuthService authService = new AuthService(
+                new com.waker.storage.user.InMemoryUserRepository(),
+                new com.waker.storage.user.InMemoryPatRepository(),
+                new PasswordHasher(),
+                new JwtTokenService(guardedProps),
+                new PatTokenService(guardedProps),
+                new LoginThrottle(guardedProps),
+                guardedProps);
+
+        assertTrue(authService.setupStatus().bootstrapTokenRequired());
+        WakerException missingToken = assertThrows(
+                WakerException.class, () -> authService.initializeAdmin("admin", "admin@local", "StrongPass123!"));
+        assertEquals(ErrorCode.FORBIDDEN, missingToken.errorCode());
+
+        WakerException wrongToken = assertThrows(
+                WakerException.class,
+                () -> authService.initializeAdmin("admin", "admin@local", "StrongPass123!", "wrong-token"));
+        assertEquals(ErrorCode.FORBIDDEN, wrongToken.errorCode());
+
+        AuthService.AuthSession session =
+                authService.initializeAdmin("admin", "admin@local", "StrongPass123!", "init-bootstrap-secret-2026");
+        assertEquals("admin", session.user().role());
+    }
 }

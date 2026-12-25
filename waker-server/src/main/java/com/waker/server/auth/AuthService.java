@@ -8,6 +8,8 @@ import com.waker.storage.user.PatRecord;
 import com.waker.storage.user.PatRepository;
 import com.waker.storage.user.UserRecord;
 import com.waker.storage.user.UserRepository;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -72,15 +74,30 @@ public final class AuthService {
 
     public SetupStatus setupStatus() {
         boolean initialized = userRepository.countAll() > 0;
-        return new SetupStatus(initialized, properties.allowRegistration());
+        return new SetupStatus(initialized, properties.allowRegistration(), properties.requiresBootstrapToken());
     }
 
     public AuthSession initializeAdmin(String username, String email, String password) {
+        return initializeAdmin(username, email, password, null);
+    }
+
+    public AuthSession initializeAdmin(String username, String email, String password, String bootstrapToken) {
         validateCredentialsInput(username, password);
         initLock.lock();
         try {
             if (userRepository.countAll() > 0) {
                 throw new WakerException(ErrorCode.CONFLICT, "System is already initialized");
+            }
+            if (properties.requiresBootstrapToken()) {
+                if (bootstrapToken == null || bootstrapToken.isBlank()) {
+                    throw new WakerException(
+                            ErrorCode.FORBIDDEN, "Bootstrap token is required to initialize the primary admin account");
+                }
+                byte[] expected = properties.bootstrapToken().getBytes(StandardCharsets.UTF_8);
+                byte[] provided = bootstrapToken.trim().getBytes(StandardCharsets.UTF_8);
+                if (!MessageDigest.isEqual(expected, provided)) {
+                    throw new WakerException(ErrorCode.FORBIDDEN, "Invalid bootstrap token");
+                }
             }
             Instant now = Instant.now();
             String userId = UUID.randomUUID().toString();
@@ -508,7 +525,11 @@ public final class AuthService {
                 pat.createdAt());
     }
 
-    public record SetupStatus(boolean initialized, boolean allowRegistration) {}
+    public record SetupStatus(boolean initialized, boolean allowRegistration, boolean bootstrapTokenRequired) {
+        public SetupStatus(boolean initialized, boolean allowRegistration) {
+            this(initialized, allowRegistration, false);
+        }
+    }
 
     public record UserProfile(
             String id, String username, String email, String role, boolean active, Instant createdAt) {}

@@ -3,6 +3,8 @@ package com.waker.storage.scheduler;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.util.Collection;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -28,6 +30,11 @@ public interface NotificationOutboxRepository {
     boolean existsByTaskAndChannelAndPayload(String taskId, String channelType, String payloadJson);
 
     List<NotificationOutboxRecord> listPending(int limit);
+
+    default List<NotificationOutboxRecord> listDispatchable(
+            int limit, Collection<String> allowedChannels, int maxRetries, Instant retryFailedBefore) {
+        return listPending(limit);
+    }
 
     List<NotificationOutboxRecord> listByTask(String taskId);
 

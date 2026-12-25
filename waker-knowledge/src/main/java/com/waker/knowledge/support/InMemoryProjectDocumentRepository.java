@@ -99,6 +99,20 @@ public class InMemoryProjectDocumentRepository implements ProjectDocumentReposit
     }
 
     @Override
+    public List<ProjectDocumentRecord> listActiveByUser(String userId, int limit, int offset) {
+        int safeLimit = Math.max(1, Math.min(limit, 500));
+        int safeOffset = Math.max(0, offset);
+        return store.values().stream()
+                .filter(d -> !d.isTrashed() && Objects.equals(userId, d.userId()))
+                .sorted(Comparator.comparing(
+                                ProjectDocumentRecord::createdAt, Comparator.nullsLast(Comparator.naturalOrder()))
+                        .reversed())
+                .skip(safeOffset)
+                .limit(safeLimit)
+                .toList();
+    }
+
+    @Override
     public int countActiveByProject(String projectId, String userId) {
         return (int) store.values().stream()
                 .filter(d -> !d.isTrashed()
