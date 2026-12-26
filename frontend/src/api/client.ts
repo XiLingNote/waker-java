@@ -24,6 +24,7 @@ import type {
   DwsRuntimeState,
   DwsStatusResponse,
   FeaturesInfo,
+  GenerateDigestActionResult,
   HealthInfo,
   HitlExecutionOutcome,
   InputPolishResult,
@@ -46,6 +47,7 @@ import type {
   MemoryItem,
   MemoryMarkdownResponse,
   ModelInfo,
+  OutboxRecord,
   PatItem,
   PeerReviewItem,
   ProactiveDigest,
@@ -795,6 +797,9 @@ export const wakerApi = {
     endpoint_url: string;
     config?: Record<string, unknown>;
     cron_expr?: string;
+    relevance_threshold?: number;
+    delivery_channel?: string;
+    delivery_target?: string;
     enabled?: boolean;
   }) =>
     apiRequest<SignalSource>('/api/signals/sources', {
@@ -824,6 +829,84 @@ export const wakerApi = {
     const qs = q.toString();
     return apiRequest<SignalEvent[]>(`/api/signals/events${qs ? `?${qs}` : ''}`);
   },
+  sendTestSignal: (payload: {
+    project_id?: string;
+    employee_id?: string;
+    source_id?: string;
+    title?: string;
+    content?: string;
+    url?: string;
+    delivery_channel?: string;
+    delivery_target?: string;
+    bypass_threshold?: boolean;
+    dispatch_now?: boolean;
+  }) =>
+    apiRequest<GenerateDigestActionResult>('/api/signals/test', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  generateDigestFromEvent: (
+    eventId: string,
+    payload?: {
+      employee_id?: string;
+      delivery_channel?: string;
+      delivery_target?: string;
+      dispatch_now?: boolean;
+    },
+  ) =>
+    apiRequest<GenerateDigestActionResult>(
+      `/api/signals/events/${encodeURIComponent(eventId)}/generate-digest`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload ?? {}),
+      },
+    ),
+  summarizeSkippedEvents: (payload: {
+    event_ids?: string[];
+    project_id?: string;
+    employee_id?: string;
+    title?: string;
+    delivery_channel?: string;
+    delivery_target?: string;
+    dispatch_now?: boolean;
+  }) =>
+    apiRequest<GenerateDigestActionResult>('/api/signals/events/summarize', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  listSignalOutbox: (params?: { status?: string; limit?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.status && params.status !== 'all') q.set('status', params.status);
+    if (params?.limit) q.set('limit', String(params.limit));
+    const qs = q.toString();
+    return apiRequest<OutboxRecord[]>(`/api/signals/outbox${qs ? `?${qs}` : ''}`);
+  },
+  retrySignalOutbox: (
+    outboxId: string,
+    payload: {
+      channel_type?: string;
+      delivery_target?: string;
+      external_chat_id?: string;
+      external_user_id?: string;
+      dispatch_now?: boolean;
+    },
+  ) =>
+    apiRequest<OutboxRecord>(`/api/signals/outbox/${encodeURIComponent(outboxId)}/retry`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  dispatchDigestWithTarget: (
+    digestId: string,
+    payload: {
+      channel_type?: string;
+      delivery_target?: string;
+      dispatch_now?: boolean;
+    },
+  ) =>
+    apiRequest<OutboxRecord>(`/api/signals/digests/${encodeURIComponent(digestId)}/dispatch`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   listDigests: (params?: { project_id?: string; limit?: number }) => {
     const q = new URLSearchParams();
     if (params?.project_id) q.set('project_id', params.project_id);

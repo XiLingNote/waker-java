@@ -329,7 +329,16 @@ public final class ChannelGatewayService {
                         : proactiveDigestRepository.findByIdAndUser(digestId, userId))
                 .orElseThrow(() -> new WakerException(ErrorCode.NOT_FOUND, "Proactive digest not found: " + digestId));
         boolean delivered = proactiveImDispatcher.dispatchDigest(digest);
-        return Map.of("digest_id", digest.id(), "session_id", digest.sessionId(), "delivered", delivered);
+        Map<String, Object> resp = new LinkedHashMap<>();
+        resp.put("digest_id", digest.id());
+        resp.put("session_id", digest.sessionId());
+        resp.put("delivered", delivered);
+        if (!delivered) {
+            resp.put(
+                    "reason",
+                    "No running IM channel or valid delivery receipt for channel=" + digest.deliveryChannel());
+        }
+        return resp;
     }
 
     private Map<String, Object> applyRuntimeConfig(

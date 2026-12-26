@@ -3,6 +3,7 @@ package com.waker.storage.scheduler;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -231,5 +232,154 @@ class JdbcSchedulerRepositoriesTest {
         assertEquals(1, outboxRepository.markSent(webId));
         assertEquals("sent", outboxRepository.findById(webId).orElseThrow().status());
         assertEquals(1, outboxRepository.listPending(20).size());
+    }
+
+    @Test
+    void supportsOutboxReceiptDeadLetterResetAndStatusFiltering() {
+        Instant now = Instant.parse("2026-12-26T10:00:00Z");
+
+        // 10-arg constructor defaults maxRetries=5, deliveryReceipt=null, deliveredAt=null
+        NotificationOutboxRecord legacy = new NotificationOutboxRecord(
+                "obx-legacy", "user-1", null, "web", "{\"k\":\"v\"}", "pending", 0, null, now, now);
+        assertEquals(5, legacy.maxRetries());
+        assertNull(legacy.deliveryReceipt());
+        assertNull(legacy.deliveredAt());
+
+        // maxRetries <= 0 normalizes to 5
+        NotificationOutboxRecord normalizedDefault = new NotificationOutboxRecord(
+                "obx-default", "user-1", null, "web", "{\"a\":1}", "pending", 0, null, now, now, 0, null, null);
+        outboxRepository.enqueue(normalizedDefault);
+        assertEquals(5, outboxRepository.findById("obx-default").orElseThrow().maxRetries());
+
+        // markSent persists truncated receipt, deliveredAt, and clears lastError
+        outboxRepository.markFailed("obx-default", "transient error");
+        Instant deliveredAt = now.plusSeconds(30);
+        String overlongReceipt = "r".repeat(300);
+        assertEquals(1, outboxRepository.markSent("obx-default", overlongReceipt, deliveredAt));
+        NotificationOutboxRecord sent = outboxRepository.findById("obx-default").orElseThrow();
+        assertEquals("sent", sent.status());
+        assertEquals(255, sent.deliveryReceipt().length());
+        assertEquals(deliveredAt, sent.deliveredAt());
+        assertNull(sent.lastError());
+
+        // Consecutive markFailed reaching record maxRetries transitions to dead_letter and hides from listDispatchable
+        NotificationOutboxRecord retryLimited = new NotificationOutboxRecord(
+                "obx-dlq",
+                "user-1",
+                null,
+                "dingtalk",
+                "{\"b\":2}",
+                "pending",
+                0,
+                null,
+                now.plusSeconds(1),
+                now,
+                3,
+                null,
+                null);
+        outboxRepository.enqueue(retryLimited);
+
+        assertEquals(1, outboxRepository.markFailed("obx-dlq", "err-1"));
+        NotificationOutboxRecord fail1 = outboxRepository.findById("obx-dlq").orElseThrow();
+        assertEquals("failed", fail1.status());
+        assertEquals(1, fail1.retryCount());
+
+        assertEquals(1, outboxRepository.markFailed("obx-dlq", "err-2"));
+        NotificationOutboxRecord fail2 = outboxRepository.findById("obx-dlq").orElseThrow();
+        assertEquals("failed", fail2.status());
+        assertEquals(2, fail2.retryCount());
+
+        assertEquals(1, outboxRepository.markFailed("obx-dlq", "err-3"));
+        NotificationOutboxRecord dead = outboxRepository.findById("obx-dlq").orElseThrow();
+        assertEquals("dead_letter", dead.status());
+        assertEquals(3, dead.retryCount());
+        assertEquals("err-3", dead.lastError());
+
+        // Another failed row hitting per-record maxRetries must also be filtered out by LEAST(max_retries,
+        // effectiveMaxRetries)
+        NotificationOutboxRecord cappedFailed = new NotificationOutboxRecord(
+                "obx-capped",
+                "user-1",
+                null,
+                "dingtalk",
+                "{\"c\":3}",
+                "failed",
+                2,
+                "err",
+                now.minusSeconds(60),
+                now.minusSeconds(60),
+                2,
+                null,
+                null);
+        outboxRepository.enqueue(cappedFailed);
+
+        // Direct markDeadLetter transitions pending row to dead_letter
+        NotificationOutboxRecord directDead = new NotificationOutboxRecord(
+                "obx-direct-dlq",
+                "user-1",
+                null,
+                "feishu",
+                "{\"d\":4}",
+                "pending",
+                0,
+                null,
+                now.plusSeconds(2),
+                now,
+                5,
+                null,
+                null);
+        outboxRepository.enqueue(directDead);
+        assertEquals(1, outboxRepository.markDeadLetter("obx-direct-dlq", "invalid webhook"));
+        assertEquals(
+                "dead_letter",
+                outboxRepository.findById("obx-direct-dlq").orElseThrow().status());
+        assertEquals(
+                "invalid webhook",
+                outboxRepository.findById("obx-direct-dlq").orElseThrow().lastError());
+
+        // Other user row for isolation check
+        outboxRepository.enqueue(new NotificationOutboxRecord(
+                "obx-other-user", "user-2", null, "web", "{}", "dead_letter", 1, "x", now.plusSeconds(3), now));
+
+        assertTrue(outboxRepository
+                .listDispatchable(
+                        20,
+                        List.of("web", "dingtalk", "feishu"),
+                        10,
+                        Instant.now().plusSeconds(3600))
+                .isEmpty());
+
+        // listByUser filters by optional status (blank returns all)
+        assertEquals(4, outboxRepository.listByUser("user-1", null, 20).size());
+        assertEquals(4, outboxRepository.listByUser("user-1", "  ", 20).size());
+        assertEquals(1, outboxRepository.listByUser("user-1", "sent", 20).size());
+        assertEquals(2, outboxRepository.listByUser("user-1", "dead_letter", 20).size());
+        assertEquals(1, outboxRepository.listByUser("user-1", "dead_letter", 1).size());
+        assertEquals(1, outboxRepository.listByUser("user-1", "failed", 20).size());
+
+        // resetForRetry updates channel/payload and resets state, retryCount, error, receipt, deliveredAt
+        assertEquals(1, outboxRepository.resetForRetry("obx-dlq", "feishu", "{\"retry\":true}"));
+        NotificationOutboxRecord reset = outboxRepository.findById("obx-dlq").orElseThrow();
+        assertEquals("feishu", reset.channelType());
+        assertEquals("{\"retry\":true}", reset.payloadJson());
+        assertEquals("pending", reset.status());
+        assertEquals(0, reset.retryCount());
+        assertNull(reset.lastError());
+        assertNull(reset.deliveryReceipt());
+        assertNull(reset.deliveredAt());
+        assertEquals(
+                1,
+                outboxRepository
+                        .listDispatchable(20, List.of("feishu"), 5, Instant.now())
+                        .size());
+
+        // resetForRetry normalizes blank payload to {}
+        assertEquals(1, outboxRepository.resetForRetry("obx-default", "web", "  "));
+        NotificationOutboxRecord resetDefault =
+                outboxRepository.findById("obx-default").orElseThrow();
+        assertEquals("{}", resetDefault.payloadJson());
+        assertEquals("pending", resetDefault.status());
+        assertNull(resetDefault.deliveryReceipt());
+        assertNull(resetDefault.deliveredAt());
     }
 }

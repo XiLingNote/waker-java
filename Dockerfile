@@ -17,7 +17,7 @@ RUN --mount=type=cache,target=/root/.m2 \
 
 FROM eclipse-temurin:21.0.6_7-jre-alpine
 LABEL org.opencontainers.image.title="waker-java" \
-      org.opencontainers.image.version="0.1.0" \
+      org.opencontainers.image.version="0.1.1" \
       org.opencontainers.image.description="Waker Java 21 Proactive Digital Employee Platform"
 
 RUN addgroup -S waker && adduser -S -G waker waker \
@@ -27,7 +27,7 @@ RUN addgroup -S waker && adduser -S -G waker waker \
 
 WORKDIR /app
 
-COPY --from=builder --chown=waker:waker /build/waker-server/target/waker-server-0.1.0.jar /app/app.jar
+COPY --from=builder --chown=waker:waker /build/waker-server/target/waker-server-0.1.1.jar /app/app.jar
 COPY --chown=waker:waker skills/builtin /app/skills/builtin
 
 USER waker

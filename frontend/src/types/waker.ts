@@ -376,6 +376,9 @@ export interface SignalSource {
   endpoint_url: string;
   config: Record<string, unknown>;
   cron_expr?: string | null;
+  relevance_threshold?: number;
+  delivery_channel?: string;
+  delivery_target?: string | null;
   enabled: boolean;
   last_polled_at?: string | null;
   last_fingerprint?: string | null;
@@ -397,16 +400,37 @@ export interface SignalIngestionResult {
 export interface SignalEvent {
   id: string;
   source_id: string;
+  source_name?: string | null;
   content_hash: string;
   title: string;
   url?: string | null;
   relevance_score?: number | null;
+  relevance_threshold?: number;
   gate_decision: string;
   gate_reason: string;
+  digest_id?: string | null;
   session_id?: string | null;
   employee_id?: string | null;
   processed_at?: string | null;
   created_at: string;
+}
+
+export interface OutboxRecord {
+  id: string;
+  user_id: string;
+  task_id?: string | null;
+  digest_id?: string | null;
+  title?: string | null;
+  channel_type: string;
+  delivery_target?: string | null;
+  status: 'pending' | 'sent' | 'failed' | 'dead_letter' | string;
+  retry_count: number;
+  max_retries: number;
+  last_error?: string | null;
+  delivery_receipt?: string | null;
+  delivered_at?: string | null;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ProactiveDigest {
@@ -424,6 +448,21 @@ export interface ProactiveDigest {
   delivered_at?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface GenerateDigestActionResult {
+  event_id?: string | null;
+  digest_id: string;
+  session_id: string;
+  delivery_channel: string;
+  delivery_target?: string | null;
+  outbox_id?: string | null;
+  outbox_status?: string | null;
+  delivery_receipt?: string | null;
+  last_error?: string | null;
+  merged_event_ids?: string[];
+  digest?: ProactiveDigest;
+  outbox?: OutboxRecord | null;
 }
 
 export type ScheduledTaskScheduleType = 'cron' | 'interval' | 'once';

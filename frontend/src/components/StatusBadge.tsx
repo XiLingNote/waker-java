@@ -19,6 +19,14 @@ const STATUS_MAP: Record<string, { label: string; tone: string }> = {
     label: '已投递',
     tone: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
   },
+  sent: {
+    label: '已发送',
+    tone: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
+  },
+  summarized: {
+    label: '已合并汇总',
+    tone: 'bg-indigo-500/12 text-indigo-700 dark:text-indigo-300 border-indigo-500/25',
+  },
   connected: {
     label: '已连接',
     tone: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border-emerald-500/25',
@@ -51,6 +59,14 @@ const STATUS_MAP: Record<string, { label: string; tone: string }> = {
     label: '已暂停',
     tone: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
   },
+  deferred: {
+    label: '已延后',
+    tone: 'bg-amber-500/12 text-amber-700 dark:text-amber-300 border-amber-500/25',
+  },
+  budget_exceeded: {
+    label: '预算已满',
+    tone: 'bg-orange-500/12 text-orange-700 dark:text-orange-300 border-orange-500/25',
+  },
   archived: {
     label: '已归档',
     tone: 'bg-slate-500/12 text-slate-600 dark:text-slate-300 border-slate-500/25',
@@ -69,6 +85,14 @@ const STATUS_MAP: Record<string, { label: string; tone: string }> = {
   },
   failed: {
     label: '失败',
+    tone: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
+  },
+  dead_letter: {
+    label: '死信',
+    tone: 'bg-rose-600/15 text-rose-800 dark:text-rose-200 border-rose-600/35',
+  },
+  error: {
+    label: '评估异常',
     tone: 'bg-rose-500/12 text-rose-700 dark:text-rose-300 border-rose-500/25',
   },
   expired: {

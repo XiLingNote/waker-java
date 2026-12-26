@@ -35,6 +35,8 @@ public final class DingTalkStreamChannel implements ChannelAdapter {
     private final ReentrantLock lock = new ReentrantLock();
     private final Map<String, String> sessionWebhooks = new ConcurrentHashMap<>();
     private volatile ChannelAllowedUsers allowedUsers = ChannelAllowedUsers.allowAll();
+    private volatile String clientId = "";
+    private volatile String clientSecret = "";
     private volatile boolean running;
     private volatile String lastError;
 
@@ -69,10 +71,14 @@ public final class DingTalkStreamChannel implements ChannelAdapter {
             this.allowedUsers =
                     ChannelAllowedUsers.parse(runtimeConfig == null ? null : runtimeConfig.get("allowed_users"));
             transport.start(clientId, clientSecret, this::onChatbotMessage);
+            this.clientId = clientId;
+            this.clientSecret = clientSecret;
             this.running = true;
             this.lastError = null;
             log.info("DingTalk Stream channel started (restrictedAllowlist={})", allowedUsers.isRestricted());
         } catch (Exception ex) {
+            this.clientId = "";
+            this.clientSecret = "";
             this.running = false;
             this.lastError = ex.getClass().getSimpleName();
             log.error("Failed to start DingTalk Stream channel", ex);
@@ -86,6 +92,8 @@ public final class DingTalkStreamChannel implements ChannelAdapter {
         lock.lock();
         try {
             running = false;
+            clientId = "";
+            clientSecret = "";
             transport.stop();
             sessionWebhooks.clear();
         } finally {
@@ -188,24 +196,76 @@ public final class DingTalkStreamChannel implements ChannelAdapter {
 
     @Override
     public String sendWithReceipt(OutboundMessage message) {
+        if (message == null) {
+            throw new IllegalStateException("DingTalk outbound message must not be null");
+        }
         String webhook = stringVal(message.metadata(), "session_webhook");
         if (webhook.isEmpty()) {
             webhook = sessionWebhooks.getOrDefault(message.externalChatId(), "");
         }
-        if (webhook.isEmpty()) {
-            log.warn("No DingTalk sessionWebhook available for chatId={}", message.externalChatId());
-            return "";
-        }
+        boolean preferOpenApi = boolVal(message.metadata(), "prefer_openapi");
+        boolean explicitTarget = boolVal(message.metadata(), "explicit_target");
+        String targetType = stringVal(message.metadata(), "target_type");
         String title = stringVal(message.metadata(), "title");
         if (title.isEmpty()) {
             title = "Waker";
         }
         String adapted = DingTalkMarkdownAdapter.adapt(message.text());
+
+        String currentClientId = this.clientId;
+        String currentClientSecret = this.clientSecret;
+        boolean hasCredentials = !currentClientId.isEmpty() && !currentClientSecret.isEmpty();
+        if (transport.supportsOpenApi() && (preferOpenApi || explicitTarget) && !hasCredentials) {
+            throw new IllegalStateException("DingTalk OpenAPI credentials are not initialized");
+        }
+        boolean useOpenApi =
+                transport.supportsOpenApi() && hasCredentials && (preferOpenApi || explicitTarget || webhook.isEmpty());
+
+        if (useOpenApi) {
+            String externalUserId = safeTrim(message.externalUserId());
+            String externalChatId = safeTrim(message.externalChatId());
+            try {
+                String receipt;
+                if ("group".equalsIgnoreCase(targetType) || (externalUserId.isEmpty() && !externalChatId.isEmpty())) {
+                    if (externalChatId.isEmpty()) {
+                        throw new IllegalStateException(
+                                "Missing DingTalk openConversationId for group OpenAPI delivery");
+                    }
+                    receipt = transport.sendOpenApiGroupMarkdownWithReceipt(
+                            currentClientId, currentClientSecret, externalChatId, title, adapted);
+                } else if (!externalUserId.isEmpty()) {
+                    receipt = transport.sendOpenApiUserMarkdownWithReceipt(
+                            currentClientId, currentClientSecret, externalUserId, title, adapted);
+                } else {
+                    throw new IllegalStateException(
+                            "No DingTalk target (externalUserId or openConversationId) available for OpenAPI delivery");
+                }
+                if (receipt == null || receipt.isBlank()) {
+                    throw new IllegalStateException("DingTalk OpenAPI returned empty delivery receipt");
+                }
+                return receipt;
+            } catch (RuntimeException ex) {
+                throw ex;
+            } catch (Exception ex) {
+                throw new IllegalStateException("Failed to send DingTalk OpenAPI message: " + ex.getMessage(), ex);
+            }
+        }
+
+        if (webhook.isEmpty()) {
+            throw new IllegalStateException(
+                    "No DingTalk sessionWebhook available for chatId=" + message.externalChatId());
+        }
         try {
-            return transport.sendWebhookMarkdownWithReceipt(webhook, title, adapted);
+            String receipt = transport.sendWebhookMarkdownWithReceipt(webhook, title, adapted);
+            if (receipt == null || receipt.isBlank()) {
+                throw new IllegalStateException("DingTalk sessionWebhook returned empty delivery receipt");
+            }
+            return receipt;
+        } catch (RuntimeException ex) {
+            throw ex;
         } catch (Exception ex) {
-            log.error("Failed to send DingTalk reply chatId={}", message.externalChatId(), ex);
-            return "";
+            throw new IllegalStateException(
+                    "Failed to send DingTalk reply chatId=" + message.externalChatId() + ": " + ex.getMessage(), ex);
         }
     }
 
@@ -281,6 +341,21 @@ public final class DingTalkStreamChannel implements ChannelAdapter {
         }
         Object v = map.get(key);
         return v == null ? "" : v.toString().trim();
+    }
+
+    private static boolean boolVal(Map<String, Object> map, String key) {
+        if (map == null) {
+            return false;
+        }
+        Object v = map.get(key);
+        if (v instanceof Boolean b) {
+            return b;
+        }
+        return v != null && "true".equalsIgnoreCase(v.toString().trim());
+    }
+
+    private static String safeTrim(String value) {
+        return value == null ? "" : value.trim();
     }
 
     private static String firstNonBlank(String a, String b) {

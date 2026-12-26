@@ -15,6 +15,7 @@ import com.waker.server.channel.feishu.FeishuStreamChannel;
 import com.waker.server.channel.feishu.FeishuStreamTransport;
 import com.waker.server.channel.policy.ChannelAgentBridge;
 import com.waker.server.channel.policy.ChannelDedupeStore;
+import com.waker.server.channel.policy.DwsDirectSender;
 import com.waker.server.channel.policy.EmployeeMentionResolver;
 import com.waker.server.channel.policy.ProactiveImDispatcher;
 import com.waker.server.channel.policy.ProactiveSessionTracker;
@@ -23,6 +24,7 @@ import com.waker.server.channel.policy.WakerChannelRunPolicy;
 import com.waker.server.channel.wechat.WechatApiClient;
 import com.waker.server.channel.wechat.WechatQrLoginManager;
 import com.waker.server.channel.wechat.WechatStreamChannel;
+import com.waker.server.dws.DwsPersonalAssistantService;
 import com.waker.server.model.ModelCatalogService;
 import com.waker.storage.approval.ToolApprovalRepository;
 import com.waker.storage.channel.ChannelConnectCodeRepository;
@@ -262,7 +264,10 @@ public class ChannelsConfiguration {
             ObjectProvider<ThreadMetaRepository> threadMetaRepositoryProvider,
             ChannelService channelService,
             ProactiveSessionTracker sessionTracker,
-            ObjectProvider<Clock> clockProvider) {
+            ObjectProvider<Clock> clockProvider,
+            ObjectProvider<DwsPersonalAssistantService> dwsAssistantProvider) {
+        DwsPersonalAssistantService dwsService = dwsAssistantProvider.getIfAvailable();
+        DwsDirectSender dwsDirectSender = dwsService == null ? null : dwsService::sendDirectDmWithReceipt;
         return new ProactiveImDispatcher(
                 outboxRepository,
                 digestRepository,
@@ -271,7 +276,8 @@ public class ChannelsConfiguration {
                 threadMetaRepositoryProvider.getIfAvailable(),
                 channelService,
                 sessionTracker,
-                clockProvider.getIfAvailable(Clock::systemUTC));
+                clockProvider.getIfAvailable(Clock::systemUTC),
+                dwsDirectSender);
     }
 
     @Bean

@@ -74,8 +74,13 @@
   - **双模执行沙箱多架构自动探测与开源文档安全边界对齐**：
     - `SandboxProperties` 与 `WakerRuntimeProperties.SandboxConfigProperties` 新增 `WAKER_SANDBOX_PLATFORM=auto` 宿主机架构自动推导（按 `os.arch` 自动映射 `linux/arm64` / `linux/amd64` / `linux/arm/v7`，同步更新 `application.yml`、`.env.example` 与 `DockerArm64SandboxTest`），消除 `x86_64` 主机启用 `mode=docker` 时的架构硬编码陷阱；
     - 对齐 `README.md`、`README_EN.md`、`docs/ARCHITECTURE.md`、`SECURITY.md` 与 `scripts/check_env.sh` 中的双模受控执行沙箱表述（默认 `local` 进程护栏 + 可选多架构 Docker 容器隔离），明确补充 Docker-out-of-Docker 模式下的同路径 bind-mount 前提与 `docker.sock` 宿主机特权边界提示。
+  - **主动感知闭环加固（一键测试信号 + 待汇总池 + 钉钉 OpenAPI/DWS/飞书显式投递 + Outbox 回执/死信/参数修正重试）**：
+    - `waker-storage` 新增 Flyway `V011__outbox_receipt_and_dead_letter.sql`（`max_retries`、`delivery_receipt`、`delivered_at` 及死信索引），升级 `NotificationOutboxRepository`（JDBC + InMemory 双仓库）支持真实回执落库、重试达上限自动流转 `dead_letter`、`resetForRetry` 参数修正重置重试与按状态筛选；
+    - `waker-runtime` 扩展 `RelevanceGate` 支持源级阈值/投递渠道/目标提取、`forceGenerateDigest` 绕过阈值强制生成简报，以及 `summarizeEventsIntoDigest` 将多条低分跳过（`skip`）事件合并生成单份汇总简报并标记 `summarized`；
+    - `waker-server` 为 `DingTalkStreamTransport`/`DingTalkStreamChannel` 补齐 `ReentrantLock` 缓存 `accessToken` 与钉钉机器人主动单聊/群聊 OpenAPI（`oToMessages/batchSend`、`groupMessages/send`）直推及真实 `processQueryKey` 回执校验（严禁吞错或伪造回执，同步加固飞书通道）；新增 `DwsDirectSender` 与 `DwsPersonalAssistantService.sendDirectDmWithReceipt` 打通个人钉钉 `dws chat +dm` 直推，升级 `ProactiveImDispatcher`（显式目标严禁静默回退、指数退避重试、`dispatchOutboxById`）；在 `SignalController` 新增 `/api/signals/test`、`/api/signals/events/{id}/generate-digest`、`/api/signals/events/summarize`、`/api/signals/outbox`、`/api/signals/outbox/{id}/retry` 与 `/api/signals/digests/{id}/dispatch`；同步修正 `Dockerfile` / `frontend/Dockerfile` 至 `0.1.1`；
+    - 前端升级 `ProactiveSignalsPage.tsx` 并新增 `proactiveSignalHelpers.ts`、`ProactiveSignalModals.tsx`、`OutboxRetryModal.tsx`，提供「发送测试信号」「立即生成简报」、显式 `评分 / 阈值` 与跳过原因、「待汇总池（勾选合并/一键汇总）」多渠道投递选项（`web_only` / `dingtalk` / `dws` / `feishu`）及「投递回执与 Outbox（含修改参数并重试）」面板。
 - **下一步目标**：**基于 `v0.1.1` 持续收集社区反馈并按需演进 S3/MinIO 对象存储适配器。**
-- **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 `0.1.1` BUILD SUCCESS，87 个 Java 测试类全绿）+ 前端 `tsc` & Vitest（18/18 套件，101/101）& `vite build`（零大包告警，主包 75.14 kB）全绿 + `check_sanitization.sh` 全绿
+- **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 `0.1.1` BUILD SUCCESS，88 个 Java 测试类全绿）+ 前端 `tsc` & Vitest（19/19 套件，110/110）& `vite build`（零大包告警）全绿 + `check_sanitization.sh` 全绿
 
 ## Step 进度表
 

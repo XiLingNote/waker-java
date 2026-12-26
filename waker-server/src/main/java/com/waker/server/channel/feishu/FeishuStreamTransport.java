@@ -13,7 +13,6 @@ import com.lark.oapi.service.im.v1.model.ReplyMessageResp;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Objects;
-import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
@@ -128,7 +127,7 @@ public interface FeishuStreamTransport {
                     && !resp.getData().getMessageId().isBlank()) {
                 return resp.getData().getMessageId();
             }
-            return "fs-out-" + UUID.randomUUID();
+            throw new IllegalStateException("Feishu replyMessage returned empty messageId");
         }
 
         @Override
@@ -157,7 +156,7 @@ public interface FeishuStreamTransport {
                     && !resp.getData().getMessageId().isBlank()) {
                 return resp.getData().getMessageId();
             }
-            return "fs-out-" + UUID.randomUUID();
+            throw new IllegalStateException("Feishu createMessage returned empty messageId");
         }
 
         private static void shutdownWsClient(com.lark.oapi.ws.Client ws) {

@@ -1,6 +1,7 @@
 package com.waker.server.signal;
 
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -11,6 +12,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.dingtalk.open.app.api.models.bot.ChatbotMessage;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.waker.common.limiter.PriorityLlmLimiter;
@@ -24,6 +26,8 @@ import com.waker.runtime.signal.SignalFetcher;
 import com.waker.runtime.signal.SignalItem;
 import com.waker.runtime.signal.WebhookSignatureVerifier;
 import com.waker.sandbox.tools.UrlSafetyValidator;
+import com.waker.server.channel.core.ChannelService;
+import com.waker.server.channel.dingtalk.DingTalkStreamTransport;
 import com.waker.server.scheduler.ProactiveSchedulingConfiguration;
 import com.waker.storage.project.ProjectRecord;
 import com.waker.storage.project.ProjectRepository;
@@ -51,6 +55,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
@@ -112,6 +117,9 @@ class SignalControllerIntegrationTest {
     @Autowired
     private NotificationOutboxRepository outboxRepository;
 
+    @Autowired
+    private ChannelService channelService;
+
     @Test
     void fullProactivePipelineSsrfBlockingWebhookHmacAndDigestAck() throws Exception {
         assertInstanceOf(JdbcSignalSourceRepository.class, signalSourceRepository);
@@ -119,14 +127,9 @@ class SignalControllerIntegrationTest {
         assertInstanceOf(JdbcProactiveDigestRepository.class, proactiveDigestRepository);
 
         // 1. Initialize user and create owned project
-        MvcResult initRes = mockMvc.perform(post("/api/auth/initialize")
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"username\":\"sigadmin\",\"email\":\"sig@local\",\"password\":\"SignalPass123!\"}"))
-                .andExpect(status().isOk())
-                .andReturn();
-        JsonNode initJson = objectMapper.readTree(initRes.getResponse().getContentAsString());
-        String token = initJson.get("access_token").asText();
-        String userId = initJson.get("user").get("id").asText();
+        String[] auth = initOrLoginSigAdmin();
+        String token = auth[0];
+        String userId = auth[1];
 
         Instant now = Instant.now();
         projectRepository.create(
@@ -338,6 +341,234 @@ class SignalControllerIntegrationTest {
     }
 
     @Test
+    void testSignalGenerateDigestSummarizeOutboxAndRetryCorrectionFlow() throws Exception {
+        String[] auth = initOrLoginSigAdmin();
+        String token = auth[0];
+        String userId = auth[1];
+
+        Instant now = Instant.now();
+        if (projectRepository.findByIdAndUser("proj-sig-loop", userId).isEmpty()) {
+            projectRepository.create(
+                    new ProjectRecord("proj-sig-loop", userId, "Loop SRE", "Testing", "", false, true, "{}", now, now));
+        }
+
+        assertTrue(channelService.configureChannel(
+                "dingtalk", Map.of("client_id", "dt-loop-id", "client_secret", "dt-loop-sec")));
+        try {
+            // 1. Source response exposes relevance_threshold, delivery_channel, delivery_target (both top-level &
+            // config)
+            MvcResult srcRes = mockMvc.perform(
+                            post("/api/signals/sources")
+                                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(
+                                            """
+                                    {
+                                      "project_id": "proj-sig-loop",
+                                      "employee_id": "ops-oncall",
+                                      "name": "Loop Source",
+                                      "source_type": "webhook",
+                                      "relevance_threshold": 0.8,
+                                      "delivery_channel": "dingtalk",
+                                      "delivery_target": "good_user"
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.relevance_threshold").value(0.8))
+                    .andExpect(jsonPath("$.delivery_channel").value("dingtalk"))
+                    .andExpect(jsonPath("$.delivery_target").value("good_user"))
+                    .andReturn();
+            String loopSourceId = objectMapper
+                    .readTree(srcRes.getResponse().getContentAsString())
+                    .get("id")
+                    .asText();
+
+            // 2. /api/signals/test with bad_user fails honestly without fake receipt
+            MvcResult testRes = mockMvc.perform(
+                            post("/api/signals/test")
+                                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(
+                                            """
+                                    {
+                                      "project_id": "proj-sig-loop",
+                                      "employee_id": "ops-oncall",
+                                      "title": "Smoke Test Bad Target",
+                                      "content": "Verify real error propagation",
+                                      "delivery_channel": "dingtalk",
+                                      "delivery_target": "bad_user",
+                                      "bypass_threshold": true,
+                                      "dispatch_now": true
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.outbox_status").value("failed"))
+                    .andExpect(jsonPath("$.delivery_target").value("bad_user"))
+                    .andExpect(jsonPath("$.delivery_receipt").value(nullValue()))
+                    .andReturn();
+            JsonNode testJson = objectMapper.readTree(testRes.getResponse().getContentAsString());
+            String failedOutboxId = testJson.get("outbox_id").asText();
+            String testDigestId = testJson.get("digest_id").asText();
+            assertTrue(testJson.get("last_error").asText().contains("invalidStaffId"));
+
+            // 3. GET /api/signals/outbox?status=failed returns the failed record
+            mockMvc.perform(get("/api/signals/outbox")
+                            .param("status", "failed")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].id").value(failedOutboxId))
+                    .andExpect(jsonPath("$[0].delivery_target").value("bad_user"));
+
+            // 4. POST /api/signals/outbox/{id}/retry corrects delivery_target and succeeds with real receipt
+            mockMvc.perform(
+                            post("/api/signals/outbox/" + failedOutboxId + "/retry")
+                                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(
+                                            """
+                                    {
+                                      "channel_type": "dingtalk",
+                                      "delivery_target": "good_user",
+                                      "dispatch_now": true
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("sent"))
+                    .andExpect(jsonPath("$.delivery_target").value("good_user"))
+                    .andExpect(jsonPath("$.delivery_receipt").value("pqk-real-good_user"))
+                    .andExpect(jsonPath("$.last_error").value(nullValue()));
+
+            // 5. Explicit empty string delivery_target clears old target instead of ignoring it
+            mockMvc.perform(post("/api/signals/outbox/" + failedOutboxId + "/retry")
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"delivery_target\":\"\",\"dispatch_now\":false}"))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("pending"))
+                    .andExpect(jsonPath("$.delivery_target").value(""));
+
+            // 6. Seed two skip events -> generate-digest on one, summarize both
+            var ev1 = new com.waker.storage.signal.SignalEventRecord(
+                    "ev-skip-loop-1",
+                    loopSourceId,
+                    "hash-skip-loop-1",
+                    "Minor Update 1",
+                    "https://feeds.example.com/1",
+                    "{\"content\":\"details 1\"}",
+                    0.2,
+                    "skip",
+                    "below threshold",
+                    null,
+                    "ops-oncall",
+                    now,
+                    now);
+            var ev2 = new com.waker.storage.signal.SignalEventRecord(
+                    "ev-skip-loop-2",
+                    loopSourceId,
+                    "hash-skip-loop-2",
+                    "Minor Update 2",
+                    "https://feeds.example.com/2",
+                    "{\"content\":\"details 2\"}",
+                    0.25,
+                    "skip",
+                    "below threshold",
+                    null,
+                    "ops-oncall",
+                    now,
+                    now);
+            signalEventRepository.insertIfAbsent(ev1);
+            signalEventRepository.insertIfAbsent(ev2);
+
+            mockMvc.perform(
+                            post("/api/signals/events/ev-skip-loop-1/generate-digest")
+                                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(
+                                            """
+                                    {
+                                      "delivery_channel": "dingtalk",
+                                      "delivery_target": "good_user",
+                                      "dispatch_now": true
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.outbox_status").value("sent"))
+                    .andExpect(jsonPath("$.delivery_receipt").value("pqk-real-good_user"));
+
+            // GET /api/signals/events enriches relevance_threshold, source_name, and digest_id
+            mockMvc.perform(get("/api/signals/events")
+                            .param("source_id", loopSourceId)
+                            .header(HttpHeaders.AUTHORIZATION, "Bearer " + token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[0].relevance_threshold").value(0.8))
+                    .andExpect(jsonPath("$[0].source_name").value("Loop Source"));
+
+            mockMvc.perform(
+                            post("/api/signals/events/summarize")
+                                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(
+                                            """
+                                    {
+                                      "event_ids": ["ev-skip-loop-1", "ev-skip-loop-2"],
+                                      "project_id": "proj-sig-loop",
+                                      "title": "Combined Low-Priority Digest",
+                                      "delivery_channel": "dingtalk",
+                                      "delivery_target": "good_user",
+                                      "dispatch_now": true
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.merged_event_ids", hasSize(2)))
+                    .andExpect(jsonPath("$.outbox_status").value("sent"))
+                    .andExpect(jsonPath("$.delivery_receipt").value("pqk-real-good_user"));
+
+            // 7. POST /api/signals/digests/{digestId}/dispatch pushes digest manually
+            mockMvc.perform(
+                            post("/api/signals/digests/" + testDigestId + "/dispatch")
+                                    .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+                                    .contentType(MediaType.APPLICATION_JSON)
+                                    .content(
+                                            """
+                                    {
+                                      "channel_type": "dingtalk",
+                                      "delivery_target": "good_user",
+                                      "dispatch_now": true
+                                    }
+                                    """))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("sent"))
+                    .andExpect(jsonPath("$.delivery_receipt").value("pqk-real-good_user"));
+        } finally {
+            channelService.removeChannel("dingtalk");
+        }
+    }
+
+    private String[] initOrLoginSigAdmin() throws Exception {
+        MvcResult loginRes = mockMvc.perform(post("/api/auth/login/local")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"sigadmin\",\"password\":\"SignalPass123!\"}"))
+                .andReturn();
+        if (loginRes.getResponse().getStatus() == 200) {
+            JsonNode loginJson = objectMapper.readTree(loginRes.getResponse().getContentAsString());
+            return new String[] {
+                loginJson.get("access_token").asText(),
+                loginJson.get("user").get("id").asText()
+            };
+        }
+        MvcResult bootstrapRes = mockMvc.perform(post("/api/auth/initialize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"username\":\"sigadmin\",\"email\":\"sig@local\",\"password\":\"SignalPass123!\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode initJson = objectMapper.readTree(bootstrapRes.getResponse().getContentAsString());
+        return new String[] {
+            initJson.get("access_token").asText(),
+            initJson.get("user").get("id").asText()
+        };
+    }
+
+    @Test
     void registersInMemoryFallbackBeansWhenNoJdbcTemplateIsConfigured() {
         new ApplicationContextRunner()
                 .withUserConfiguration(ProactiveSchedulingConfiguration.class)
@@ -364,6 +595,56 @@ class SignalControllerIntegrationTest {
         static final AtomicInteger LLM_CALLS = new AtomicInteger();
         static final CopyOnWriteArrayList<PriorityLlmLimiter.Priority> OBSERVED_PRIORITIES =
                 new CopyOnWriteArrayList<>();
+
+        @Bean
+        @Primary
+        DingTalkStreamTransport stubSignalDingTalkTransport() {
+            return new DingTalkStreamTransport() {
+                private volatile boolean connected;
+
+                @Override
+                public void start(String clientId, String clientSecret, Consumer<ChatbotMessage> onMessage) {
+                    this.connected = true;
+                }
+
+                @Override
+                public void stop() {
+                    this.connected = false;
+                }
+
+                @Override
+                public boolean isConnected() {
+                    return connected;
+                }
+
+                @Override
+                public boolean supportsOpenApi() {
+                    return true;
+                }
+
+                @Override
+                public String sendOpenApiUserMarkdownWithReceipt(
+                        String clientId, String clientSecret, String userId, String title, String markdownText) {
+                    if ("bad_user".equals(userId)) {
+                        throw new IllegalStateException("DingTalk invalidStaffId: bad_user");
+                    }
+                    return "pqk-real-" + userId;
+                }
+
+                @Override
+                public String sendOpenApiGroupMarkdownWithReceipt(
+                        String clientId,
+                        String clientSecret,
+                        String openConversationId,
+                        String title,
+                        String markdownText) {
+                    return "pqk-grp-" + openConversationId;
+                }
+
+                @Override
+                public void sendWebhookMarkdown(String sessionWebhook, String title, String markdownText) {}
+            };
+        }
 
         @Bean
         @Primary

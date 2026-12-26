@@ -221,14 +221,14 @@ public final class FeishuStreamChannel implements ChannelAdapter {
     @Override
     public String sendWithReceipt(OutboundMessage message) {
         if (message == null) {
-            return "";
+            throw new IllegalStateException("Feishu outbound message must not be null");
         }
         String replyToMessageId = safeTrim(message.replyToMessageId());
         String chatId = safeTrim(message.externalChatId());
         String userId = safeTrim(message.externalUserId());
         if (replyToMessageId.isEmpty() && chatId.isEmpty() && userId.isEmpty()) {
-            log.warn("No Feishu replyToMessageId/externalChatId/externalUserId available for outbound message");
-            return "";
+            throw new IllegalStateException(
+                    "No Feishu replyToMessageId/externalChatId/externalUserId available for outbound message");
         }
 
         String title = stringVal(message.metadata(), "title");
@@ -242,9 +242,13 @@ public final class FeishuStreamChannel implements ChannelAdapter {
             String plainFallback = i < plainChunks.size() ? plainChunks.get(i) : message.text();
             boolean useReply = i == 0 && !replyToMessageId.isEmpty();
             String receipt = deliverWithFallback(useReply, replyToMessageId, chatId, userId, cardJson, plainFallback);
-            if (!receipt.isBlank()) {
-                lastReceipt = receipt;
+            if (receipt == null || receipt.isBlank()) {
+                throw new IllegalStateException("Feishu returned empty delivery receipt");
             }
+            lastReceipt = receipt;
+        }
+        if (lastReceipt.isBlank()) {
+            throw new IllegalStateException("Feishu returned empty delivery receipt");
         }
         return lastReceipt;
     }
@@ -276,8 +280,9 @@ public final class FeishuStreamChannel implements ChannelAdapter {
                 String textJson = FeishuMarkdownAdapter.toPlainTextContentJson(plainFallback);
                 return dispatchPayload(useReply, replyToMessageId, chatId, userId, "text", textJson);
             } catch (Exception fallbackEx) {
-                log.error("Failed to send Feishu plain-text fallback chatId={}", chatId, fallbackEx);
-                return "";
+                throw new IllegalStateException(
+                        "Failed to send Feishu plain-text fallback chatId=" + chatId + ": " + fallbackEx.getMessage(),
+                        fallbackEx);
             }
         }
     }

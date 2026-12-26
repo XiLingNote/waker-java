@@ -115,9 +115,12 @@ public class InMemoryNotificationOutboxRepository implements NotificationOutboxR
                     if ("pending".equals(r.status())) {
                         return true;
                     }
-                    if ("failed".equals(r.status()) && r.retryCount() < effectiveMaxRetries) {
-                        Instant updated = r.updatedAt() != null ? r.updatedAt() : r.createdAt();
-                        return updated == null || !updated.isAfter(cutoff);
+                    if ("failed".equals(r.status())) {
+                        int retryCap = Math.min(Math.max(1, r.maxRetries()), effectiveMaxRetries);
+                        if (r.retryCount() < retryCap) {
+                            Instant updated = r.updatedAt() != null ? r.updatedAt() : r.createdAt();
+                            return updated == null || !updated.isAfter(cutoff);
+                        }
                     }
                     return false;
                 })
@@ -145,12 +148,19 @@ public class InMemoryNotificationOutboxRepository implements NotificationOutboxR
 
     @Override
     public List<NotificationOutboxRecord> listByUser(String userId, int limit) {
+        return listByUser(userId, null, limit);
+    }
+
+    @Override
+    public List<NotificationOutboxRecord> listByUser(String userId, String status, int limit) {
         if (userId == null) {
             return List.of();
         }
         int safeLimit = Math.max(1, Math.min(limit, 200));
+        String cleanStatus = (status == null || status.isBlank()) ? null : status.trim();
         return store.values().stream()
-                .filter(r -> Objects.equals(userId, r.userId()))
+                .filter(r -> Objects.equals(userId, r.userId())
+                        && (cleanStatus == null || cleanStatus.equalsIgnoreCase(r.status())))
                 .sorted(Comparator.comparing(
                                 NotificationOutboxRecord::createdAt, Comparator.nullsLast(Comparator.naturalOrder()))
                         .reversed())
@@ -160,6 +170,11 @@ public class InMemoryNotificationOutboxRepository implements NotificationOutboxR
 
     @Override
     public int markSent(String id) {
+        return markSent(id, null, Instant.now());
+    }
+
+    @Override
+    public int markSent(String id, String deliveryReceipt, Instant deliveredAt) {
         if (id == null) {
             return 0;
         }
@@ -169,6 +184,8 @@ public class InMemoryNotificationOutboxRepository implements NotificationOutboxR
             if (existing == null) {
                 return 0;
             }
+            Instant now = Instant.now();
+            Instant effectiveDeliveredAt = deliveredAt != null ? deliveredAt : now;
             store.put(
                     id,
                     new NotificationOutboxRecord(
@@ -179,9 +196,12 @@ public class InMemoryNotificationOutboxRepository implements NotificationOutboxR
                             existing.payloadJson(),
                             "sent",
                             existing.retryCount(),
-                            existing.lastError(),
+                            null,
                             existing.createdAt(),
-                            Instant.now()));
+                            now,
+                            existing.maxRetries(),
+                            truncateReceipt(deliveryReceipt),
+                            effectiveDeliveredAt));
             return 1;
         } finally {
             writeLock.unlock();
@@ -199,6 +219,9 @@ public class InMemoryNotificationOutboxRepository implements NotificationOutboxR
             if (existing == null) {
                 return 0;
             }
+            int nextRetryCount = existing.retryCount() + 1;
+            int effectiveMaxRetries = Math.max(1, existing.maxRetries());
+            String nextStatus = nextRetryCount >= effectiveMaxRetries ? "dead_letter" : "failed";
             store.put(
                     id,
                     new NotificationOutboxRecord(
@@ -207,11 +230,83 @@ public class InMemoryNotificationOutboxRepository implements NotificationOutboxR
                             existing.taskId(),
                             existing.channelType(),
                             existing.payloadJson(),
-                            "failed",
-                            existing.retryCount() + 1,
+                            nextStatus,
+                            nextRetryCount,
                             errorMessage,
                             existing.createdAt(),
-                            Instant.now()));
+                            Instant.now(),
+                            existing.maxRetries(),
+                            existing.deliveryReceipt(),
+                            existing.deliveredAt()));
+            return 1;
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    @Override
+    public int markDeadLetter(String id, String errorMessage) {
+        if (id == null) {
+            return 0;
+        }
+        writeLock.lock();
+        try {
+            NotificationOutboxRecord existing = store.get(id);
+            if (existing == null) {
+                return 0;
+            }
+            store.put(
+                    id,
+                    new NotificationOutboxRecord(
+                            existing.id(),
+                            existing.userId(),
+                            existing.taskId(),
+                            existing.channelType(),
+                            existing.payloadJson(),
+                            "dead_letter",
+                            existing.retryCount(),
+                            errorMessage,
+                            existing.createdAt(),
+                            Instant.now(),
+                            existing.maxRetries(),
+                            existing.deliveryReceipt(),
+                            existing.deliveredAt()));
+            return 1;
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    @Override
+    public int resetForRetry(String id, String channelType, String payloadJson) {
+        if (id == null) {
+            return 0;
+        }
+        writeLock.lock();
+        try {
+            NotificationOutboxRecord existing = store.get(id);
+            if (existing == null) {
+                return 0;
+            }
+            String nextChannel =
+                    (channelType == null || channelType.isBlank()) ? existing.channelType() : channelType.trim();
+            String nextPayload = (payloadJson == null || payloadJson.isBlank()) ? "{}" : payloadJson;
+            store.put(
+                    id,
+                    new NotificationOutboxRecord(
+                            existing.id(),
+                            existing.userId(),
+                            existing.taskId(),
+                            nextChannel,
+                            nextPayload,
+                            "pending",
+                            0,
+                            null,
+                            existing.createdAt(),
+                            Instant.now(),
+                            existing.maxRetries(),
+                            null,
+                            null));
             return 1;
         } finally {
             writeLock.unlock();
@@ -235,6 +330,8 @@ public class InMemoryNotificationOutboxRepository implements NotificationOutboxR
     private static NotificationOutboxRecord normalize(NotificationOutboxRecord record) {
         Instant now = record.createdAt() != null ? record.createdAt() : Instant.now();
         Instant updated = record.updatedAt() != null ? record.updatedAt() : now;
+        int effectiveMaxRetries =
+                record.maxRetries() <= 0 ? NotificationOutboxRecord.DEFAULT_MAX_RETRIES : record.maxRetries();
         return new NotificationOutboxRecord(
                 record.id(),
                 record.userId(),
@@ -245,10 +342,20 @@ public class InMemoryNotificationOutboxRepository implements NotificationOutboxR
                 Math.max(0, record.retryCount()),
                 record.lastError(),
                 now,
-                updated);
+                updated,
+                effectiveMaxRetries,
+                truncateReceipt(record.deliveryReceipt()),
+                record.deliveredAt());
     }
 
     private static String normalizePayload(String payloadJson) {
         return payloadJson == null ? "{}" : payloadJson;
+    }
+
+    private static String truncateReceipt(String deliveryReceipt) {
+        if (deliveryReceipt == null) {
+            return null;
+        }
+        return deliveryReceipt.length() > 255 ? deliveryReceipt.substring(0, 255) : deliveryReceipt;
     }
 }

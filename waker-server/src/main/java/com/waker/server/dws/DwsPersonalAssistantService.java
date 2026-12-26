@@ -25,12 +25,15 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -793,6 +796,105 @@ public final class DwsPersonalAssistantService implements AutoCloseable, Disposa
         List<String> args = List.of(
                 "chat", "+dm", "--to", targetNameOrId.trim(), "--content", content, "--yes", "--format", "json");
         return cliExecutor.exec(userId, args, SEND_TIMEOUT);
+    }
+
+    /**
+     * Sends a proactive direct message via {@code dws chat +dm} and returns a verified non-blank delivery receipt.
+     * When {@code recipient} is explicitly supplied, it is used directly without falling back to {@code contact +me}
+     * so invalid recipients fail deterministically.
+     */
+    public String sendDirectDmWithReceipt(String userId, String recipient, String content) {
+        if (!cliExecutor.isAvailable()) {
+            throw new IllegalStateException("DWS CLI 不可用");
+        }
+        String target =
+                (recipient != null && !recipient.isBlank()) ? recipient.trim() : resolveForwardTarget(userId, "");
+        if (target.isBlank()) {
+            throw new IllegalStateException("未指定 DWS 接收人且无法自动识别当前授权钉钉账号姓名");
+        }
+        DwsCliExecutor.CommandOutcome outcome = sendDmViaDws(userId, target, content);
+        if (!outcome.isSuccess()) {
+            throw new IllegalStateException("DWS 私聊发送失败 (to=" + target + "): " + sanitizeError(outcome));
+        }
+        return parseDwsDmReceipt(outcome.stdout());
+    }
+
+    private static String parseDwsDmReceipt(String stdout) {
+        if (stdout == null || stdout.isBlank()) {
+            throw new IllegalStateException("DWS 返回空回执");
+        }
+        String trimmed = stdout.trim();
+        JsonNode root;
+        try {
+            root = JsonUtils.readTree(trimmed);
+        } catch (Exception ex) {
+            throw new IllegalStateException("DWS 返回空回执");
+        }
+        if (root == null || !root.isObject()) {
+            throw new IllegalStateException("DWS 返回空回执");
+        }
+        checkDwsErrorFields(root);
+        JsonNode dataNode = root.get("data");
+        if (dataNode != null && dataNode.isObject()) {
+            checkDwsErrorFields(dataNode);
+        }
+        String receipt = findDwsReceiptId(root);
+        if (receipt.isEmpty() && dataNode != null && dataNode.isObject()) {
+            receipt = findDwsReceiptId(dataNode);
+        }
+        JsonNode resultNode = root.get("result");
+        if (receipt.isEmpty() && resultNode != null && resultNode.isObject()) {
+            checkDwsErrorFields(resultNode);
+            receipt = findDwsReceiptId(resultNode);
+        }
+        if (!receipt.isEmpty()) {
+            return receipt;
+        }
+        if (root.isEmpty()) {
+            throw new IllegalStateException("DWS 返回空回执");
+        }
+        return "dws-ok:" + sha256Hex(trimmed).substring(0, 16);
+    }
+
+    private static void checkDwsErrorFields(JsonNode node) {
+        if (node.has("errcode")
+                && node.get("errcode").isNumber()
+                && node.get("errcode").asInt() != 0) {
+            String errmsg = node.path("errmsg").asText("").trim();
+            throw new IllegalStateException(
+                    "DWS 私聊返回错误: errcode=" + node.get("errcode").asInt() + ", errmsg=" + truncate(errmsg, 200));
+        }
+        if (node.has("ok") && node.get("ok").isBoolean() && !node.get("ok").asBoolean()) {
+            String detail = firstNonBlank(node, "error", "errmsg", "message", "msg");
+            throw new IllegalStateException("DWS 私聊返回失败: ok=false" + (detail.isEmpty() ? "" : ", " + detail));
+        }
+        if (node.has("success")
+                && node.get("success").isBoolean()
+                && !node.get("success").asBoolean()) {
+            String detail = firstNonBlank(node, "error", "errmsg", "message", "msg");
+            throw new IllegalStateException("DWS 私聊返回失败: success=false" + (detail.isEmpty() ? "" : ", " + detail));
+        }
+        if (node.hasNonNull("error")) {
+            JsonNode err = node.get("error");
+            String errText = err.isTextual() ? err.asText("").trim() : err.toString();
+            if (!errText.isEmpty() && !"\"\"".equals(errText) && !"false".equalsIgnoreCase(errText)) {
+                throw new IllegalStateException("DWS 私聊返回错误: " + truncate(errText, 200));
+            }
+        }
+    }
+
+    private static String findDwsReceiptId(JsonNode node) {
+        return firstNonBlank(
+                node, "messageId", "message_id", "msgId", "openMsgId", "openMessageId", "processQueryKey", "id");
+    }
+
+    private static String sha256Hex(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 algorithm unavailable", ex);
+        }
     }
 
     public ChatListResult listChats(String userId, String query) {

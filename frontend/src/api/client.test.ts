@@ -1660,4 +1660,156 @@ describe('wakerApi client request helper', () => {
     expect(mockFetch.mock.calls[8]?.[0]).toBe('/api/lark/config/init-new');
     expect(mockFetch.mock.calls[8]?.[1]?.method).toBe('POST');
   });
+
+  it('calls proactive signal closure endpoints (test, generate-digest, summarize, outbox, retry, dispatch)', async () => {
+    setStoredAccessToken('wkp_signal_token');
+    const mockDigestResult = {
+      digest_id: 'dg-1',
+      session_id: 'sig-sess-1',
+      delivery_channel: 'dws',
+      delivery_target: 'user-1',
+      outbox_id: 'ob-1',
+      outbox_status: 'sent',
+      delivery_receipt: 'rcpt-101',
+    };
+    const mockOutbox = {
+      id: 'ob-1',
+      user_id: 'u-1',
+      digest_id: 'dg-1',
+      title: '测试简报',
+      channel_type: 'dws',
+      delivery_target: '',
+      status: 'sent',
+      retry_count: 1,
+      max_retries: 5,
+      delivery_receipt: 'rcpt-202',
+      created_at: '2026-12-26T00:00:00Z',
+      updated_at: '2026-12-26T00:01:00Z',
+    };
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            id: 'src-1',
+            user_id: 'u-1',
+            project_id: 'p-1',
+            employee_id: 'research-analyst',
+            name: 'Tech RSS',
+            source_type: 'rss',
+            endpoint_url: 'https://example.com/rss',
+            config: {},
+            relevance_threshold: 0.75,
+            delivery_channel: 'dingtalk',
+            delivery_target: 'manager4993',
+            enabled: true,
+            created_at: '2026-12-26T00:00:00Z',
+            updated_at: '2026-12-26T00:00:00Z',
+          }),
+          { status: 201, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(mockDigestResult), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ...mockDigestResult, event_id: 'ev-1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ ...mockDigestResult, merged_event_ids: ['ev-2', 'ev-3'] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify([mockOutbox]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(mockOutbox), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(mockOutbox), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    vi.stubGlobal('fetch', mockFetch);
+
+    const createdSrc = await wakerApi.createSignalSource({
+      project_id: 'p-1',
+      employee_id: 'research-analyst',
+      name: 'Tech RSS',
+      source_type: 'rss',
+      endpoint_url: 'https://example.com/rss',
+      relevance_threshold: 0.75,
+      delivery_channel: 'dingtalk',
+      delivery_target: 'manager4993',
+    });
+    expect(createdSrc.relevance_threshold).toBe(0.75);
+    expect(createdSrc.delivery_channel).toBe('dingtalk');
+    expect(createdSrc.delivery_target).toBe('manager4993');
+
+    const testRes = await wakerApi.sendTestSignal({
+      project_id: 'p-1',
+      title: 'Test',
+      delivery_channel: 'dws',
+      bypass_threshold: true,
+      dispatch_now: true,
+    });
+    expect(testRes.delivery_receipt).toBe('rcpt-101');
+    expect(mockFetch.mock.calls[1]?.[0]).toBe('/api/signals/test');
+    expect(mockFetch.mock.calls[1]?.[1]?.method).toBe('POST');
+
+    const genRes = await wakerApi.generateDigestFromEvent('ev/1', { dispatch_now: true });
+    expect(genRes.event_id).toBe('ev-1');
+    expect(mockFetch.mock.calls[2]?.[0]).toBe('/api/signals/events/ev%2F1/generate-digest');
+    expect(mockFetch.mock.calls[2]?.[1]?.method).toBe('POST');
+
+    const sumRes = await wakerApi.summarizeSkippedEvents({
+      event_ids: ['ev-2', 'ev-3'],
+      title: '汇总',
+      delivery_channel: 'web_only',
+    });
+    expect(sumRes.merged_event_ids).toEqual(['ev-2', 'ev-3']);
+    expect(mockFetch.mock.calls[3]?.[0]).toBe('/api/signals/events/summarize');
+    expect(mockFetch.mock.calls[3]?.[1]?.method).toBe('POST');
+
+    const outboxList = await wakerApi.listSignalOutbox({ status: 'failed', limit: 20 });
+    expect(outboxList).toHaveLength(1);
+    expect(mockFetch.mock.calls[4]?.[0]).toBe('/api/signals/outbox?status=failed&limit=20');
+
+    const retried = await wakerApi.retrySignalOutbox('ob-1', {
+      channel_type: 'dws',
+      delivery_target: '',
+      dispatch_now: true,
+    });
+    expect(retried.delivery_receipt).toBe('rcpt-202');
+    expect(mockFetch.mock.calls[5]?.[0]).toBe('/api/signals/outbox/ob-1/retry');
+    expect(mockFetch.mock.calls[5]?.[1]?.body).toBe(
+      JSON.stringify({ channel_type: 'dws', delivery_target: '', dispatch_now: true }),
+    );
+
+    const dispatched = await wakerApi.dispatchDigestWithTarget('dg-1', {
+      channel_type: 'feishu',
+      delivery_target: 'oc_123',
+      dispatch_now: true,
+    });
+    expect(dispatched.status).toBe('sent');
+    expect(mockFetch.mock.calls[6]?.[0]).toBe('/api/signals/digests/dg-1/dispatch');
+    expect(mockFetch.mock.calls[6]?.[1]?.body).toBe(
+      JSON.stringify({ channel_type: 'feishu', delivery_target: 'oc_123', dispatch_now: true }),
+    );
+  });
 });

@@ -60,8 +60,8 @@ class FlywaySchemaMigrationTest {
                 .load();
         MigrateResult result = flyway.migrate();
 
-        assertEquals(10, result.migrationsExecuted);
-        assertEquals("010", result.targetSchemaVersion);
+        assertEquals(11, result.migrationsExecuted);
+        assertEquals("011", result.targetSchemaVersion);
 
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
         List<String> actualTables = jdbc.queryForList(
@@ -71,6 +71,19 @@ class FlywaySchemaMigrationTest {
         for (String expected : EXPECTED_TABLES) {
             assertTrue(actualSet.contains(expected), "Missing expected table after Flyway migration: " + expected);
         }
+
+        // Verify V011 receipt and dead-letter columns on notification_outbox
+        Set<String> outboxColumns = jdbc
+                .queryForList(
+                        "SELECT LOWER(column_name) FROM information_schema.columns "
+                                + "WHERE table_schema = 'public' AND LOWER(table_name) = 'notification_outbox'",
+                        String.class)
+                .stream()
+                .collect(Collectors.toSet());
+        assertTrue(outboxColumns.contains("max_retries"), "Missing max_retries column on notification_outbox");
+        assertTrue(
+                outboxColumns.contains("delivery_receipt"), "Missing delivery_receipt column on notification_outbox");
+        assertTrue(outboxColumns.contains("delivered_at"), "Missing delivered_at column on notification_outbox");
 
         // Verify foreign key cascade & unique constraints
         jdbc.update(

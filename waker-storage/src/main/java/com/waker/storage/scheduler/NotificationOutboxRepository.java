@@ -40,9 +40,33 @@ public interface NotificationOutboxRepository {
 
     List<NotificationOutboxRecord> listByUser(String userId, int limit);
 
+    default List<NotificationOutboxRecord> listByUser(String userId, String status, int limit) {
+        if (status == null || status.isBlank()) {
+            return listByUser(userId, limit);
+        }
+        String normalized = status.trim();
+        int safeLimit = Math.max(1, Math.min(limit, 200));
+        return listByUser(userId, 200).stream()
+                .filter(r -> normalized.equalsIgnoreCase(r.status()))
+                .limit(safeLimit)
+                .toList();
+    }
+
     int markSent(String id);
 
+    default int markSent(String id, String deliveryReceipt, Instant deliveredAt) {
+        return markSent(id);
+    }
+
     int markFailed(String id, String errorMessage);
+
+    default int markDeadLetter(String id, String errorMessage) {
+        return markFailed(id, errorMessage);
+    }
+
+    default int resetForRetry(String id, String channelType, String payloadJson) {
+        return 0;
+    }
 
     /**
      * Builds a deterministic {@code <= 64}-character outbox ID for atomic idempotency across retries.

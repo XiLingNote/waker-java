@@ -2,6 +2,8 @@ package com.waker.server.channel.policy;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.waker.common.error.ErrorCode;
+import com.waker.common.error.WakerException;
 import com.waker.common.json.JsonUtils;
 import com.waker.server.channel.bus.OutboundMessage;
 import com.waker.server.channel.core.ChannelAdapter;
@@ -19,6 +21,7 @@ import com.waker.storage.thread.ThreadMetaRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -34,9 +37,9 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Consumes pending IM entries from {@link NotificationOutboxRepository}, delivers proactive briefings to the user's
- * connected DingTalk/WeChat targets via {@link ChannelService}, updates {@link ChannelThreadBindingRepository} and
- * {@link ProactiveSessionTracker} so subsequent user replies wake up the exact S09 {@code sessionId}, and updates
- * delivery status in {@link ProactiveDigestRepository}.
+ * connected DingTalk/Feishu/WeChat or personal DWS targets, verifies non-empty delivery receipts, updates
+ * {@link ChannelThreadBindingRepository} and {@link ProactiveSessionTracker} so subsequent user replies wake up
+ * the exact S09 {@code sessionId}, and updates delivery status in {@link ProactiveDigestRepository}.
  */
 public final class ProactiveImDispatcher {
 
@@ -44,13 +47,26 @@ public final class ProactiveImDispatcher {
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     public static final int DEFAULT_MAX_OUTBOX_RETRIES = 5;
     public static final Duration DEFAULT_RETRY_BACKOFF = Duration.ofSeconds(30);
+    public static final Duration MAX_RETRY_BACKOFF = Duration.ofSeconds(600);
     private static final List<String> KNOWN_IM_PROVIDERS = List.of("dingtalk", "feishu", "wechat");
     private static final Set<String> VIRTUAL_FANOUT_CHANNELS = Set.of("web", "auto", "im", "all", "web_only");
 
     public record DispatchResult(int processedCount, int sentCount, int failedCount, int skippedCount) {}
 
+    private enum EntryOutcome {
+        SENT,
+        FAILED,
+        SKIPPED
+    }
+
     private record DeliveryTarget(
-            String externalChatId, String externalUserId, String sessionWebhook, String contextToken) {}
+            String externalChatId,
+            String externalUserId,
+            String sessionWebhook,
+            String contextToken,
+            boolean explicitTarget,
+            boolean preferOpenApi,
+            String targetType) {}
 
     private final NotificationOutboxRepository outboxRepository;
     private final ProactiveDigestRepository digestRepository;
@@ -60,6 +76,7 @@ public final class ProactiveImDispatcher {
     private final ChannelService channelService;
     private final ProactiveSessionTracker sessionTracker;
     private final Clock clock;
+    private final DwsDirectSender dwsDirectSender;
     private final ReentrantLock dispatchLock = new ReentrantLock();
 
     public ProactiveImDispatcher(
@@ -71,6 +88,28 @@ public final class ProactiveImDispatcher {
             ChannelService channelService,
             ProactiveSessionTracker sessionTracker,
             Clock clock) {
+        this(
+                outboxRepository,
+                digestRepository,
+                connectionRepository,
+                threadBindingRepository,
+                threadMetaRepository,
+                channelService,
+                sessionTracker,
+                clock,
+                null);
+    }
+
+    public ProactiveImDispatcher(
+            NotificationOutboxRepository outboxRepository,
+            ProactiveDigestRepository digestRepository,
+            ChannelConnectionRepository connectionRepository,
+            ChannelThreadBindingRepository threadBindingRepository,
+            ThreadMetaRepository threadMetaRepository,
+            ChannelService channelService,
+            ProactiveSessionTracker sessionTracker,
+            Clock clock,
+            DwsDirectSender dwsDirectSender) {
         this.outboxRepository = Objects.requireNonNull(outboxRepository, "outboxRepository must not be null");
         this.digestRepository = Objects.requireNonNull(digestRepository, "digestRepository must not be null");
         this.connectionRepository =
@@ -81,6 +120,7 @@ public final class ProactiveImDispatcher {
         this.channelService = Objects.requireNonNull(channelService, "channelService must not be null");
         this.sessionTracker = Objects.requireNonNull(sessionTracker, "sessionTracker must not be null");
         this.clock = clock == null ? Clock.systemUTC() : clock;
+        this.dwsDirectSender = dwsDirectSender;
     }
 
     public DispatchResult dispatchPendingOutbox(int limit) {
@@ -92,6 +132,9 @@ public final class ProactiveImDispatcher {
             Set<String> dispatchableChannels = new LinkedHashSet<>(VIRTUAL_FANOUT_CHANNELS);
             List<String> runningImProviders = resolveRunningImProviders();
             dispatchableChannels.addAll(runningImProviders);
+            if (dwsDirectSender != null) {
+                dispatchableChannels.add("dws");
+            }
 
             List<NotificationOutboxRecord> pending = outboxRepository.listDispatchable(
                     limit, dispatchableChannels, DEFAULT_MAX_OUTBOX_RETRIES, now.minus(DEFAULT_RETRY_BACKOFF));
@@ -101,66 +144,88 @@ public final class ProactiveImDispatcher {
             int skipped = 0;
 
             for (NotificationOutboxRecord entry : pending) {
-                String channel = entry.channelType() == null
-                        ? ""
-                        : entry.channelType().trim().toLowerCase(Locale.ROOT);
-                if ("web_only".equals(channel)) {
-                    processed++;
-                    markWebDigestDeliveredIfPresent(entry);
-                    outboxRepository.markSent(entry.id());
-                    sent++;
-                    continue;
+                if ("failed".equalsIgnoreCase(entry.status()) && entry.retryCount() > 0) {
+                    Instant updated = entry.updatedAt() != null ? entry.updatedAt() : entry.createdAt();
+                    Duration backoff = computeRetryBackoff(entry.retryCount());
+                    if (updated != null && now.isBefore(updated.plus(backoff))) {
+                        skipped++;
+                        continue;
+                    }
                 }
-                if ("web".equals(channel) || "auto".equals(channel)) {
-                    processed++;
-                    fanoutBestEffortToConnectedIm(entry, runningImProviders);
-                    markWebDigestDeliveredIfPresent(entry);
-                    outboxRepository.markSent(entry.id());
-                    sent++;
-                    continue;
-                }
-                if ("im".equals(channel) || "all".equals(channel)) {
-                    processed++;
-                    int deliveredCount = fanoutBestEffortToConnectedIm(entry, runningImProviders);
-                    if (deliveredCount > 0) {
-                        outboxRepository.markSent(entry.id());
+                EntryOutcome outcome = dispatchSingleOutboxEntry(entry, runningImProviders, false);
+                switch (outcome) {
+                    case SENT -> {
+                        processed++;
                         sent++;
-                    } else {
-                        outboxRepository.markFailed(
-                                entry.id(), "No active connected IM target found for userId=" + entry.userId());
+                    }
+                    case FAILED -> {
+                        processed++;
                         failed++;
                     }
-                    continue;
-                }
-
-                Optional<ChannelAdapter> adapterOpt = channelService.findAdapter(channel);
-                if (adapterOpt.isEmpty() || !adapterOpt.get().isRunning()) {
-                    skipped++;
-                    continue;
-                }
-                processed++;
-                try {
-                    boolean delivered = dispatchOutboxEntry(entry, channel);
-                    if (delivered) {
-                        outboxRepository.markSent(entry.id());
-                        sent++;
-                    } else {
-                        outboxRepository.markFailed(
-                                entry.id(),
-                                "No connected IM target found for userId=" + entry.userId() + ", channel=" + channel);
-                        failed++;
-                    }
-                } catch (Exception ex) {
-                    String msg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
-                    outboxRepository.markFailed(entry.id(), msg);
-                    failed++;
-                    log.warn("Failed to dispatch IM outbox id={} channel={}: {}", entry.id(), channel, msg);
+                    case SKIPPED -> skipped++;
                 }
             }
             return new DispatchResult(processed, sent, failed, skipped);
         } finally {
             dispatchLock.unlock();
         }
+    }
+
+    /**
+     * Immediately dispatches a specific outbox record bypassing retry backoff and persists the delivery outcome.
+     */
+    public NotificationOutboxRecord dispatchOutboxById(String outboxId) {
+        NotificationOutboxRecord entry = outboxRepository
+                .findById(outboxId)
+                .orElseThrow(() -> new WakerException(ErrorCode.NOT_FOUND, "Outbox record not found: " + outboxId));
+        dispatchLock.lock();
+        try {
+            dispatchSingleOutboxEntry(entry, resolveRunningImProviders(), true);
+        } finally {
+            dispatchLock.unlock();
+        }
+        return outboxRepository
+                .findById(outboxId)
+                .orElseThrow(() -> new WakerException(ErrorCode.NOT_FOUND, "Outbox record not found: " + outboxId));
+    }
+
+    /**
+     * Enqueues or resets a deterministic outbox entry for manual digest delivery and optionally dispatches it now.
+     */
+    public NotificationOutboxRecord enqueueAndDispatchDigest(
+            ProactiveDigestRecord digest, String channelType, String deliveryTarget, boolean dispatchNow) {
+        Objects.requireNonNull(digest, "digest must not be null");
+        String channel = (channelType != null && !channelType.isBlank())
+                ? channelType.trim().toLowerCase(Locale.ROOT)
+                : ((digest.deliveryChannel() != null
+                                && !digest.deliveryChannel().isBlank())
+                        ? digest.deliveryChannel().trim().toLowerCase(Locale.ROOT)
+                        : "web");
+
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("digest_id", digest.id());
+        payload.put("session_id", digest.sessionId());
+        payload.put("project_id", digest.projectId());
+        payload.put("employee_id", digest.employeeId());
+        payload.put("title", digest.title());
+        payload.put("urgency", digest.urgency());
+        payload.put("summary_markdown", digest.summaryMarkdown());
+        applyExplicitTargetToPayload(payload, channel, deliveryTarget);
+        String payloadJson = JsonUtils.toJson(payload);
+
+        String outboxId = NotificationOutboxRepository.deterministicId("digest", digest.id(), channel);
+        if (outboxRepository.findById(outboxId).isPresent()) {
+            outboxRepository.resetForRetry(outboxId, channel, payloadJson);
+        } else {
+            Instant now = clock.instant();
+            outboxRepository.enqueueIfAbsent(new NotificationOutboxRecord(
+                    outboxId, digest.userId(), null, channel, payloadJson, "pending", 0, null, now, now));
+        }
+
+        if (dispatchNow) {
+            return dispatchOutboxById(outboxId);
+        }
+        return outboxRepository.findById(outboxId).orElseThrow();
     }
 
     /**
@@ -187,7 +252,8 @@ public final class ProactiveImDispatcher {
             boolean anyDelivered = false;
             for (String provider : resolveRunningImProviders()) {
                 try {
-                    if (deliverDigestPayload(digest.userId(), provider, payloadNode)) {
+                    String receipt = deliverDigestPayload(digest.userId(), provider, payloadNode);
+                    if (receipt != null && !receipt.isBlank()) {
                         anyDelivered = true;
                     }
                 } catch (Exception ex) {
@@ -201,11 +267,149 @@ public final class ProactiveImDispatcher {
             return anyDelivered;
         }
 
+        if ("dws".equals(channel)) {
+            if (dwsDirectSender == null) {
+                return false;
+            }
+            String receipt = deliverDwsPayload(digest.userId(), payloadNode, clock.instant());
+            return receipt != null && !receipt.isBlank();
+        }
+
         Optional<ChannelAdapter> adapterOpt = channelService.findAdapter(channel);
         if (adapterOpt.isEmpty() || !adapterOpt.get().isRunning()) {
             return false;
         }
-        return deliverDigestPayload(digest.userId(), channel, payloadNode);
+        String receipt = deliverDigestPayload(digest.userId(), channel, payloadNode);
+        return receipt != null && !receipt.isBlank();
+    }
+
+    public static Duration computeRetryBackoff(int retryCount) {
+        if (retryCount <= 0) {
+            return Duration.ZERO;
+        }
+        long shift = Math.min(retryCount - 1, 10);
+        long seconds = DEFAULT_RETRY_BACKOFF.toSeconds() * (1L << shift);
+        return Duration.ofSeconds(Math.min(seconds, MAX_RETRY_BACKOFF.toSeconds()));
+    }
+
+    public static boolean isGroupTargetId(String target) {
+        if (target == null || target.isBlank()) {
+            return false;
+        }
+        String trimmed = target.trim();
+        return trimmed.startsWith("cid") || trimmed.startsWith("oc_") || trimmed.startsWith("on_");
+    }
+
+    public static void applyExplicitTargetToPayload(
+            Map<String, Object> payload, String channel, String deliveryTarget) {
+        if (deliveryTarget == null || deliveryTarget.isBlank()) {
+            return;
+        }
+        String trimmed = deliveryTarget.trim();
+        payload.put("delivery_target", trimmed);
+        if ("dws".equalsIgnoreCase(channel)) {
+            payload.put("recipient", trimmed);
+        } else if (isGroupTargetId(trimmed)) {
+            payload.put("external_chat_id", trimmed);
+        } else {
+            payload.put("external_user_id", trimmed);
+        }
+    }
+
+    private EntryOutcome dispatchSingleOutboxEntry(
+            NotificationOutboxRecord entry, List<String> runningImProviders, boolean failIfAdapterUnavailable) {
+        String channel =
+                entry.channelType() == null ? "" : entry.channelType().trim().toLowerCase(Locale.ROOT);
+        Instant now = clock.instant();
+        JsonNode payload = parseJsonSafe(entry.payloadJson());
+        String refId = firstNonBlank(textField(payload, "digest_id"), firstNonBlank(entry.taskId(), entry.id()));
+
+        if ("web_only".equals(channel)) {
+            markWebDigestDeliveredIfPresent(entry);
+            outboxRepository.markSent(entry.id(), "web_only:" + refId, now);
+            return EntryOutcome.SENT;
+        }
+        if ("web".equals(channel) || "auto".equals(channel)) {
+            List<String> receipts = fanoutBestEffortToConnectedIm(entry, runningImProviders);
+            String receipt = receipts.isEmpty() ? "web:" + refId : String.join(",", receipts);
+            markWebDigestDeliveredIfPresent(entry);
+            outboxRepository.markSent(entry.id(), receipt, now);
+            return EntryOutcome.SENT;
+        }
+        if ("im".equals(channel) || "all".equals(channel)) {
+            List<String> receipts = fanoutBestEffortToConnectedIm(entry, runningImProviders);
+            if (!receipts.isEmpty()) {
+                outboxRepository.markSent(entry.id(), String.join(",", receipts), now);
+                return EntryOutcome.SENT;
+            }
+            outboxRepository.markFailed(
+                    entry.id(), "No active connected IM target with receipt found for userId=" + entry.userId());
+            return EntryOutcome.FAILED;
+        }
+        if ("dws".equals(channel)) {
+            if (dwsDirectSender == null) {
+                if (!failIfAdapterUnavailable) {
+                    return EntryOutcome.SKIPPED;
+                }
+                outboxRepository.markFailed(entry.id(), "DWS direct sender is unavailable");
+                return EntryOutcome.FAILED;
+            }
+            try {
+                String receipt = deliverDwsPayload(entry.userId(), payload, now);
+                if (receipt == null || receipt.isBlank()) {
+                    throw new IllegalStateException("Empty delivery receipt returned by channel=dws");
+                }
+                outboxRepository.markSent(entry.id(), receipt, now);
+                return EntryOutcome.SENT;
+            } catch (Exception ex) {
+                String msg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+                outboxRepository.markFailed(entry.id(), msg);
+                log.warn("Failed to dispatch DWS outbox id={}: {}", entry.id(), msg);
+                return EntryOutcome.FAILED;
+            }
+        }
+
+        Optional<ChannelAdapter> adapterOpt = channelService.findAdapter(channel);
+        if (adapterOpt.isEmpty() || !adapterOpt.get().isRunning()) {
+            if (!failIfAdapterUnavailable) {
+                return EntryOutcome.SKIPPED;
+            }
+            outboxRepository.markFailed(entry.id(), "IM channel adapter is not running: " + channel);
+            return EntryOutcome.FAILED;
+        }
+        try {
+            String receipt = dispatchImOutboxEntry(entry.userId(), channel, payload);
+            if (receipt == null || receipt.isBlank()) {
+                throw new IllegalStateException("Empty delivery receipt returned by channel=" + channel);
+            }
+            outboxRepository.markSent(entry.id(), receipt, now);
+            return EntryOutcome.SENT;
+        } catch (Exception ex) {
+            String msg = ex.getMessage() == null ? ex.getClass().getSimpleName() : ex.getMessage();
+            outboxRepository.markFailed(entry.id(), msg);
+            log.warn("Failed to dispatch IM outbox id={} channel={}: {}", entry.id(), channel, msg);
+            return EntryOutcome.FAILED;
+        }
+    }
+
+    private String deliverDwsPayload(String userId, JsonNode payload, Instant now) {
+        String recipient = firstNonBlank(textField(payload, "recipient"), textField(payload, "delivery_target"));
+        String formattedText = formatOutboxTextForDws(payload);
+        String receipt = dwsDirectSender.sendDmWithReceipt(userId, recipient, formattedText);
+        if (receipt == null || receipt.isBlank()) {
+            throw new IllegalStateException("Empty delivery receipt returned by channel=dws");
+        }
+        String digestId = textField(payload, "digest_id");
+        String sessionId = textField(payload, "session_id");
+        String employeeId = firstNonBlank(textField(payload, "employee_id"), "general-assistant");
+        if (!sessionId.isEmpty()) {
+            sessionTracker.recordOutbound("dws", receipt, userId, recipient, sessionId, employeeId, digestId);
+        }
+        if (!digestId.isEmpty()) {
+            digestRepository.updateDeliveryStatus(digestId, "delivered", now);
+        }
+        log.info("Dispatched proactive outbox via DWS userId={} recipient={} digestId={}", userId, recipient, digestId);
+        return receipt;
     }
 
     private List<String> resolveRunningImProviders() {
@@ -217,17 +421,20 @@ public final class ProactiveImDispatcher {
                 .toList();
     }
 
-    private int fanoutBestEffortToConnectedIm(NotificationOutboxRecord entry, List<String> runningImProviders) {
+    private List<String> fanoutBestEffortToConnectedIm(
+            NotificationOutboxRecord entry, List<String> runningImProviders) {
         if (runningImProviders.isEmpty()
                 || entry.userId() == null
                 || entry.userId().isBlank()) {
-            return 0;
+            return List.of();
         }
-        int count = 0;
+        JsonNode payload = parseJsonSafe(entry.payloadJson());
+        List<String> receipts = new ArrayList<>();
         for (String provider : runningImProviders) {
             try {
-                if (dispatchOutboxEntry(entry, provider)) {
-                    count++;
+                String receipt = dispatchImOutboxEntry(entry.userId(), provider, payload);
+                if (receipt != null && !receipt.isBlank()) {
+                    receipts.add(provider + ":" + receipt);
                 }
             } catch (Exception ex) {
                 log.warn(
@@ -237,7 +444,7 @@ public final class ProactiveImDispatcher {
                         ex.getMessage());
             }
         }
-        return count;
+        return receipts;
     }
 
     private void markWebDigestDeliveredIfPresent(NotificationOutboxRecord entry) {
@@ -252,15 +459,14 @@ public final class ProactiveImDispatcher {
         }
     }
 
-    private boolean dispatchOutboxEntry(NotificationOutboxRecord entry, String channel) {
-        JsonNode payload = parseJsonSafe(entry.payloadJson());
+    private String dispatchImOutboxEntry(String userId, String channel, JsonNode payload) {
         if (payload.hasNonNull("digest_id") || payload.hasNonNull("session_id")) {
-            return deliverDigestPayload(entry.userId(), channel, payload);
+            return deliverDigestPayload(userId, channel, payload);
         }
-        return deliverScheduledTaskPayload(entry.userId(), channel, payload);
+        return deliverScheduledTaskPayload(userId, channel, payload);
     }
 
-    private boolean deliverDigestPayload(String userId, String channel, JsonNode payload) {
+    private String deliverDigestPayload(String userId, String channel, JsonNode payload) {
         String digestId = textField(payload, "digest_id");
         String sessionId = textField(payload, "session_id");
         String employeeId = textField(payload, "employee_id");
@@ -276,13 +482,10 @@ public final class ProactiveImDispatcher {
             urgency = "normal";
         }
         String summaryMarkdown = textField(payload, "summary_markdown");
-        String explicitChatId = textField(payload, "external_chat_id");
 
-        Optional<DeliveryTarget> targetOpt = resolveDeliveryTarget(userId, channel, explicitChatId);
-        if (targetOpt.isEmpty()) {
-            return false;
-        }
-        DeliveryTarget target = targetOpt.get();
+        DeliveryTarget target = resolveDeliveryTarget(userId, channel, payload)
+                .orElseThrow(() -> new IllegalStateException(
+                        "No connected IM target found for userId=" + userId + ", channel=" + channel));
 
         String formattedText = formatDigestMessage(title, employeeId, urgency, summaryMarkdown, digestId, sessionId);
         Map<String, Object> outboundMeta = new LinkedHashMap<>();
@@ -300,9 +503,20 @@ public final class ProactiveImDispatcher {
             outboundMeta.put("digest_id", digestId);
         }
         outboundMeta.put("employee_id", employeeId);
+        outboundMeta.put("explicit_target", target.explicitTarget());
+        outboundMeta.put("prefer_openapi", target.preferOpenApi());
+        if (target.targetType() != null && !target.targetType().isBlank()) {
+            outboundMeta.put("target_type", target.targetType());
+        }
 
-        ChannelThreadBindingRecord binding =
-                bindProactiveSessionToChat(userId, channel, target, sessionId, employeeId, digestId, title);
+        String bindingChatId = firstNonBlank(target.externalChatId(), target.externalUserId());
+        String existingThreadId = null;
+        if (!sessionId.isEmpty() && !bindingChatId.isEmpty()) {
+            existingThreadId = threadBindingRepository
+                    .findByChannelAndExternal(channel, bindingChatId, target.externalUserId())
+                    .map(ChannelThreadBindingRecord::threadId)
+                    .orElse(null);
+        }
 
         OutboundMessage outbound = new OutboundMessage(
                 channel,
@@ -310,53 +524,39 @@ public final class ProactiveImDispatcher {
                 target.externalUserId(),
                 null,
                 formattedText,
-                binding == null ? null : binding.threadId(),
+                existingThreadId,
                 List.of(),
                 outboundMeta);
 
         String outboundMessageId = channelService.sendDirectWithReceipt(outbound);
+        if (outboundMessageId == null || outboundMessageId.isBlank()) {
+            throw new IllegalStateException("Empty delivery receipt returned by channel=" + channel);
+        }
+        bindProactiveSessionToChat(userId, channel, target, bindingChatId, sessionId, employeeId, digestId, title);
         if (!sessionId.isEmpty()) {
             sessionTracker.recordOutbound(
-                    channel, outboundMessageId, userId, target.externalChatId(), sessionId, employeeId, digestId);
+                    channel, outboundMessageId, userId, bindingChatId, sessionId, employeeId, digestId);
         }
         if (!digestId.isEmpty()) {
             digestRepository.updateDeliveryStatus(digestId, "delivered", clock.instant());
         }
         log.info(
-                "Dispatched proactive digest to IM channel={} userId={} chatId={} sessionId={} employeeId={}",
+                "Dispatched proactive digest to IM channel={} userId={} chatId={} targetUser={} sessionId={} employeeId={}",
                 channel,
                 userId,
                 target.externalChatId(),
+                target.externalUserId(),
                 sessionId,
                 employeeId);
-        return true;
+        return outboundMessageId;
     }
 
-    private boolean deliverScheduledTaskPayload(String userId, String channel, JsonNode payload) {
-        Optional<DeliveryTarget> targetOpt =
-                resolveDeliveryTarget(userId, channel, textField(payload, "external_chat_id"));
-        if (targetOpt.isEmpty()) {
-            return false;
-        }
-        DeliveryTarget target = targetOpt.get();
+    private String deliverScheduledTaskPayload(String userId, String channel, JsonNode payload) {
+        DeliveryTarget target = resolveDeliveryTarget(userId, channel, payload)
+                .orElseThrow(() -> new IllegalStateException(
+                        "No connected IM target found for userId=" + userId + ", channel=" + channel));
         String taskName = textField(payload, "task_name");
-        String status = textField(payload, "status");
-        String summary = textField(payload, "summary");
-        String error = textField(payload, "error");
-
-        StringBuilder md = new StringBuilder();
-        md.append("⏰ **Waker 定时任务通知: ")
-                .append(taskName.isEmpty() ? "Scheduled Task" : taskName)
-                .append("**\n");
-        if (!status.isEmpty()) {
-            md.append("- 状态: `").append(status).append("`\n");
-        }
-        if (!summary.isEmpty()) {
-            md.append("\n").append(summary);
-        }
-        if (!error.isEmpty()) {
-            md.append("\n- 错误: ").append(error);
-        }
+        String md = formatScheduledTaskMessage(payload);
 
         Map<String, Object> outboundMeta = new LinkedHashMap<>();
         outboundMeta.put("title", taskName.isEmpty() ? "Waker Scheduled Task" : taskName);
@@ -366,20 +566,36 @@ public final class ProactiveImDispatcher {
         if (target.contextToken() != null && !target.contextToken().isBlank()) {
             outboundMeta.put("context_token", target.contextToken());
         }
+        outboundMeta.put("explicit_target", target.explicitTarget());
+        outboundMeta.put("prefer_openapi", target.preferOpenApi());
+        if (target.targetType() != null && !target.targetType().isBlank()) {
+            outboundMeta.put("target_type", target.targetType());
+        }
 
-        channelService.sendDirectWithReceipt(new OutboundMessage(
-                channel,
-                target.externalChatId(),
-                target.externalUserId(),
-                null,
-                md.toString(),
-                null,
-                List.of(),
-                outboundMeta));
-        return true;
+        String receipt = channelService.sendDirectWithReceipt(new OutboundMessage(
+                channel, target.externalChatId(), target.externalUserId(), null, md, null, List.of(), outboundMeta));
+        if (receipt == null || receipt.isBlank()) {
+            throw new IllegalStateException("Empty delivery receipt returned by channel=" + channel);
+        }
+        return receipt;
     }
 
-    private Optional<DeliveryTarget> resolveDeliveryTarget(String userId, String channel, String explicitChatId) {
+    private Optional<DeliveryTarget> resolveDeliveryTarget(String userId, String channel, JsonNode payload) {
+        String rawDeliveryTarget = textField(payload, "delivery_target");
+        String rawExplicitChatId = textField(payload, "external_chat_id");
+        String rawExplicitUserId = textField(payload, "external_user_id");
+        String rawRecipient = textField(payload, "recipient");
+
+        boolean hasExplicitTarget = !rawDeliveryTarget.isEmpty()
+                || !rawExplicitChatId.isEmpty()
+                || !rawExplicitUserId.isEmpty()
+                || !rawRecipient.isEmpty();
+
+        if (hasExplicitTarget) {
+            return resolveExplicitDeliveryTarget(
+                    userId, channel, rawDeliveryTarget, rawExplicitChatId, rawExplicitUserId, rawRecipient);
+        }
+
         if (userId == null || userId.isBlank()) {
             return Optional.empty();
         }
@@ -396,13 +612,7 @@ public final class ProactiveImDispatcher {
         String preferredGroupName = stringObj(connMeta.get("notification_group_name"));
 
         ChannelThreadBindingRecord matchedBinding = null;
-        if (explicitChatId != null && !explicitChatId.isBlank()) {
-            matchedBinding = userBindings.stream()
-                    .filter(b -> explicitChatId.equals(b.externalChatId()))
-                    .findFirst()
-                    .orElse(null);
-        }
-        if (matchedBinding == null && !preferredGroupName.isEmpty()) {
+        if (!preferredGroupName.isEmpty()) {
             matchedBinding = userBindings.stream()
                     .filter(b -> {
                         Map<String, Object> bMeta = parseMap(b.metadataJson());
@@ -422,40 +632,129 @@ public final class ProactiveImDispatcher {
                     firstNonBlank(stringObj(bMeta.get("session_webhook")), stringObj(connMeta.get("session_webhook")));
             String ctxToken =
                     firstNonBlank(stringObj(bMeta.get("context_token")), stringObj(connMeta.get("context_token")));
+            String primaryAccountId = primaryConn == null ? "" : stringObj(primaryConn.externalAccountId());
+
+            if ("dingtalk".equals(channel) && preferredGroupName.isEmpty() && !primaryAccountId.isEmpty()) {
+                return Optional.of(new DeliveryTarget(
+                        matchedBinding.externalChatId(), primaryAccountId, webhook, ctxToken, false, true, "user"));
+            }
+            String targetType =
+                    ("dingtalk".equals(channel) && isGroupTargetId(matchedBinding.externalChatId())) ? "group" : "";
             return Optional.of(new DeliveryTarget(
-                    matchedBinding.externalChatId(), matchedBinding.externalUserId(), webhook, ctxToken));
+                    matchedBinding.externalChatId(),
+                    matchedBinding.externalUserId(),
+                    webhook,
+                    ctxToken,
+                    false,
+                    "group".equals(targetType),
+                    targetType));
         }
 
-        // Fallback when user has an active connection but no chat binding yet (e.g., direct WeChat DM)
         if (primaryConn == null) {
             return Optional.empty();
         }
-        String fallbackChatId = firstNonBlank(
-                explicitChatId,
-                firstNonBlank(stringObj(connMeta.get("last_chat_id")), primaryConn.externalAccountId()));
-        if (fallbackChatId.isEmpty()) {
+        String fallbackAccountId = stringObj(primaryConn.externalAccountId());
+        String fallbackChatId = firstNonBlank(stringObj(connMeta.get("last_chat_id")), fallbackAccountId);
+        if (fallbackChatId.isEmpty() && fallbackAccountId.isEmpty()) {
             return Optional.empty();
         }
+        boolean preferDingTalkOpenApi = "dingtalk".equals(channel) && !fallbackAccountId.isEmpty();
         return Optional.of(new DeliveryTarget(
-                fallbackChatId,
-                primaryConn.externalAccountId(),
+                preferDingTalkOpenApi ? "" : fallbackChatId,
+                fallbackAccountId,
                 stringObj(connMeta.get("session_webhook")),
-                stringObj(connMeta.get("context_token"))));
+                stringObj(connMeta.get("context_token")),
+                false,
+                preferDingTalkOpenApi,
+                preferDingTalkOpenApi ? "user" : ""));
+    }
+
+    private Optional<DeliveryTarget> resolveExplicitDeliveryTarget(
+            String userId,
+            String channel,
+            String rawDeliveryTarget,
+            String rawExplicitChatId,
+            String rawExplicitUserId,
+            String rawRecipient) {
+        String targetChatId = "";
+        String targetUserId = "";
+        String targetType;
+
+        if (!rawDeliveryTarget.isEmpty()) {
+            if (isGroupTargetId(rawDeliveryTarget)) {
+                targetType = "group";
+                targetChatId = rawDeliveryTarget;
+            } else {
+                targetType = "user";
+                targetUserId = rawDeliveryTarget;
+            }
+        } else if (!rawExplicitChatId.isEmpty() && rawExplicitUserId.isEmpty() && rawRecipient.isEmpty()) {
+            if ("feishu".equals(channel)) {
+                targetType = isGroupTargetId(rawExplicitChatId) ? "group" : "user";
+                targetChatId = rawExplicitChatId;
+            } else if ("dingtalk".equals(channel)) {
+                if (isGroupTargetId(rawExplicitChatId)) {
+                    targetType = "group";
+                    targetChatId = rawExplicitChatId;
+                } else {
+                    targetType = "user";
+                    targetUserId = rawExplicitChatId;
+                }
+            } else {
+                targetType = "group";
+                targetChatId = rawExplicitChatId;
+            }
+        } else {
+            String explicitUser = firstNonBlank(rawExplicitUserId, rawRecipient);
+            if ("feishu".equals(channel) && !rawExplicitChatId.isEmpty()) {
+                targetType = "group";
+                targetChatId = rawExplicitChatId;
+                targetUserId = explicitUser;
+            } else if ("wechat".equals(channel)) {
+                targetType = !rawExplicitChatId.isEmpty() ? "group" : "user";
+                targetChatId = rawExplicitChatId;
+                targetUserId = explicitUser;
+            } else {
+                targetType = "user";
+                targetUserId = explicitUser;
+            }
+        }
+
+        if ("dingtalk".equals(channel)) {
+            // Never fall back to stale session_webhook or another binding for explicit DingTalk targets
+            return Optional.of(new DeliveryTarget(targetChatId, targetUserId, "", "", true, true, targetType));
+        }
+
+        String contextToken = "";
+        if ("wechat".equals(channel) && userId != null && !userId.isBlank()) {
+            final String matchChat = targetChatId;
+            final String matchUser = targetUserId;
+            contextToken = threadBindingRepository.listByUser(userId).stream()
+                    .filter(b -> "wechat".equalsIgnoreCase(b.channelType()))
+                    .filter(b -> (!matchChat.isEmpty() && matchChat.equals(b.externalChatId()))
+                            || (!matchUser.isEmpty() && matchUser.equals(b.externalUserId())))
+                    .map(b -> stringObj(parseMap(b.metadataJson()).get("context_token")))
+                    .filter(t -> !t.isEmpty())
+                    .findFirst()
+                    .orElse("");
+        }
+        return Optional.of(new DeliveryTarget(targetChatId, targetUserId, "", contextToken, true, false, targetType));
     }
 
     private ChannelThreadBindingRecord bindProactiveSessionToChat(
             String userId,
             String channel,
             DeliveryTarget target,
+            String bindingChatId,
             String sessionId,
             String employeeId,
             String digestId,
             String title) {
-        if (sessionId == null || sessionId.isBlank()) {
+        if (sessionId == null || sessionId.isBlank() || bindingChatId == null || bindingChatId.isBlank()) {
             return null;
         }
-        Optional<ChannelThreadBindingRecord> existingOpt = threadBindingRepository.findByChannelAndExternal(
-                channel, target.externalChatId(), target.externalUserId());
+        Optional<ChannelThreadBindingRecord> existingOpt =
+                threadBindingRepository.findByChannelAndExternal(channel, bindingChatId, target.externalUserId());
 
         String threadId;
         Map<String, Object> meta;
@@ -506,12 +805,47 @@ public final class ProactiveImDispatcher {
         return threadBindingRepository.upsert(
                 userId,
                 channel,
-                target.externalChatId(),
+                bindingChatId,
                 target.externalUserId(),
                 threadId,
                 sessionId,
                 employeeId,
                 JsonUtils.toJson(meta));
+    }
+
+    private static String formatOutboxTextForDws(JsonNode payload) {
+        if (payload.hasNonNull("digest_id") || payload.hasNonNull("session_id")) {
+            return formatDigestMessage(
+                    firstNonBlank(textField(payload, "title"), "Waker Proactive Briefing"),
+                    firstNonBlank(textField(payload, "employee_id"), "general-assistant"),
+                    firstNonBlank(textField(payload, "urgency"), "normal"),
+                    textField(payload, "summary_markdown"),
+                    textField(payload, "digest_id"),
+                    textField(payload, "session_id"));
+        }
+        return formatScheduledTaskMessage(payload);
+    }
+
+    private static String formatScheduledTaskMessage(JsonNode payload) {
+        String taskName = textField(payload, "task_name");
+        String status = textField(payload, "status");
+        String summary = textField(payload, "summary");
+        String error = textField(payload, "error");
+
+        StringBuilder md = new StringBuilder();
+        md.append("⏰ **Waker 定时任务通知: ")
+                .append(taskName.isEmpty() ? "Scheduled Task" : taskName)
+                .append("**\n");
+        if (!status.isEmpty()) {
+            md.append("- 状态: `").append(status).append("`\n");
+        }
+        if (!summary.isEmpty()) {
+            md.append("\n").append(summary);
+        }
+        if (!error.isEmpty()) {
+            md.append("\n- 错误: ").append(error);
+        }
+        return md.toString();
     }
 
     static String formatDigestMessage(

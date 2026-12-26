@@ -12,7 +12,7 @@ RUN npm run build
 
 FROM nginx:1.27.4-alpine3.21
 LABEL org.opencontainers.image.title="waker-java-frontend" \
-      org.opencontainers.image.version="0.1.0" \
+      org.opencontainers.image.version="0.1.1" \
       org.opencontainers.image.description="Waker Java AG-UI Console & Nginx Reverse Proxy"
 
 RUN apk add --no-cache curl \
