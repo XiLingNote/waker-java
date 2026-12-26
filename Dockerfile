@@ -13,7 +13,10 @@ COPY waker-runtime ./waker-runtime
 COPY waker-server ./waker-server
 
 RUN --mount=type=cache,target=/root/.m2 \
-    mvn -B -pl waker-server -am -DskipTests package
+    mvn -B -pl waker-server -am -DskipTests package \
+    && jar_file="$(ls /build/waker-server/target/waker-server-*.jar | grep -v '\.original$' | head -n 1)" \
+    && test -n "$jar_file" \
+    && cp "$jar_file" /build/app.jar
 
 FROM eclipse-temurin:21.0.6_7-jre-alpine
 LABEL org.opencontainers.image.title="waker-java" \
@@ -27,7 +30,7 @@ RUN addgroup -S waker && adduser -S -G waker waker \
 
 WORKDIR /app
 
-COPY --from=builder --chown=waker:waker /build/waker-server/target/waker-server-0.1.1.jar /app/app.jar
+COPY --from=builder --chown=waker:waker /build/app.jar /app/app.jar
 COPY --chown=waker:waker skills/builtin /app/skills/builtin
 
 USER waker

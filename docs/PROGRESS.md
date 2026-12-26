@@ -73,7 +73,7 @@
     - **P2 高可用多副本分布式协调与存储 SPI 底座**：新增虚拟线程安全 `ClusterLeaseCoordinator`（本地 `LocalClusterLeaseCoordinator` 与 Redis Lua 原子 `RedisClusterLeaseCoordinator`），接入后台定时调度、`SignalWatcher`、Outbox 投递及可选 IM 长连接单活主备切换（`waker.channels.cluster-single-active`）；升级 `LoginThrottle` 支持 Redis 跨实例共享防爆破锁定计数；新增 `WorkspaceStorageBackend` 与默认 `LocalWorkspaceStorageBackend` 可插拔对象存储 SPI，并补齐 `ClusterLeaseCoordinatorTest` 与 `ClusterAuthAndStorageSpiTest`。
   - **双模执行沙箱多架构自动探测与开源文档安全边界对齐**：
     - `SandboxProperties` 与 `WakerRuntimeProperties.SandboxConfigProperties` 新增 `WAKER_SANDBOX_PLATFORM=auto` 宿主机架构自动推导（按 `os.arch` 自动映射 `linux/arm64` / `linux/amd64` / `linux/arm/v7`，同步更新 `application.yml`、`.env.example` 与 `DockerArm64SandboxTest`），消除 `x86_64` 主机启用 `mode=docker` 时的架构硬编码陷阱；
-    - 对齐 `README.md`、`README_EN.md`、`docs/ARCHITECTURE.md`、`SECURITY.md` 与 `scripts/check_env.sh` 中的双模受控执行沙箱表述（默认 `local` 进程护栏 + 可选多架构 Docker 容器隔离），明确补充 Docker-out-of-Docker 模式下的同路径 bind-mount 前提与 `docker.sock` 宿主机特权边界提示。
+    - 对齐 `README.md`、`README_EN.md`、`docs/ARCHITECTURE.md`、`SECURITY.md` 与 `scripts/check_env.sh` 中的双模受控执行沙箱表述（默认 `local` 进程护栏 + 可选多架构 Docker 容器隔离），明确补充 Docker-out-of-Docker 模式下的同路径 bind-mount 前提与 `docker.sock` 宿主机特权边界提示；并将 `Dockerfile` 构建阶段产物拷贝改为版本无关的 `/build/app.jar`，消除版本升级时的 JAR 名称硬编码漂移。
   - **主动感知闭环加固（一键测试信号 + 待汇总池 + 钉钉 OpenAPI/DWS/飞书显式投递 + Outbox 回执/死信/参数修正重试）**：
     - `waker-storage` 新增 Flyway `V011__outbox_receipt_and_dead_letter.sql`（`max_retries`、`delivery_receipt`、`delivered_at` 及死信索引），升级 `NotificationOutboxRepository`（JDBC + InMemory 双仓库）支持真实回执落库、重试达上限自动流转 `dead_letter`、`resetForRetry` 参数修正重置重试与按状态筛选；
     - `waker-runtime` 扩展 `RelevanceGate` 支持源级阈值/投递渠道/目标提取、`forceGenerateDigest` 绕过阈值强制生成简报，以及 `summarizeEventsIntoDigest` 将多条低分跳过（`skip`）事件合并生成单份汇总简报并标记 `summarized`；
