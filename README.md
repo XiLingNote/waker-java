@@ -123,7 +123,7 @@ flowchart TB
 
     subgraph L4["L4: 能力与执行平面 (Tools & Infra)"]
         KB["5 层可插拔知识库 & DeerMem 半衰期长期记忆"]
-        Sandbox["ARM64 隔离沙箱 (防穿越 / 防 SSRF / 超时强杀)"]
+        Sandbox["双模受控执行沙箱 (Local 进程护栏 / 可选 Docker 隔离)"]
         MCP["MCP Client 池 (stdio / streamable_http)"]
         Guard["PriorityLlmLimiter (前台优先 / 故障降级 / LiteLLM 兼容)"]
         PG[("PostgreSQL 16 (Flyway V001~V010)")]
@@ -160,7 +160,7 @@ flowchart TB
 | **`waker-common`** | 统一错误码与异常体系（`WakerException` / `ErrorCode`）、`TraceContext` MDC 链路透传、路径安全校验、前后台优先级 LLM 并发限流器（`PriorityLlmLimiter`） |
 | **`waker-storage`** | PostgreSQL 16 + Flyway（`V001`~`V010` 完整演进），覆盖工作区/用户/PAT/线程/任务/渠道/数字员工/信号/简报/HITL 审批/个人 DWS & Lark；JDBC + 无库内存双模式仓库；`ChannelSecretCrypto` AES-256-GCM 凭据加密 |
 | **`waker-knowledge`** | 5 层可插拔企业知识库（Project 文档、RAGFlow、LightRAG、Scope 权限校验与来源脱敏）与 `DeerMemService` 半衰期长期记忆 |
-| **`waker-sandbox`** | 隔离进程与 ARM64 容器执行沙箱（超时强杀、UTF-8 安全截断、DWS 用户环境变量隔离）及内置防路径穿越/防 SSRF 的文件、Bash、Web 工具 |
+| **`waker-sandbox`** | 双模受控执行沙箱（默认 Local 进程护栏 + 可选多架构 Docker 容器隔离；超时强杀、UTF-8 安全截断、DWS 用户环境变量隔离）及内置防路径穿越/防 SSRF 的文件、Bash、Web 工具 |
 | **`waker-runtime`** | `HarnessAgent` 动态工厂、跨进程 `AgentStateStore`（`Memory` / `Redis` Lua CAS / `File`）、分布式租约协调器（`ClusterLeaseCoordinator`）、LiteLLM 兼容与瞬态故障降级、多模态图像生成、MCP Client 池、Skills 渐进加载与防 ZipSlip 安装、`SignalWatcher` + `RelevanceGate`、`TaskSchedulerService`、`HitlToolApprovalHook`、`DwsCommandRiskClassifier`、`EmployeeTeamOrchestrator` |
 | **`waker-server`** | Spring Boot 3.5 启动入口、AG-UI SSE 网关、JWT/PAT 鉴权与跨实例防爆破登录锁、可插拔工作区存储 SPI（`WorkspaceStorageBackend`）、全量业务 REST Controller、钉钉 Stream / 飞书长连接 / 微信 iLink 与个人 DWS & Lark 助手、Prometheus 指标与深度就绪探针 |
 | **`frontend/`** | React 19 + TypeScript + Vite 6 + Tailwind CSS v4 企业级前端控制台（路由/视图按需懒加载分包、浅色/深色主题、`⌘K` 全局指令面板、双工作台模式、TanStack Query 状态管理） |

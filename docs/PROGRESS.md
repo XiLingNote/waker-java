@@ -71,6 +71,9 @@
     - **P1 前端按需懒加载与大组件拆解**：抽离 `ResearchMessageFolds.tsx`、`PersonalImUnifiedLogsSection.tsx` 与 `publicShareHelpers.ts`，在 `App.tsx`、`ResearchWorkbenchShell.tsx`、`ResearchChatView.tsx`、`SettingsModal.tsx` 全面落地 `React.lazy` + `Suspense` 动态分包及 `vite.config.ts` Vendor 切分，首屏主业务入口包由 `965.08 kB` 降至 `75.14 kB`（gzip `21.11 kB`，消除 500 kB 大包告警），Vitest 扩充至 18 套件 101 项单测全绿。
     - **P1 沙箱安全预检与 CI 全栈真容器 E2E 冒烟**：`scripts/check_env.sh` 与 `SECURITY.md` 新增沙箱运行模式（`local` vs `docker` + `network_mode=none`）及独立渠道加密密钥生产安全检查；`.github/workflows/ci.yml` 新增穿过 Nginx `:8080` + 真实 PostgreSQL 16 + 真实 Redis 7 的管理员初始化、项目持久化与 AG-UI SSE 流式对话全链路 E2E 冒烟校验。
     - **P2 高可用多副本分布式协调与存储 SPI 底座**：新增虚拟线程安全 `ClusterLeaseCoordinator`（本地 `LocalClusterLeaseCoordinator` 与 Redis Lua 原子 `RedisClusterLeaseCoordinator`），接入后台定时调度、`SignalWatcher`、Outbox 投递及可选 IM 长连接单活主备切换（`waker.channels.cluster-single-active`）；升级 `LoginThrottle` 支持 Redis 跨实例共享防爆破锁定计数；新增 `WorkspaceStorageBackend` 与默认 `LocalWorkspaceStorageBackend` 可插拔对象存储 SPI，并补齐 `ClusterLeaseCoordinatorTest` 与 `ClusterAuthAndStorageSpiTest`。
+  - **双模执行沙箱多架构自动探测与开源文档安全边界对齐**：
+    - `SandboxProperties` 与 `WakerRuntimeProperties.SandboxConfigProperties` 新增 `WAKER_SANDBOX_PLATFORM=auto` 宿主机架构自动推导（按 `os.arch` 自动映射 `linux/arm64` / `linux/amd64` / `linux/arm/v7`，同步更新 `application.yml`、`.env.example` 与 `DockerArm64SandboxTest`），消除 `x86_64` 主机启用 `mode=docker` 时的架构硬编码陷阱；
+    - 对齐 `README.md`、`README_EN.md`、`docs/ARCHITECTURE.md`、`SECURITY.md` 与 `scripts/check_env.sh` 中的双模受控执行沙箱表述（默认 `local` 进程护栏 + 可选多架构 Docker 容器隔离），明确补充 Docker-out-of-Docker 模式下的同路径 bind-mount 前提与 `docker.sock` 宿主机特权边界提示。
 - **下一步目标**：**基于 `v0.1.1` 持续收集社区反馈并按需演进 S3/MinIO 对象存储适配器。**
 - **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 `0.1.1` BUILD SUCCESS，87 个 Java 测试类全绿）+ 前端 `tsc` & Vitest（18/18 套件，101/101）& `vite build`（零大包告警，主包 75.14 kB）全绿 + `check_sanitization.sh` 全绿
 

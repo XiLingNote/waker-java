@@ -3,7 +3,7 @@ package com.waker.sandbox;
 import java.nio.file.Path;
 
 /**
- * Strongly-typed configuration for ARM64-compatible workspace sandboxes.
+ * Strongly-typed configuration for dual-mode (local guarded process / Docker container) workspace sandboxes.
  * Bound from Spring environment properties under {@code waker.runtime.sandbox.*}
  * via {@code WakerRuntimeProperties.SandboxConfigProperties}.
  */
@@ -36,7 +36,8 @@ public record SandboxProperties(
     public static final long DEFAULT_PIDS_LIMIT = 128L;
     public static final long DEFAULT_IDLE_TTL_SECONDS = 1800L;
     public static final String DEFAULT_IMAGE = "python:3.12-slim";
-    public static final String DEFAULT_PLATFORM = "linux/arm64";
+    public static final String AUTO_PLATFORM = "auto";
+    public static final String DEFAULT_PLATFORM = detectHostLinuxPlatform();
     public static final String DEFAULT_NETWORK_MODE = "none";
     public static final String DEFAULT_NOTES_CONTAINER_PATH = "/workspace/notes";
     public static final String DEFAULT_DOCKER_HOST = "unix:///var/run/docker.sock";
@@ -44,7 +45,7 @@ public record SandboxProperties(
     public SandboxProperties {
         mode = (mode == null || mode.isBlank()) ? "local" : mode.trim().toLowerCase();
         image = (image == null || image.isBlank()) ? DEFAULT_IMAGE : image.trim();
-        platform = (platform == null || platform.isBlank()) ? DEFAULT_PLATFORM : platform.trim();
+        platform = normalizePlatform(platform);
         if (memoryLimitBytes <= 0) {
             memoryLimitBytes = DEFAULT_MEMORY_LIMIT_BYTES;
         }
@@ -120,6 +121,38 @@ public record SandboxProperties(
             return defaultTimeoutSeconds;
         }
         return Math.min(requestedSeconds, maxTimeoutSeconds);
+    }
+
+    public static String normalizePlatform(String configuredPlatform) {
+        if (configuredPlatform == null || configuredPlatform.isBlank()) {
+            return detectHostLinuxPlatform();
+        }
+        String trimmed = configuredPlatform.trim();
+        if (AUTO_PLATFORM.equalsIgnoreCase(trimmed)) {
+            return detectHostLinuxPlatform();
+        }
+        return trimmed;
+    }
+
+    public static String detectHostLinuxPlatform() {
+        return resolveLinuxPlatform(System.getProperty("os.arch"));
+    }
+
+    static String resolveLinuxPlatform(String osArch) {
+        if (osArch == null || osArch.isBlank()) {
+            return "linux/amd64";
+        }
+        String normalized = osArch.trim().toLowerCase();
+        if (normalized.contains("aarch64") || normalized.contains("arm64")) {
+            return "linux/arm64";
+        }
+        if ("amd64".equals(normalized) || "x86_64".equals(normalized) || "x64".equals(normalized)) {
+            return "linux/amd64";
+        }
+        if (normalized.startsWith("arm")) {
+            return "linux/arm/v7";
+        }
+        return "linux/amd64";
     }
 
     public static final class Builder {

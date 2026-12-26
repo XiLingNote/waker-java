@@ -47,6 +47,25 @@ class DockerArm64SandboxTest {
     Path tempDir;
 
     @Test
+    void shouldAutoDetectLinuxPlatformAcrossHostArchitectures() {
+        assertEquals("linux/arm64", SandboxProperties.resolveLinuxPlatform("aarch64"));
+        assertEquals("linux/arm64", SandboxProperties.resolveLinuxPlatform("arm64"));
+        assertEquals("linux/amd64", SandboxProperties.resolveLinuxPlatform("amd64"));
+        assertEquals("linux/amd64", SandboxProperties.resolveLinuxPlatform("x86_64"));
+        assertEquals("linux/arm/v7", SandboxProperties.resolveLinuxPlatform("armv7l"));
+
+        String expectedHost = SandboxProperties.detectHostLinuxPlatform();
+        assertEquals(
+                expectedHost,
+                SandboxProperties.builder().platform("auto").build().platform());
+        assertEquals(
+                expectedHost, SandboxProperties.builder().platform("").build().platform());
+        assertEquals(
+                "linux/amd64",
+                SandboxProperties.builder().platform("linux/amd64").build().platform());
+    }
+
+    @Test
     void shouldBuildArm64ContainerWithNotesMountAndFilteredEnv() throws Exception {
         Path workspaceDir = tempDir.resolve("ws-arm64");
         Path notesDir = tempDir.resolve("personal-notes");

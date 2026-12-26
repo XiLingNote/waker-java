@@ -5,7 +5,7 @@
 **Waker Java** 是面向企业级生产环境的**主动式数字员工平台（Proactive Digital Employee Platform）**：
 - **底座托管**：全面采用 **`agentscope-java`**（`HarnessAgent`、`AgentStateStore`、AG-UI、MCP、A2A）接管 Agent 运行时，不再重复造轮子维护底层状态机与上下文压缩引擎。
 - **主动感知**：在被动对话之外，建立 `SignalWatcher -> 去重过滤 -> RelevanceGate 轻量裁判 -> HarnessAgent 深度分析 -> IM 主动推送 -> 交互唤醒` 的完整闭环。
-- **资产复用**：平滑承接前期验证过的 PostgreSQL 业务模型、5 层知识库（RAGFlow / LightRAG）、ARM64 Docker 沙箱及 LiteLLM 兼容经验。
+- **资产复用**：平滑承接前期验证过的 PostgreSQL 业务模型、5 层知识库（RAGFlow / LightRAG）、双模受控执行沙箱（Local 进程护栏 / 多架构 Docker 容器隔离）及 LiteLLM 兼容经验。
 
 ---
 
@@ -34,7 +34,7 @@ flowchart TB
 
     subgraph L4["L4: 能力与执行平面 (Tools & Infra)"]
         KB["5层知识库 & ProjectMemory"]
-        Sandbox["ARM64 Docker 沙箱"]
+        Sandbox["双模受控执行沙箱 (Local / Docker)"]
         Guard["LlmConcurrencyGuard (前台优先 / 后台配额 / 禁reasoning_effort)"]
         PG[("PostgreSQL")]
         RD[("Redis")]
@@ -74,7 +74,7 @@ waker-server
 1. **`waker-common`**：统一异常（`WakerException`）、`TraceContext` MDC 透传、路径安全校验、前后台优先级并发限流器（`PriorityLlmLimiter`）。
 2. **`waker-storage`**：PostgreSQL 16 + Flyway DDL（`V001`~`V010`）与 JDBC/InMemory 双模式仓库，`ChannelSecretCrypto` AES-256-GCM 凭据加密。
 3. **`waker-knowledge`**：5 层可插拔知识库（Scope 校验、来源截断脱敏、RAGFlow / LightRAG）与 `DeerMemService` 半衰期长期记忆。
-4. **`waker-sandbox`**：隔离进程与 ARM64 容器执行器（命令超时强杀、输出截断防 OOM、用户 Profile 环境隔离）。
+4. **`waker-sandbox`**：双模受控执行沙箱（默认 Local 受控进程护栏 + 可选 `linux/arm64` / `linux/amd64` 自动探测 Docker 容器隔离；命令超时强杀、输出截断防 OOM、用户 Profile 环境隔离）。
 5. **`waker-runtime`**：`agentscope-java` 核心集成（`HarnessAgent` 工厂、`AgentStateStore`、Redis 分布式租约协调器 `ClusterLeaseCoordinator`、HITL 门禁、多员工防自审 DAG、LiteLLM 兼容拦截、Tools/MCP/Skills 注册）。
 6. **`waker-server`**：Spring Boot 3.5 启动类、AG-UI 端点、全量业务 REST Controller、跨实例防爆破 `LoginThrottle`、可插拔存储 `WorkspaceStorageBackend` SPI、钉钉/飞书/微信 Stream 渠道及个人 DWS/Lark 助手、主动感知调度引擎。
 

@@ -85,7 +85,7 @@ Waker Java follows a strict acyclic multi-module layout:
 waker-server          Spring Boot 3.5 entry point, AG-UI SSE gateway, REST controllers, DingTalk/Feishu/WeChat & DWS/Lark bridges, Storage SPI
  ├── waker-runtime    AgentScope HarnessAgent factory, AgentStateStore (Redis/Memory/File), ClusterLeaseCoordinator, HITL, DAG, MCP, Skills, Scheduler
  ├── waker-knowledge  5-layer pluggable KB (Project Docs / RAGFlow / LightRAG) & DeerMem long-term memory
- ├── waker-sandbox    Isolated execution sandbox (ARM64-ready, anti-traversal, anti-SSRF, timeout kill, user profile env isolation)
+ ├── waker-sandbox    Dual-mode execution sandbox (Local guarded process / optional multi-arch Docker isolation; anti-traversal, anti-SSRF, timeout kill, user profile env isolation)
  ├── waker-storage    PostgreSQL 16 + Flyway (V001-V010), dual JDBC/In-Memory repos, AES-256-GCM secret crypto
  └── waker-common     Unified error codes, MDC TraceContext, foreground-first PriorityLlmLimiter
 frontend/             React 19 + TypeScript + Vite 6 + Tailwind v4 dual-workbench console (route-level lazy code splitting)

@@ -70,7 +70,7 @@ waker:
       enabled: ${WAKER_SANDBOX_ENABLED:true}
       mode: ${WAKER_SANDBOX_MODE:local}
       image: ${WAKER_SANDBOX_IMAGE:python:3.12-slim}
-      platform: ${WAKER_SANDBOX_PLATFORM:linux/arm64}
+      platform: ${WAKER_SANDBOX_PLATFORM:auto}
       memory-limit-bytes: ${WAKER_SANDBOX_MEMORY_LIMIT_BYTES:536870912}
       cpu-quota: ${WAKER_SANDBOX_CPU_QUOTA:100000}
       pids-limit: ${WAKER_SANDBOX_PIDS_LIMIT:128}

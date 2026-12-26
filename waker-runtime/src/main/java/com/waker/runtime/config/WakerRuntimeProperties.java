@@ -622,7 +622,7 @@ public record WakerRuntimeProperties(
             }
             mode = (mode == null || mode.isBlank()) ? "local" : mode.trim();
             image = (image == null || image.isBlank()) ? SandboxProperties.DEFAULT_IMAGE : image.trim();
-            platform = (platform == null || platform.isBlank()) ? SandboxProperties.DEFAULT_PLATFORM : platform.trim();
+            platform = SandboxProperties.normalizePlatform(platform);
             if (memoryLimitBytes <= 0L) {
                 memoryLimitBytes = SandboxProperties.DEFAULT_MEMORY_LIMIT_BYTES;
             }

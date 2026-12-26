@@ -35,7 +35,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * ARM64 Docker-backed workspace-isolated sandbox using docker-java (httpclient5 transport).
+ * Multi-arch Docker-backed workspace-isolated sandbox using docker-java (httpclient5 transport).
  * Supports per-workspace bind mount, optional personal notes mount (ro/rw), CPU/memory/PIDs quotas,
  * timeout kill, environment variable allowlisting, and UTF-8 boundary-safe output truncation.
  */
@@ -110,12 +110,19 @@ public final class DockerArm64Sandbox implements Sandbox {
                     .withEnv(toEnvList(EnvPolicy.sanitize(System.getenv(), Map.of())));
             CreateContainerResponse created = createCmd.exec();
             dockerClient.startContainerCmd(created.getId()).exec();
-            log.info("Started ARM64 sandbox container {} for workspace {}", created.getId(), workspaceId);
+            log.info(
+                    "Started Docker sandbox container {} (platform={}) for workspace {}",
+                    created.getId(),
+                    properties.platform(),
+                    workspaceId);
             return created.getId();
         } catch (Exception ex) {
             throw new WakerException(
                     ErrorCode.SANDBOX_EXECUTION_ERROR,
-                    "Failed to start ARM64 sandbox container for workspace " + workspaceId,
+                    "Failed to start Docker sandbox container (platform="
+                            + properties.platform()
+                            + ") for workspace "
+                            + workspaceId,
                     ex);
         }
     }

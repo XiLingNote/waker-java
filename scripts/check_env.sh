@@ -156,8 +156,11 @@ fi
 
 if [[ "${WAKER_SANDBOX_ENABLED,,}" == "true" ]]; then
   if [[ "$MODE" == "compose" && "${WAKER_SANDBOX_MODE,,}" == "local" ]]; then
-    warn "WAKER_SANDBOX_MODE=local runs tool subprocesses inside waker-server. Keep HITL auto/ask enabled, or use isolated container sandboxing (WAKER_SANDBOX_MODE=docker with WAKER_SANDBOX_NETWORK_MODE=none) for multi-tenant deployments."
-  elif [[ "${WAKER_SANDBOX_MODE,,}" == "docker" && "${WAKER_SANDBOX_NETWORK_MODE,,}" != "none" ]]; then
+    warn "WAKER_SANDBOX_MODE=local runs tool subprocesses inside waker-server. Keep HITL auto/ask enabled (default for trusted teams & DWS/Lark CLI mounts)."
+  elif [[ "$MODE" == "compose" && "${WAKER_SANDBOX_MODE,,}" == "docker" ]]; then
+    warn "WAKER_SANDBOX_MODE=docker inside Docker Compose (Docker-out-of-Docker) requires mounting /var/run/docker.sock and using an identical host bind-mount path for WAKER_WORKSPACE_ROOT (see SECURITY.md)."
+  fi
+  if [[ "${WAKER_SANDBOX_MODE,,}" == "docker" && "${WAKER_SANDBOX_NETWORK_MODE,,}" != "none" ]]; then
     warn "WAKER_SANDBOX_NETWORK_MODE='$WAKER_SANDBOX_NETWORK_MODE' allows outbound network access from sandbox containers (recommended: none)."
   fi
 fi
