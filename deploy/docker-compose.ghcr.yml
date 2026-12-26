@@ -1,0 +1,140 @@
+# Waker Java Zero-Build Quickstart Stack (Pre-built Multi-Arch GHCR Images: linux/amd64 & linux/arm64)
+# Boots PostgreSQL 16 + Redis 7 + Waker Server + Waker Frontend in ~30s without local Maven/npm compilation.
+# Prerequisites:
+#   cp .env.example .env && chmod 600 .env
+#   # Edit .env with strong AUTH_JWT_SECRET, DB_PASSWORD, and LLM_API_KEY (or set LLM_MOCK_ENABLED=true)
+#   bash scripts/check_env.sh --compose
+#   docker compose -f deploy/docker-compose.ghcr.yml --env-file .env up -d
+
+services:
+  postgres:
+    image: postgres:16.8-alpine3.21
+    container_name: waker-postgres
+    restart: unless-stopped
+    mem_limit: 512m
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-waker_java}
+      POSTGRES_USER: ${DB_USERNAME:-waker}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+    volumes:
+      - waker_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-waker} -d ${POSTGRES_DB:-waker_java}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  redis:
+    image: redis:7.4.2-alpine3.21
+    container_name: waker-redis
+    restart: unless-stopped
+    mem_limit: 256m
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$${REDIS_PASSWORD:-}" ]; then
+          exec redis-server --appendonly yes --requirepass "$${REDIS_PASSWORD}"
+        else
+          exec redis-server --appendonly yes
+        fi
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    volumes:
+      - waker_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "if [ -n \"$$REDIS_PASSWORD\" ]; then redis-cli -a \"$$REDIS_PASSWORD\" ping; else redis-cli ping; fi | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  waker-server:
+    image: ghcr.io/${WAKER_GHCR_OWNER:-xilingnote}/waker-java-server:${WAKER_IMAGE_TAG:-0.1.1}
+    container_name: waker-server
+    restart: unless-stopped
+    mem_limit: 2g
+    cpus: "2.0"
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      SERVER_PORT: ${SERVER_PORT:-8010}
+      WAKER_STORAGE_MODE: ${CONTAINER_STORAGE_MODE:-jdbc}
+      DB_URL: ${CONTAINER_DB_URL:-jdbc:postgresql://postgres:5432/waker_java}
+      DB_USERNAME: ${DB_USERNAME:-waker}
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be set in .env}
+      REDIS_HOST: ${CONTAINER_REDIS_HOST:-redis}
+      REDIS_PORT: ${REDIS_PORT:-6379}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      WAKER_STATE_STORE_TYPE: ${CONTAINER_STATE_STORE_TYPE:-redis}
+      AUTH_ENABLED: ${AUTH_ENABLED:-true}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?AUTH_JWT_SECRET must be set in .env (min 32 bytes)}
+      AUTH_BOOTSTRAP_TOKEN: ${AUTH_BOOTSTRAP_TOKEN:-}
+      LLM_MOCK_ENABLED: ${LLM_MOCK_ENABLED:-false}
+      LLM_REQUIRE_API_KEY: ${LLM_REQUIRE_API_KEY:-true}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_DEFAULT_MODEL: ${LLM_DEFAULT_MODEL:-gpt-4o-mini}
+      WAKER_WORKSPACE_ROOT: /app/data/workspace
+      WAKER_WORKSPACE_DATA_DIR: /app/data/workspace-data
+      WAKER_STATE_STORE_FILE_ROOT: /app/data/state
+      JAVA_OPTS: "-XX:MaxRAMPercentage=70.0 -XX:InitialRAMPercentage=25.0 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError -Djava.security.egd=file:/dev/./urandom"
+    volumes:
+      - waker_server_data:/app/data
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-8010}:${SERVER_PORT:-8010}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:$${SERVER_PORT:-8010}/api/health/ready >/dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+  waker-frontend:
+    image: ghcr.io/${WAKER_GHCR_OWNER:-xilingnote}/waker-java-frontend:${WAKER_IMAGE_TAG:-0.1.1}
+    container_name: waker-frontend
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      WAKER_BACKEND_UPSTREAM: waker-server:${SERVER_PORT:-8010}
+    ports:
+      - "127.0.0.1:${WAKER_WEB_PORT:-8080}:80"
+    depends_on:
+      waker-server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:80/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+volumes:
+  waker_postgres_data:
+  waker_redis_data:
+  waker_server_data:

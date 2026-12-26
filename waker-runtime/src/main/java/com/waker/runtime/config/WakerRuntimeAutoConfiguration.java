@@ -9,6 +9,9 @@ import com.waker.runtime.agent.RunRecorder;
 import com.waker.runtime.agent.ThreadGoalProvider;
 import com.waker.runtime.agent.ThreadWorkspaceBridge;
 import com.waker.runtime.agui.DigitalEmployeeAguiRegistrar;
+import com.waker.runtime.cluster.ClusterLeaseCoordinator;
+import com.waker.runtime.cluster.LocalClusterLeaseCoordinator;
+import com.waker.runtime.cluster.RedisClusterLeaseCoordinator;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
 import com.waker.runtime.employee.InMemoryDigitalEmployeeRegistry;
 import com.waker.runtime.employee.PersistentDigitalEmployeeRegistry;
@@ -149,6 +152,28 @@ public class WakerRuntimeAutoConfiguration {
             default -> throw new IllegalArgumentException("Unsupported waker.runtime.state-store.type: "
                     + storeProps.type() + " (supported values: memory, redis, file)");
         };
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(ClusterLeaseCoordinator.class)
+    public ClusterLeaseCoordinator clusterLeaseCoordinator(
+            WakerRuntimeProperties properties,
+            Environment environment,
+            ObjectProvider<StringRedisTemplate> redisTemplateProvider) {
+        String explicitMode = environment
+                .getProperty("waker.cluster.coordination-mode", "")
+                .trim()
+                .toLowerCase(Locale.ROOT);
+        String stateType = properties.stateStore().type().trim().toLowerCase(Locale.ROOT);
+        boolean useRedis = "redis".equals(explicitMode) || (explicitMode.isEmpty() && "redis".equals(stateType));
+        if (useRedis) {
+            StringRedisTemplate redisTemplate = redisTemplateProvider.getIfAvailable();
+            if (redisTemplate != null) {
+                String leasePrefix = environment.getProperty("waker.cluster.lease-key-prefix", "waker:cluster:lease");
+                return new RedisClusterLeaseCoordinator(redisTemplate, leasePrefix);
+            }
+        }
+        return new LocalClusterLeaseCoordinator();
     }
 
     @Configuration(proxyBeanMethods = false)

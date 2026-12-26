@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Pre-flight environment & configuration validator for Waker Java v0.1.0
+# Pre-flight environment & configuration validator for Waker Java v0.1.1
 # Usage:
 #   bash scripts/check_env.sh             # Local development / zero-container check
 #   bash scripts/check_env.sh --compose   # Docker Compose production stack check
@@ -91,6 +91,14 @@ LLM_API_KEY="$(read_env_val LLM_API_KEY "")"
 LLM_BASE_URL="$(read_env_val LLM_BASE_URL "https://api.openai.com/v1")"
 DB_PASSWORD="$(read_env_val DB_PASSWORD "")"
 WAKER_STORAGE_MODE="$(read_env_val WAKER_STORAGE_MODE memory)"
+WAKER_SANDBOX_ENABLED="$(read_env_val WAKER_SANDBOX_ENABLED true)"
+WAKER_SANDBOX_MODE="$(read_env_val WAKER_SANDBOX_MODE local)"
+WAKER_SANDBOX_NETWORK_MODE="$(read_env_val WAKER_SANDBOX_NETWORK_MODE none)"
+WAKER_CHANNELS_SECRET_ENCRYPTION_KEY="$(read_env_val WAKER_CHANNELS_SECRET_ENCRYPTION_KEY "")"
+
+if [[ "${AUTH_ENABLED,,}" != "true" ]]; then
+  warn "AUTH_ENABLED=false disables console & API authentication. Only use on isolated loopback dev environments."
+fi
 
 if [[ "${AUTH_ENABLED,,}" == "true" ]]; then
   if [[ -z "$AUTH_JWT_SECRET" || "${AUTH_JWT_SECRET,,}" == replace-with-* || "$AUTH_JWT_SECRET" == "dev-only-change-me-in-env-file-32bytes-minimum" || "${AUTH_JWT_SECRET,,}" == change_me* ]]; then
@@ -144,6 +152,18 @@ else
   if [[ "${WAKER_STORAGE_MODE,,}" == "jdbc" && "${DB_PASSWORD,,}" == replace-with-* ]]; then
     err "DB_PASSWORD still uses the .env.example placeholder while WAKER_STORAGE_MODE=jdbc"
   fi
+fi
+
+if [[ "${WAKER_SANDBOX_ENABLED,,}" == "true" ]]; then
+  if [[ "$MODE" == "compose" && "${WAKER_SANDBOX_MODE,,}" == "local" ]]; then
+    warn "WAKER_SANDBOX_MODE=local runs tool subprocesses inside waker-server. Keep HITL auto/ask enabled, or use isolated container sandboxing (WAKER_SANDBOX_MODE=docker with WAKER_SANDBOX_NETWORK_MODE=none) for multi-tenant deployments."
+  elif [[ "${WAKER_SANDBOX_MODE,,}" == "docker" && "${WAKER_SANDBOX_NETWORK_MODE,,}" != "none" ]]; then
+    warn "WAKER_SANDBOX_NETWORK_MODE='$WAKER_SANDBOX_NETWORK_MODE' allows outbound network access from sandbox containers (recommended: none)."
+  fi
+fi
+
+if [[ "$MODE" == "compose" && -z "$WAKER_CHANNELS_SECRET_ENCRYPTION_KEY" ]]; then
+  warn "WAKER_CHANNELS_SECRET_ENCRYPTION_KEY is empty; channel secrets will derive encryption key from AUTH_JWT_SECRET. Set a dedicated 32-byte key so JWT rotation does not invalidate stored channel credentials."
 fi
 
 if (( ERRORS > 0 )); then

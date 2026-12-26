@@ -77,6 +77,7 @@ jobs:
       - name: Validate Compose configuration with default and custom SERVER_PORT
         run: |
           docker compose -f deploy/docker-compose.yml --env-file .env.example config -q
+          docker compose -f deploy/docker-compose.ghcr.yml --env-file .env.example config -q
           SERVER_PORT=9010 WAKER_WEB_PORT=9080 docker compose -f deploy/docker-compose.yml --env-file .env.example config --format json | python3 -c '
           import json, sys
           cfg = json.load(sys.stdin)
@@ -109,6 +110,37 @@ jobs:
           assert body["checks"]["llm"]["mode"] == "mock" and body["checks"]["llm"]["status"] == "UP", body
           '
           curl -fsS http://127.0.0.1:8080/health | grep -q '"ready":true'
+
+      - name: Execute Full-Stack E2E Smoke Test (Nginx + PostgreSQL 16 + Redis 7 + AG-UI SSE)
+        run: |
+          # 1. Verify React SPA index bundle is served by Nginx
+          curl -fsS http://127.0.0.1:8080/ | grep -qi "<!doctype html>"
+
+          # 2. Initialize primary admin over Nginx reverse proxy & obtain JWT
+          TOKEN="$(curl -fsS -X POST http://127.0.0.1:8080/api/auth/initialize \
+            -H 'Content-Type: application/json' \
+            -d '{"username":"ci_admin","email":"ci@example.com","password":"CiStrongPassword123!"}' \
+            | python3 -c 'import json,sys; body=json.load(sys.stdin); assert body["user"]["role"]=="admin", body; print(body["access_token"])')"
+
+          # 3. Create and query a PostgreSQL-persisted project workspace
+          PROJ_ID="$(curl -fsS -X POST http://127.0.0.1:8080/api/projects \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H 'Content-Type: application/json' \
+            -d '{"name":"CI E2E Workspace","description":"PostgreSQL 16 persistence verification"}' \
+            | python3 -c 'import json,sys; p=json.load(sys.stdin); assert p["name"]=="CI E2E Workspace", p; print(p["id"])')"
+
+          curl -fsS http://127.0.0.1:8080/api/projects \
+            -H "Authorization: Bearer ${TOKEN}" \
+            | python3 -c "import json,sys; items=json.load(sys.stdin)['projects']; assert any(p['id']=='${PROJ_ID}' for p in items), items"
+
+          # 4. Stream an AG-UI SSE conversation through Nginx zero-buffering proxy backed by Redis 7 AgentStateStore
+          SSE_OUT="$(curl -fsSN -X POST http://127.0.0.1:8080/agui/run/general-assistant \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H 'Content-Type: application/json' \
+            -d '{"threadId":"ci-e2e-thread-1","runId":"ci-e2e-run-1","messages":[{"id":"m1","role":"user","content":"verify full-stack e2e pipeline"}]}')"
+          echo "$SSE_OUT" | grep -q "RUN_STARTED"
+          echo "$SSE_OUT" | grep -q "TEXT_MESSAGE_CONTENT"
+          echo "$SSE_OUT" | grep -q "RUN_FINISHED"
 
       - name: Dump Compose logs on failure and tear down stack
         if: always()

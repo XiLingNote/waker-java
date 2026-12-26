@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Image tag to publish (e.g. 0.1.0)"
+        description: "Image tag to publish (e.g. 0.1.1)"
         required: false
-        default: "0.1.0"
+        default: "0.1.1"
 
 permissions:
   contents: read
@@ -43,7 +43,7 @@ jobs:
           if [[ "${{ github.ref_type }}" == "tag" ]]; then
             RAW_TAG="${GITHUB_REF_NAME#v}"
           else
-            RAW_TAG="${{ inputs.tag || '0.1.0' }}"
+            RAW_TAG="${{ inputs.tag || '0.1.1' }}"
           fi
           echo "owner=${OWNER_LC}" >> "$GITHUB_OUTPUT"
           echo "version=${RAW_TAG}" >> "$GITHUB_OUTPUT"

@@ -2,6 +2,8 @@ package com.waker.server.scheduler;
 
 import com.waker.common.trace.TraceContext;
 import com.waker.runtime.agent.DigitalEmployeeAgentFactory;
+import com.waker.runtime.cluster.ClusterLeaseCoordinator;
+import com.waker.runtime.cluster.LocalClusterLeaseCoordinator;
 import com.waker.runtime.llm.WakerLlmModelFactory;
 import com.waker.runtime.scheduler.TaskSchedulerService;
 import com.waker.runtime.signal.DailyBackgroundBudget;
@@ -240,30 +242,47 @@ public class ProactiveSchedulingConfiguration {
         ProactiveBackgroundPoller proactiveBackgroundPoller(
                 TaskSchedulerService taskSchedulerService,
                 SignalWatcher signalWatcher,
-                ObjectProvider<ProactiveImDispatcher> proactiveImDispatcherProvider) {
+                ObjectProvider<ProactiveImDispatcher> proactiveImDispatcherProvider,
+                ObjectProvider<ClusterLeaseCoordinator> leaseCoordinatorProvider,
+                ProactiveProperties properties) {
+            Duration leaseTtl = Duration.ofMillis(Math.max(properties.pollIntervalMs() * 2L, 15_000L));
             return new ProactiveBackgroundPoller(
-                    taskSchedulerService, signalWatcher, proactiveImDispatcherProvider.getIfAvailable());
+                    taskSchedulerService,
+                    signalWatcher,
+                    proactiveImDispatcherProvider.getIfAvailable(),
+                    leaseCoordinatorProvider.getIfAvailable(LocalClusterLeaseCoordinator::new),
+                    leaseTtl);
         }
     }
 
     /**
      * Background scheduler poller activated only when {@code waker.proactive.scheduler-enabled=true}.
+     * Coordinates via {@link ClusterLeaseCoordinator} so multi-replica HA deployments elect a single active poller.
      */
     static final class ProactiveBackgroundPoller {
 
         private static final Logger log = LoggerFactory.getLogger(ProactiveBackgroundPoller.class);
+        static final String LEASE_DUE_TASKS = "scheduler:due-tasks";
+        static final String LEASE_SIGNAL_WATCHER = "proactive:signal-watcher";
+        static final String LEASE_OUTBOX_DISPATCH = "proactive:outbox-dispatch";
 
         private final TaskSchedulerService taskSchedulerService;
         private final SignalWatcher signalWatcher;
         private final ProactiveImDispatcher proactiveImDispatcher;
+        private final ClusterLeaseCoordinator leaseCoordinator;
+        private final Duration leaseTtl;
 
         ProactiveBackgroundPoller(
                 TaskSchedulerService taskSchedulerService,
                 SignalWatcher signalWatcher,
-                ProactiveImDispatcher proactiveImDispatcher) {
+                ProactiveImDispatcher proactiveImDispatcher,
+                ClusterLeaseCoordinator leaseCoordinator,
+                Duration leaseTtl) {
             this.taskSchedulerService = taskSchedulerService;
             this.signalWatcher = signalWatcher;
             this.proactiveImDispatcher = proactiveImDispatcher;
+            this.leaseCoordinator = leaseCoordinator != null ? leaseCoordinator : new LocalClusterLeaseCoordinator();
+            this.leaseTtl = leaseTtl != null ? leaseTtl : Duration.ofSeconds(60);
         }
 
         @Scheduled(
@@ -273,21 +292,26 @@ public class ProactiveSchedulingConfiguration {
             try (TraceContext.Scope ignored =
                     TraceContext.newTrace("system-proactive").openScope()) {
                 try {
-                    taskSchedulerService.pollAndExecuteDueTasks(Instant.now());
+                    leaseCoordinator.runIfLeader(
+                            LEASE_DUE_TASKS,
+                            leaseTtl,
+                            () -> taskSchedulerService.pollAndExecuteDueTasks(Instant.now()));
                 } catch (Exception ex) {
                     log.error("Scheduled task polling error", ex);
                 }
                 try {
-                    signalWatcher.pollAllEnabled();
+                    leaseCoordinator.runIfLeader(LEASE_SIGNAL_WATCHER, leaseTtl, signalWatcher::pollAllEnabled);
                 } catch (Exception ex) {
                     log.error("Signal watcher polling error", ex);
                 }
                 try {
-                    if (proactiveImDispatcher != null) {
-                        proactiveImDispatcher.dispatchPendingOutbox(50);
-                    } else {
-                        taskSchedulerService.dispatchPendingOutbox(50);
-                    }
+                    leaseCoordinator.runIfLeader(LEASE_OUTBOX_DISPATCH, leaseTtl, () -> {
+                        if (proactiveImDispatcher != null) {
+                            proactiveImDispatcher.dispatchPendingOutbox(50);
+                        } else {
+                            taskSchedulerService.dispatchPendingOutbox(50);
+                        }
+                    });
                 } catch (Exception ex) {
                     log.error("Notification outbox dispatch error", ex);
                 }

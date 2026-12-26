@@ -120,6 +120,36 @@ public final class ChannelService implements AutoCloseable {
         return adapter != null && adapter.isRunning();
     }
 
+    public boolean hasAnyRunningAdapter() {
+        for (ChannelAdapter adapter : adapters.values()) {
+            if (adapter.isRunning()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Pauses all currently running adapters without deleting their cached runtime configs,
+     * used when a replica steps down from cluster single-active IM leadership.
+     */
+    public void pauseAllAdapters() {
+        lifecycleLock.lock();
+        try {
+            for (ChannelAdapter adapter : adapters.values()) {
+                if (adapter.isRunning()) {
+                    try {
+                        adapter.stop();
+                    } catch (Exception ex) {
+                        log.warn("Error pausing channel adapter provider={}", adapter.provider(), ex);
+                    }
+                }
+            }
+        } finally {
+            lifecycleLock.unlock();
+        }
+    }
+
     /**
      * Dispatches an outbound message directly to the matching adapter and returns its delivery receipt ID.
      */

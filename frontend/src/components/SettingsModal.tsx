@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
@@ -50,6 +50,7 @@ import type {
 import {
   LOCALE_STORAGE_KEY,
   NOTIFICATION_STORAGE_KEY,
+  WORKSPACE_MODE_STORAGE_KEY,
   buildMemoryExportFilename,
   computeMemorySummary,
   getDesktopNotificationPermission,
@@ -57,33 +58,23 @@ import {
   parseLocalePreference,
   parseMemoryBackupJson,
   parseThemePreference,
+  parseWorkspaceMode,
   readStoredLocalePreference,
   readStoredThemePreference,
   type LocalePreference,
+  type SettingsTabKey,
 } from '../utils/settingsHelpers';
-import { ImChannelsPanel } from './ImChannelsPanel';
-import { PersonalImAssistantPanel } from './PersonalImAssistantPanel';
 import { StatusBadge, formatTime } from './StatusBadge';
 import { useToast } from './ToastProvider';
 
-export const WORKSPACE_MODE_STORAGE_KEY = 'waker-workspace-mode';
+export { WORKSPACE_MODE_STORAGE_KEY, parseWorkspaceMode, type SettingsTabKey };
 
-export function parseWorkspaceMode(value: unknown): WorkspaceMode | null {
-  return value === 'console' || value === 'research' ? value : null;
-}
-
-export type SettingsTabKey =
-  | 'models'
-  | 'users'
-  | 'account'
-  | 'appearance'
-  | 'notification'
-  | 'channels'
-  | 'dws'
-  | 'memory'
-  | 'subagents'
-  | 'about'
-  | 'security';
+const ImChannelsPanel = lazy(() =>
+  import('./ImChannelsPanel').then((m) => ({ default: m.ImChannelsPanel })),
+);
+const PersonalImAssistantPanel = lazy(() =>
+  import('./PersonalImAssistantPanel').then((m) => ({ default: m.PersonalImAssistantPanel })),
+);
 
 function normalizeTabKey(tab: SettingsTabKey): Exclude<SettingsTabKey, 'security'> {
   return tab === 'security' ? 'account' : tab;
@@ -1504,14 +1495,32 @@ export function SettingsModal({
             )}
 
             {/* 6. IM 渠道（统一多平台：钉钉 / 飞书 / 微信） */}
-            {activeTab === 'channels' && <ImChannelsPanel isAdmin={isAdmin} />}
+            {activeTab === 'channels' && (
+              <Suspense
+                fallback={
+                  <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                    正在加载 IM 渠道管理面板...
+                  </div>
+                }
+              >
+                <ImChannelsPanel isAdmin={isAdmin} />
+              </Suspense>
+            )}
 
             {/* 7. 统一个人 IM 助手（个人钉钉 DWS + 个人飞书 Lark） */}
             {activeTab === 'dws' && (
-              <PersonalImAssistantPanel
-                employees={employees}
-                onOpenChannels={() => setTab('channels')}
-              />
+              <Suspense
+                fallback={
+                  <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                    正在加载个人 IM 助手面板...
+                  </div>
+                }
+              >
+                <PersonalImAssistantPanel
+                  employees={employees}
+                  onOpenChannels={() => setTab('channels')}
+                />
+              </Suspense>
             )}
 
             {activeTab === 'memory' && (
@@ -1907,7 +1916,7 @@ export function SettingsModal({
                       </div>
                     </div>
                     <span className="font-mono-num rounded-full border border-[var(--brand)]/30 bg-[var(--brand-soft)] px-3 py-1 text-[11px] font-semibold text-[var(--brand)]">
-                      v0.1.0-SNAPSHOT · Java 21
+                      v0.1.1 · Java 21
                     </span>
                   </div>
                   <div className="grid grid-cols-1 gap-2.5 pt-2 sm:grid-cols-3">

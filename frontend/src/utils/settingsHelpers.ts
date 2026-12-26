@@ -2,13 +2,32 @@ import type {
   MemoryExportItem,
   MemoryImportPayload,
   ThemePreference,
+  WorkspaceMode,
 } from '../types/waker';
 
 export const THEME_STORAGE_KEY = 'waker-theme';
 export const LOCALE_STORAGE_KEY = 'waker-locale';
 export const NOTIFICATION_STORAGE_KEY = 'waker-notification-enabled';
+export const WORKSPACE_MODE_STORAGE_KEY = 'waker-workspace-mode';
 
 export type LocalePreference = 'zh-CN' | 'en-US';
+
+export type SettingsTabKey =
+  | 'models'
+  | 'users'
+  | 'account'
+  | 'appearance'
+  | 'notification'
+  | 'channels'
+  | 'dws'
+  | 'memory'
+  | 'subagents'
+  | 'about'
+  | 'security';
+
+export function parseWorkspaceMode(value: unknown): WorkspaceMode | null {
+  return value === 'console' || value === 'research' ? value : null;
+}
 
 export const MAX_MEMORY_IMPORT_ITEMS = 500;
 export const MAX_MEMORY_FACT_LENGTH = 2000;

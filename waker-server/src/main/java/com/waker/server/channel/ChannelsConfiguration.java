@@ -2,6 +2,8 @@ package com.waker.server.channel;
 
 import com.waker.common.trace.TraceContext;
 import com.waker.runtime.agent.DigitalEmployeeAgentFactory;
+import com.waker.runtime.cluster.ClusterLeaseCoordinator;
+import com.waker.runtime.cluster.LocalClusterLeaseCoordinator;
 import com.waker.runtime.employee.DigitalEmployeeRegistry;
 import com.waker.runtime.hitl.HitlExecutionService;
 import com.waker.server.auth.AuthProperties;
@@ -41,6 +43,7 @@ import com.waker.storage.signal.ProactiveDigestRepository;
 import com.waker.storage.thread.ThreadMetaRepository;
 import io.agentscope.core.state.AgentStateStore;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.Set;
 import org.slf4j.Logger;
@@ -51,6 +54,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 
@@ -280,7 +284,11 @@ public class ChannelsConfiguration {
             ChannelConnectCodeRepository connectCodeRepository,
             ChannelRuntimeConfigRepository runtimeConfigRepository,
             ObjectProvider<ProactiveImDispatcher> proactiveImDispatcherProvider,
-            ObjectProvider<ProactiveDigestRepository> proactiveDigestRepositoryProvider) {
+            ObjectProvider<ProactiveDigestRepository> proactiveDigestRepositoryProvider,
+            ObjectProvider<ClusterLeaseCoordinator> leaseCoordinatorProvider,
+            Environment environment) {
+        boolean singleActive =
+                environment.getProperty("waker.channels.cluster-single-active", Boolean.class, Boolean.FALSE);
         return new ChannelGatewayService(
                 properties,
                 channelService,
@@ -289,7 +297,9 @@ public class ChannelsConfiguration {
                 connectCodeRepository,
                 runtimeConfigRepository,
                 proactiveImDispatcherProvider.getIfAvailable(),
-                proactiveDigestRepositoryProvider.getIfAvailable());
+                proactiveDigestRepositoryProvider.getIfAvailable(),
+                leaseCoordinatorProvider.getIfAvailable(),
+                singleActive);
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -297,27 +307,103 @@ public class ChannelsConfiguration {
     static class ProactiveImDispatchPollingConfiguration {
 
         @Bean
-        ProactiveImDispatchPoller proactiveImDispatchPoller(ProactiveImDispatcher dispatcher) {
-            return new ProactiveImDispatchPoller(dispatcher);
+        ProactiveImDispatchPoller proactiveImDispatchPoller(
+                ProactiveImDispatcher dispatcher,
+                ObjectProvider<ClusterLeaseCoordinator> leaseCoordinatorProvider,
+                ChannelsProperties properties) {
+            Duration leaseTtl = Duration.ofMillis(Math.max(properties.pollIntervalMs() * 2L, 15_000L));
+            return new ProactiveImDispatchPoller(
+                    dispatcher, leaseCoordinatorProvider.getIfAvailable(LocalClusterLeaseCoordinator::new), leaseTtl);
         }
     }
 
     static final class ProactiveImDispatchPoller {
 
         private static final Logger log = LoggerFactory.getLogger(ProactiveImDispatchPoller.class);
-        private final ProactiveImDispatcher dispatcher;
+        private static final String LEASE_OUTBOX_DISPATCH = "proactive:outbox-dispatch";
 
-        ProactiveImDispatchPoller(ProactiveImDispatcher dispatcher) {
+        private final ProactiveImDispatcher dispatcher;
+        private final ClusterLeaseCoordinator leaseCoordinator;
+        private final Duration leaseTtl;
+
+        ProactiveImDispatchPoller(
+                ProactiveImDispatcher dispatcher, ClusterLeaseCoordinator leaseCoordinator, Duration leaseTtl) {
             this.dispatcher = dispatcher;
+            this.leaseCoordinator = leaseCoordinator != null ? leaseCoordinator : new LocalClusterLeaseCoordinator();
+            this.leaseTtl = leaseTtl != null ? leaseTtl : Duration.ofSeconds(60);
         }
 
         @Scheduled(fixedDelayString = "${waker.channels.poll-interval-ms:30000}")
         void poll() {
             try (TraceContext.Scope ignored =
                     TraceContext.newTrace("system-im-dispatch").openScope()) {
-                dispatcher.dispatchPendingOutbox(50);
+                leaseCoordinator.runIfLeader(
+                        LEASE_OUTBOX_DISPATCH, leaseTtl, () -> dispatcher.dispatchPendingOutbox(50));
             } catch (Exception ex) {
                 log.error("Proactive IM outbox dispatch poller error", ex);
+            }
+        }
+    }
+
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnProperty(prefix = "waker.channels", name = "cluster-single-active", havingValue = "true")
+    static class ChannelSingleActiveLeaderConfiguration {
+
+        @Bean
+        ChannelSingleActiveCoordinator channelSingleActiveCoordinator(
+                ChannelGatewayService gatewayService,
+                ChannelService channelService,
+                ObjectProvider<ClusterLeaseCoordinator> leaseCoordinatorProvider,
+                ChannelsProperties properties) {
+            Duration leaseTtl = Duration.ofMillis(Math.max(properties.pollIntervalMs() * 2L, 20_000L));
+            return new ChannelSingleActiveCoordinator(
+                    gatewayService,
+                    channelService,
+                    leaseCoordinatorProvider.getIfAvailable(LocalClusterLeaseCoordinator::new),
+                    leaseTtl);
+        }
+    }
+
+    /**
+     * Optional multi-replica single-active coordinator for stateful IM stream channels
+     * (DingTalk Stream, Feishu WebSocket, WeChat iLink). Ensures only the elected leader replica
+     * holds live stream connections and automatically fails over when the leader lease expires.
+     */
+    static final class ChannelSingleActiveCoordinator {
+
+        private static final Logger log = LoggerFactory.getLogger(ChannelSingleActiveCoordinator.class);
+        static final String LEASE_STREAM_LEADER = "channels:stream-leader";
+
+        private final ChannelGatewayService gatewayService;
+        private final ChannelService channelService;
+        private final ClusterLeaseCoordinator leaseCoordinator;
+        private final Duration leaseTtl;
+        private volatile boolean currentlyLeader;
+
+        ChannelSingleActiveCoordinator(
+                ChannelGatewayService gatewayService,
+                ChannelService channelService,
+                ClusterLeaseCoordinator leaseCoordinator,
+                Duration leaseTtl) {
+            this.gatewayService = gatewayService;
+            this.channelService = channelService;
+            this.leaseCoordinator = leaseCoordinator != null ? leaseCoordinator : new LocalClusterLeaseCoordinator();
+            this.leaseTtl = leaseTtl != null ? leaseTtl : Duration.ofSeconds(60);
+        }
+
+        @Scheduled(initialDelayString = "1000", fixedDelayString = "${waker.channels.leader-heartbeat-ms:10000}")
+        void reconcileLeadership() {
+            boolean elected = leaseCoordinator.tryAcquireOrRenewLease(LEASE_STREAM_LEADER, leaseTtl);
+            if (elected) {
+                if (!currentlyLeader || !channelService.hasAnyRunningAdapter()) {
+                    currentlyLeader = true;
+                    log.info("Acquired IM stream leader lease on node={}", leaseCoordinator.nodeId());
+                    gatewayService.startConfiguredChannels();
+                }
+            } else if (currentlyLeader || channelService.hasAnyRunningAdapter()) {
+                currentlyLeader = false;
+                log.info("Stepping down from IM stream leadership on node={}", leaseCoordinator.nodeId());
+                channelService.pauseAllAdapters();
             }
         }
     }

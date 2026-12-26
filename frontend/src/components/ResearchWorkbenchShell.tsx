@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -32,17 +32,31 @@ import {
   X,
 } from 'lucide-react';
 import { wakerApi } from '../api/client';
-import { CapabilitiesMemoryPage } from '../pages/CapabilitiesMemoryPage';
 import type { ChatLaunchDraft } from '../pages/ChatWorkspacePage';
-import { ProactiveSignalsPage } from '../pages/ProactiveSignalsPage';
 import { ResearchChatView } from '../pages/ResearchChatView';
-import { TokenUsagePage } from '../pages/TokenUsagePage';
-import { WorkspacePage } from '../pages/WorkspacePage';
-import { ArtifactInspectorPane } from './ArtifactInspectorPane';
 import { PlatformIcon } from './PlatformIcon';
 import { ResearchCommandPalette } from './ResearchCommandPalette';
-import { ScheduledTasksPanel } from './ScheduledTasksPanel';
 import { useToast } from './ToastProvider';
+import type { SettingsTabKey } from '../utils/settingsHelpers';
+
+const ArtifactInspectorPane = lazy(() =>
+  import('./ArtifactInspectorPane').then((m) => ({ default: m.ArtifactInspectorPane })),
+);
+const ScheduledTasksPanel = lazy(() =>
+  import('./ScheduledTasksPanel').then((m) => ({ default: m.ScheduledTasksPanel })),
+);
+const CapabilitiesMemoryPage = lazy(() =>
+  import('../pages/CapabilitiesMemoryPage').then((m) => ({ default: m.CapabilitiesMemoryPage })),
+);
+const ProactiveSignalsPage = lazy(() =>
+  import('../pages/ProactiveSignalsPage').then((m) => ({ default: m.ProactiveSignalsPage })),
+);
+const TokenUsagePage = lazy(() =>
+  import('../pages/TokenUsagePage').then((m) => ({ default: m.TokenUsagePage })),
+);
+const WorkspacePage = lazy(() =>
+  import('../pages/WorkspacePage').then((m) => ({ default: m.WorkspacePage })),
+);
 import {
   defaultReasoningEffortForMode,
   loadLocalResearchPrefs,
@@ -67,7 +81,6 @@ import type {
   LocalThreadItem,
   ResearchSubViewKey,
 } from '../types/waker';
-import type { SettingsTabKey } from './SettingsModal';
 
 interface ResearchWorkbenchShellProps {
   userScope?: string | null;
@@ -1181,106 +1194,119 @@ export function ResearchWorkbenchShell({
               artifactCount={threadArtifacts.length}
             />
           )}
-          {subView === 'projects' && (
-            <WorkspacePage
-              activeThreadId={activeThreadId}
-              activeThreadTitle={activeThread?.title}
-              onOpenChatSession={({ sessionId, projectId }) => {
-                setSubView('chat');
-                onLaunchChat({ sessionId, projectId });
-              }}
-            />
-          )}
-          {subView === 'usage' && (
-            <TokenUsagePage
-              onOpenThread={({ threadId, employeeId }) => {
-                setSubView('chat');
-                onLaunchChat({ sessionId: threadId, employeeId });
-              }}
-            />
-          )}
-          {subView === 'schedules' && (
-            <div className="mx-auto max-w-7xl space-y-4 p-6">
-              <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
-                <button
-                  type="button"
-                  onClick={() => setScheduleMode('tasks')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium ${
-                    scheduleMode === 'tasks'
-                      ? 'bg-[var(--brand)] text-white'
-                      : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <Clock className="h-3.5 w-3.5" />
-                  定时任务调度
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setScheduleMode('signals')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium ${
-                    scheduleMode === 'signals'
-                      ? 'bg-[var(--brand)] text-white'
-                      : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  主动信号与简报
-                </button>
-              </div>
-              {scheduleMode === 'tasks' ? (
-                <ScheduledTasksPanel
-                  defaultThreadId={activeThreadId}
-                  onOpenThread={(threadId) => {
+          {subView !== 'chat' && (
+            <Suspense
+              fallback={
+                <div className="flex h-full min-h-[240px] items-center justify-center text-xs text-[var(--text-muted)]">
+                  正在加载研究子视图...
+                </div>
+              }
+            >
+              {subView === 'projects' && (
+                <WorkspacePage
+                  activeThreadId={activeThreadId}
+                  activeThreadTitle={activeThread?.title}
+                  onOpenChatSession={({ sessionId, projectId }) => {
                     setSubView('chat');
-                    onLaunchChat({ sessionId: threadId });
-                  }}
-                />
-              ) : (
-                <ProactiveSignalsPage
-                  onOpenThread={(threadId) => {
-                    setSubView('chat');
-                    onLaunchChat({ sessionId: threadId });
-                  }}
-                  onWakeDigestSession={({ sessionId, employeeId, title, summaryMarkdown }) => {
-                    setSubView('chat');
-                    onLaunchChat({
-                      sessionId,
-                      employeeId,
-                      initialBriefing: `### ${title}\n\n${summaryMarkdown}`,
-                      prompt: '请基于上面这条主动感知简报，继续深入排查并给出具体的处理建议。',
-                    });
+                    onLaunchChat({ sessionId, projectId });
                   }}
                 />
               )}
-            </div>
-          )}
-          {subView === 'memory' && (
-            <CapabilitiesMemoryPage mode="memory" defaultProjectId={activeThread?.projectId} />
-          )}
-          {subView === 'capabilities' && (
-            <CapabilitiesMemoryPage
-              mode="capabilities"
-              defaultProjectId={activeThread?.projectId}
-            />
+              {subView === 'usage' && (
+                <TokenUsagePage
+                  onOpenThread={({ threadId, employeeId }) => {
+                    setSubView('chat');
+                    onLaunchChat({ sessionId: threadId, employeeId });
+                  }}
+                />
+              )}
+              {subView === 'schedules' && (
+                <div className="mx-auto max-w-7xl space-y-4 p-6">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
+                    <button
+                      type="button"
+                      onClick={() => setScheduleMode('tasks')}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium ${
+                        scheduleMode === 'tasks'
+                          ? 'bg-[var(--brand)] text-white'
+                          : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      <Clock className="h-3.5 w-3.5" />
+                      定时任务调度
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setScheduleMode('signals')}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-medium ${
+                        scheduleMode === 'signals'
+                          ? 'bg-[var(--brand)] text-white'
+                          : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      主动信号与简报
+                    </button>
+                  </div>
+                  {scheduleMode === 'tasks' ? (
+                    <ScheduledTasksPanel
+                      defaultThreadId={activeThreadId}
+                      onOpenThread={(threadId) => {
+                        setSubView('chat');
+                        onLaunchChat({ sessionId: threadId });
+                      }}
+                    />
+                  ) : (
+                    <ProactiveSignalsPage
+                      onOpenThread={(threadId) => {
+                        setSubView('chat');
+                        onLaunchChat({ sessionId: threadId });
+                      }}
+                      onWakeDigestSession={({ sessionId, employeeId, title, summaryMarkdown }) => {
+                        setSubView('chat');
+                        onLaunchChat({
+                          sessionId,
+                          employeeId,
+                          initialBriefing: `### ${title}\n\n${summaryMarkdown}`,
+                          prompt:
+                            '请基于上面这条主动感知简报，继续深入排查并给出具体的处理建议。',
+                        });
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+              {subView === 'memory' && (
+                <CapabilitiesMemoryPage mode="memory" defaultProjectId={activeThread?.projectId} />
+              )}
+              {subView === 'capabilities' && (
+                <CapabilitiesMemoryPage
+                  mode="capabilities"
+                  defaultProjectId={activeThread?.projectId}
+                />
+              )}
+            </Suspense>
           )}
         </main>
       </div>
 
       {/* 右栏：可折叠/可切换宽度的 Artifact 预览与编辑工作台 */}
       {artifactOpen && (
-        <ArtifactInspectorPane
-          threadId={canQueryProtected ? activeThreadId : ''}
-          artifacts={threadArtifacts}
-          projects={projects}
-          currentProjectId={activeThread?.projectId}
-          isFetching={fetchingArtifacts}
-          widthMode={artifactWidthMode}
-          onToggleWidthMode={() =>
-            setArtifactWidthMode((m) => (m === 'normal' ? 'wide' : 'normal'))
-          }
-          onRefresh={() => void refetchArtifacts()}
-          onClose={() => setArtifactOpen(false)}
-        />
+        <Suspense fallback={null}>
+          <ArtifactInspectorPane
+            threadId={canQueryProtected ? activeThreadId : ''}
+            artifacts={threadArtifacts}
+            projects={projects}
+            currentProjectId={activeThread?.projectId}
+            isFetching={fetchingArtifacts}
+            widthMode={artifactWidthMode}
+            onToggleWidthMode={() =>
+              setArtifactWidthMode((m) => (m === 'normal' ? 'wide' : 'normal'))
+            }
+            onRefresh={() => void refetchArtifacts()}
+            onClose={() => setArtifactOpen(false)}
+          />
+        </Suspense>
       )}
 
       {/* 全局搜索与命令面板 (⌘K / Ctrl+K) */}

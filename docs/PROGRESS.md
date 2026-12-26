@@ -66,8 +66,13 @@
   - **前端多账号会话缓存隔离与 `Thread not found` 自愈修复**：
     - `threadSync.ts` 按当前登录 `userId`（`waker_java_chat_threads_v2:<userScope>`）隔离本地会话缓存，未鉴权态（`null`）禁止读写全局缓存；合并 `/api/threads` 远端列表时仅按当前账号本人拥有的 `thread_id` 白名单从旧版 `v1` 缓存无损恢复本地消息时间线，杜绝同一浏览器切换账号后跨用户会话与项目 ID 混串；
     - `App.tsx`、`ResearchWorkbenchShell.tsx`、`ResearchChatView.tsx` 与 `ChatWorkspacePage.tsx` 接入 `userScope` 状态树隔离、未鉴权后台查询守卫、无效 `projectId` 过滤，以及检测到 `Thread not found` 时自动剔除失效线程并无缝切换至新会话自动重试发送；`llmErrorFormatting.ts` 补齐 `Thread not found` 中文诊断提示，同步扩充 Vitest 单元测试（99/99 全绿）。
-- **下一步目标**：**完成线上/测试环境实测复核与发布 Tag/镜像、README 能力口径收口。**
-- **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 BUILD SUCCESS，Spotless 与全部单测/集成测试全绿，`waker-server` 69/69）+ 前端 `tsc` & Vitest（17/17 套件，99/99）& `vite build` 全绿 + `check_sanitization.sh` 全绿
+  - **`v0.1.1` 全栈优化与高可用底座升级（开源门面收口 + 前端分包瘦身 92% + 分布式协调 + CI 真容器 E2E）**：
+    - **P0 开源门面与 `v0.1.1` 升级**：全模块与前端版本统一升至 `0.1.1`；中英文 `README.md` / `README_EN.md` 与 `docs/ARCHITECTURE.md` 全面补齐飞书长连接（Feishu Stream）、个人飞书助手（`lark-cli`）、个人钉钉群情监控与私聊转发、22 个内置 Skills（含 `feishu-cli`）与 Flyway `V001`~`V010` 演进口径，修复英文快速开始 `./mvnw` 流程并新增免编译 30 秒极速启动编排 `deploy/docker-compose.ghcr.yml`。
+    - **P1 前端按需懒加载与大组件拆解**：抽离 `ResearchMessageFolds.tsx`、`PersonalImUnifiedLogsSection.tsx` 与 `publicShareHelpers.ts`，在 `App.tsx`、`ResearchWorkbenchShell.tsx`、`ResearchChatView.tsx`、`SettingsModal.tsx` 全面落地 `React.lazy` + `Suspense` 动态分包及 `vite.config.ts` Vendor 切分，首屏主业务入口包由 `965.08 kB` 降至 `75.14 kB`（gzip `21.11 kB`，消除 500 kB 大包告警），Vitest 扩充至 18 套件 101 项单测全绿。
+    - **P1 沙箱安全预检与 CI 全栈真容器 E2E 冒烟**：`scripts/check_env.sh` 与 `SECURITY.md` 新增沙箱运行模式（`local` vs `docker` + `network_mode=none`）及独立渠道加密密钥生产安全检查；`.github/workflows/ci.yml` 新增穿过 Nginx `:8080` + 真实 PostgreSQL 16 + 真实 Redis 7 的管理员初始化、项目持久化与 AG-UI SSE 流式对话全链路 E2E 冒烟校验。
+    - **P2 高可用多副本分布式协调与存储 SPI 底座**：新增虚拟线程安全 `ClusterLeaseCoordinator`（本地 `LocalClusterLeaseCoordinator` 与 Redis Lua 原子 `RedisClusterLeaseCoordinator`），接入后台定时调度、`SignalWatcher`、Outbox 投递及可选 IM 长连接单活主备切换（`waker.channels.cluster-single-active`）；升级 `LoginThrottle` 支持 Redis 跨实例共享防爆破锁定计数；新增 `WorkspaceStorageBackend` 与默认 `LocalWorkspaceStorageBackend` 可插拔对象存储 SPI，并补齐 `ClusterLeaseCoordinatorTest` 与 `ClusterAuthAndStorageSpiTest`。
+- **下一步目标**：**基于 `v0.1.1` 持续收集社区反馈并按需演进 S3/MinIO 对象存储适配器。**
+- **最近一次构建**：`./mvnw -B spotless:apply spotless:check test`（7/7 模块 `0.1.1` BUILD SUCCESS，87 个 Java 测试类全绿）+ 前端 `tsc` & Vitest（18/18 套件，101/101）& `vite build`（零大包告警，主包 75.14 kB）全绿 + `check_sanitization.sh` 全绿
 
 ## Step 进度表
 

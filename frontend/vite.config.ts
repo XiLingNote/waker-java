@@ -29,10 +29,36 @@ export default defineConfig(({ mode }) => {
       sourcemap: false,
       rollupOptions: {
         output: {
-          manualChunks: {
-            react: ['react', 'react-dom'],
-            query: ['@tanstack/react-query'],
-            markdown: ['react-markdown', 'remark-gfm'],
+          manualChunks(id) {
+            if (!id.includes('node_modules')) {
+              return undefined;
+            }
+            if (
+              id.includes('/react/') ||
+              id.includes('/react-dom/') ||
+              id.includes('/scheduler/')
+            ) {
+              return 'vendor-react';
+            }
+            if (id.includes('/@tanstack/')) {
+              return 'vendor-query';
+            }
+            if (id.includes('/lucide-react/')) {
+              return 'vendor-icons';
+            }
+            if (
+              id.includes('/react-markdown/') ||
+              id.includes('/remark-') ||
+              id.includes('/rehype-') ||
+              id.includes('/micromark') ||
+              id.includes('/mdast-') ||
+              id.includes('/unist-') ||
+              id.includes('/unified/') ||
+              id.includes('/vfile')
+            ) {
+              return 'vendor-markdown';
+            }
+            return undefined;
           },
         },
       },

@@ -14,8 +14,8 @@
 ```mermaid
 flowchart TB
     subgraph L1["L1: 交互与触发层 (Entry & Triggers)"]
-        Web["React/Next.js 前端 (AG-UI 客户端)"]
-        IM["钉钉 / 微信 Stream (双向消息 + /connect 绑定)"]
+        Web["React 19 双工作台前端 (AG-UI / Research)"]
+        IM["钉钉 / 飞书 / 微信 Stream & 个人 DWS / Lark"]
         Watcher["SignalWatcher (RSS / Git / 网页Diff / Webhook)"]
         Cron["Scheduler (周期巡检与日报)"]
     end
@@ -28,8 +28,8 @@ flowchart TB
     end
 
     subgraph L3["L3: Agent 运行时核心 (AgentScope Runtime)"]
-        Harness["HarnessAgent (Skills / 自动压缩 / Subagent)"]
-        StateStore["AgentStateStore (Redis 跨进程唤醒)"]
+        Harness["HarnessAgent (Skills / 自动压缩 / Subagent / HITL / DAG)"]
+        StateStore["AgentStateStore & ClusterLeaseCoordinator (Redis)"]
     end
 
     subgraph L4["L4: 能力与执行平面 (Tools & Infra)"]
@@ -72,11 +72,11 @@ waker-server
 ```
 
 1. **`waker-common`**：统一异常（`WakerException`）、`TraceContext` MDC 透传、路径安全校验、前后台优先级并发限流器（`PriorityLlmLimiter`）。
-2. **`waker-storage`**：PostgreSQL + Flyway DDL（`projects`、`project_documents`、`signal_sources`、`signal_events`、`proactive_digests`、`channel_thread_bindings`）。
-3. **`waker-knowledge`**：5 层可插拔知识库（Scope 校验、来源截断脱敏、RAGFlow / LightRAG）与 `ProjectMemory`。
-4. **`waker-sandbox`**：ARM64 容器隔离执行器（命令超时强杀、输出截断防 OOM）。
-5. **`waker-runtime`**：`agentscope-java` 核心集成（`HarnessAgent` 工厂、`AgentStateStore`、LiteLLM 兼容拦截、Tools/MCP 注册）。
-6. **`waker-server`**：Spring Boot 启动类、AG-UI 端点、业务 REST Controller、钉钉/微信 Stream 渠道、主动感知调度引擎。
+2. **`waker-storage`**：PostgreSQL 16 + Flyway DDL（`V001`~`V010`）与 JDBC/InMemory 双模式仓库，`ChannelSecretCrypto` AES-256-GCM 凭据加密。
+3. **`waker-knowledge`**：5 层可插拔知识库（Scope 校验、来源截断脱敏、RAGFlow / LightRAG）与 `DeerMemService` 半衰期长期记忆。
+4. **`waker-sandbox`**：隔离进程与 ARM64 容器执行器（命令超时强杀、输出截断防 OOM、用户 Profile 环境隔离）。
+5. **`waker-runtime`**：`agentscope-java` 核心集成（`HarnessAgent` 工厂、`AgentStateStore`、Redis 分布式租约协调器 `ClusterLeaseCoordinator`、HITL 门禁、多员工防自审 DAG、LiteLLM 兼容拦截、Tools/MCP/Skills 注册）。
+6. **`waker-server`**：Spring Boot 3.5 启动类、AG-UI 端点、全量业务 REST Controller、跨实例防爆破 `LoginThrottle`、可插拔存储 `WorkspaceStorageBackend` SPI、钉钉/飞书/微信 Stream 渠道及个人 DWS/Lark 助手、主动感知调度引擎。
 
 ---
 

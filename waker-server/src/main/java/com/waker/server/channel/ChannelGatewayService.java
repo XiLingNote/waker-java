@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.waker.common.error.ErrorCode;
 import com.waker.common.error.WakerException;
 import com.waker.common.json.JsonUtils;
+import com.waker.runtime.cluster.ClusterLeaseCoordinator;
 import com.waker.server.channel.core.ChannelCapabilities;
 import com.waker.server.channel.core.ChannelService;
 import com.waker.server.channel.policy.ProactiveImDispatcher;
@@ -18,6 +19,7 @@ import com.waker.storage.signal.ProactiveDigestRecord;
 import com.waker.storage.signal.ProactiveDigestRepository;
 import jakarta.annotation.PostConstruct;
 import java.security.SecureRandom;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -50,6 +52,8 @@ public final class ChannelGatewayService {
     private final ChannelRuntimeConfigRepository runtimeConfigRepository;
     private final ProactiveImDispatcher proactiveImDispatcher;
     private final ProactiveDigestRepository proactiveDigestRepository;
+    private final ClusterLeaseCoordinator leaseCoordinator;
+    private final boolean clusterSingleActive;
 
     public ChannelGatewayService(
             ChannelsProperties properties,
@@ -60,6 +64,30 @@ public final class ChannelGatewayService {
             ChannelRuntimeConfigRepository runtimeConfigRepository,
             ProactiveImDispatcher proactiveImDispatcher,
             ProactiveDigestRepository proactiveDigestRepository) {
+        this(
+                properties,
+                channelService,
+                wechatQrLoginManager,
+                connectionRepository,
+                connectCodeRepository,
+                runtimeConfigRepository,
+                proactiveImDispatcher,
+                proactiveDigestRepository,
+                null,
+                false);
+    }
+
+    public ChannelGatewayService(
+            ChannelsProperties properties,
+            ChannelService channelService,
+            WechatQrLoginManager wechatQrLoginManager,
+            ChannelConnectionRepository connectionRepository,
+            ChannelConnectCodeRepository connectCodeRepository,
+            ChannelRuntimeConfigRepository runtimeConfigRepository,
+            ProactiveImDispatcher proactiveImDispatcher,
+            ProactiveDigestRepository proactiveDigestRepository,
+            ClusterLeaseCoordinator leaseCoordinator,
+            boolean clusterSingleActive) {
         this.properties = properties == null ? ChannelsProperties.defaults() : properties;
         this.channelService = Objects.requireNonNull(channelService, "channelService must not be null");
         this.wechatQrLoginManager =
@@ -72,10 +100,26 @@ public final class ChannelGatewayService {
                 Objects.requireNonNull(runtimeConfigRepository, "runtimeConfigRepository must not be null");
         this.proactiveImDispatcher = proactiveImDispatcher;
         this.proactiveDigestRepository = proactiveDigestRepository;
+        this.leaseCoordinator = leaseCoordinator;
+        this.clusterSingleActive = clusterSingleActive;
     }
 
     @PostConstruct
     public void bootstrapConfiguredChannels() {
+        if (!properties.isEnabled()) {
+            return;
+        }
+        if (clusterSingleActive && leaseCoordinator != null) {
+            Duration leaseTtl = Duration.ofMillis(Math.max(properties.pollIntervalMs() * 2L, 20_000L));
+            if (!leaseCoordinator.tryAcquireOrRenewLease("channels:stream-leader", leaseTtl)) {
+                log.info("Skipping IM stream bootstrap on standby replica node={}", leaseCoordinator.nodeId());
+                return;
+            }
+        }
+        startConfiguredChannels();
+    }
+
+    public void startConfiguredChannels() {
         if (!properties.isEnabled()) {
             return;
         }

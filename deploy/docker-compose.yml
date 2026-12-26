@@ -61,7 +61,7 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-    image: waker-java-server:${WAKER_IMAGE_TAG:-0.1.0}
+    image: waker-java-server:${WAKER_IMAGE_TAG:-0.1.1}
     container_name: waker-server
     restart: unless-stopped
     mem_limit: 2g
@@ -117,7 +117,7 @@ services:
     build:
       context: ..
       dockerfile: frontend/Dockerfile
-    image: waker-java-frontend:${WAKER_IMAGE_TAG:-0.1.0}
+    image: waker-java-frontend:${WAKER_IMAGE_TAG:-0.1.1}
     container_name: waker-frontend
     restart: unless-stopped
     mem_limit: 256m

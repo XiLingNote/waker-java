@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowLeftRight,
@@ -23,35 +23,68 @@ import {
 } from 'lucide-react';
 import { wakerApi } from './api/client';
 import { AuthModal } from './components/AuthModal';
-import { ResearchWorkbenchShell } from './components/ResearchWorkbenchShell';
-import {
-  SettingsModal,
-  WORKSPACE_MODE_STORAGE_KEY,
-  parseWorkspaceMode,
-  type SettingsTabKey,
-} from './components/SettingsModal';
 import { useToast } from './components/ToastProvider';
-import { ApprovalsPage } from './pages/ApprovalsPage';
-import { CapabilitiesMemoryPage } from './pages/CapabilitiesMemoryPage';
-import { ChatWorkspacePage, type ChatLaunchDraft } from './pages/ChatWorkspacePage';
+import type { ChatLaunchDraft } from './pages/ChatWorkspacePage';
 import { DashboardPage } from './pages/DashboardPage';
-import { EmployeesPage } from './pages/EmployeesPage';
-import { ProactiveSignalsPage } from './pages/ProactiveSignalsPage';
-import { PublicSharePage, extractPublicShareToken } from './pages/PublicSharePage';
-import { TeamsPage } from './pages/TeamsPage';
-import { TokenUsagePage } from './pages/TokenUsagePage';
-import { WorkspacePage } from './pages/WorkspacePage';
 import type { NavViewKey, ThemePreference, WorkspaceMode } from './types/waker';
+import { extractPublicShareToken } from './utils/publicShareHelpers';
 import {
   LOCALE_STORAGE_KEY,
   THEME_STORAGE_KEY,
+  WORKSPACE_MODE_STORAGE_KEY,
   parseLocalePreference,
   parseThemePreference,
+  parseWorkspaceMode,
   readStoredLocalePreference,
   readStoredThemePreference,
   resolveEffectiveDark,
   type LocalePreference,
+  type SettingsTabKey,
 } from './utils/settingsHelpers';
+
+const ResearchWorkbenchShell = lazy(() =>
+  import('./components/ResearchWorkbenchShell').then((m) => ({
+    default: m.ResearchWorkbenchShell,
+  })),
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
+const PublicSharePage = lazy(() =>
+  import('./pages/PublicSharePage').then((m) => ({ default: m.PublicSharePage })),
+);
+const ChatWorkspacePage = lazy(() =>
+  import('./pages/ChatWorkspacePage').then((m) => ({ default: m.ChatWorkspacePage })),
+);
+const WorkspacePage = lazy(() =>
+  import('./pages/WorkspacePage').then((m) => ({ default: m.WorkspacePage })),
+);
+const EmployeesPage = lazy(() =>
+  import('./pages/EmployeesPage').then((m) => ({ default: m.EmployeesPage })),
+);
+const ProactiveSignalsPage = lazy(() =>
+  import('./pages/ProactiveSignalsPage').then((m) => ({ default: m.ProactiveSignalsPage })),
+);
+const ApprovalsPage = lazy(() =>
+  import('./pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })),
+);
+const TeamsPage = lazy(() =>
+  import('./pages/TeamsPage').then((m) => ({ default: m.TeamsPage })),
+);
+const CapabilitiesMemoryPage = lazy(() =>
+  import('./pages/CapabilitiesMemoryPage').then((m) => ({ default: m.CapabilitiesMemoryPage })),
+);
+const TokenUsagePage = lazy(() =>
+  import('./pages/TokenUsagePage').then((m) => ({ default: m.TokenUsagePage })),
+);
+
+function ViewLoadingFallback({ label = '正在加载工作台视图...' }: { label?: string }) {
+  return (
+    <div className="flex h-full min-h-[240px] w-full items-center justify-center text-xs text-[var(--text-muted)]">
+      {label}
+    </div>
+  );
+}
 
 interface NavItem {
   key: NavViewKey;
@@ -391,44 +424,52 @@ export function App() {
 
   if (publicShareToken) {
     return (
-      <PublicSharePage
-        shareToken={publicShareToken}
-        dark={dark}
-        onToggleDark={() => setThemePreference(dark ? 'light' : 'dark')}
-        onBackHome={handleExitPublicShare}
-      />
+      <Suspense fallback={<ViewLoadingFallback label="正在加载分享快照..." />}>
+        <PublicSharePage
+          shareToken={publicShareToken}
+          dark={dark}
+          onToggleDark={() => setThemePreference(dark ? 'light' : 'dark')}
+          onBackHome={handleExitPublicShare}
+        />
+      </Suspense>
     );
   }
 
   if (workspaceMode === 'research') {
     return (
       <>
-        <ResearchWorkbenchShell
-          key={threadStorageScope ?? 'unauth'}
-          userScope={threadStorageScope}
-          dark={dark}
-          onToggleDark={handleToggleDark}
-          authEnabled={authEnabled}
-          isAuthenticated={isAuthenticated}
-          health={health}
-          chatDraft={chatDraft}
-          onLaunchChat={launchChat}
-          onSwitchToConsole={() => handleWorkspaceModeChange('console')}
-          onOpenSettings={openSettings}
-          onLogout={() => void handleLogout()}
-        />
-        <SettingsModal
-          open={settingsOpen}
-          initialTab={settingsTab}
-          workspaceMode={workspaceMode}
-          onWorkspaceModeChange={handleWorkspaceModeChange}
-          themePreference={themePreference}
-          onThemePreferenceChange={handleThemePreferenceChange}
-          localePreference={localePreference}
-          onLocalePreferenceChange={handleLocalePreferenceChange}
-          onNavigateToEmployees={handleNavigateToEmployees}
-          onClose={() => setSettingsOpen(false)}
-        />
+        <Suspense fallback={<ViewLoadingFallback label="正在启动深度研究工作台..." />}>
+          <ResearchWorkbenchShell
+            key={threadStorageScope ?? 'unauth'}
+            userScope={threadStorageScope}
+            dark={dark}
+            onToggleDark={handleToggleDark}
+            authEnabled={authEnabled}
+            isAuthenticated={isAuthenticated}
+            health={health}
+            chatDraft={chatDraft}
+            onLaunchChat={launchChat}
+            onSwitchToConsole={() => handleWorkspaceModeChange('console')}
+            onOpenSettings={openSettings}
+            onLogout={() => void handleLogout()}
+          />
+        </Suspense>
+        {settingsOpen && (
+          <Suspense fallback={null}>
+            <SettingsModal
+              open={settingsOpen}
+              initialTab={settingsTab}
+              workspaceMode={workspaceMode}
+              onWorkspaceModeChange={handleWorkspaceModeChange}
+              themePreference={themePreference}
+              onThemePreferenceChange={handleThemePreferenceChange}
+              localePreference={localePreference}
+              onLocalePreferenceChange={handleLocalePreferenceChange}
+              onNavigateToEmployees={handleNavigateToEmployees}
+              onClose={() => setSettingsOpen(false)}
+            />
+          </Suspense>
+        )}
         <AuthModal
           open={authEnabled && (authRequired || meFailed || Boolean(setupStatus?.needs_setup))}
           setupStatus={setupStatus}
@@ -646,76 +687,82 @@ export function App() {
         </header>
 
         <main className="min-h-0 flex-1 overflow-y-auto">
-          {view === 'dashboard' && (
-            <DashboardPage
-              onNavigate={setView}
-              onOpenSettings={openSettings}
-              onLaunchChat={launchChat}
-            />
-          )}
-          {view === 'chat' && (
-            <ChatWorkspacePage
-              key={threadStorageScope ?? 'unauth'}
-              launchDraft={chatDraft}
-              userScope={threadStorageScope}
-              isAuthenticated={isAuthenticated}
-            />
-          )}
-          {view === 'workspace' && (
-            <WorkspacePage
-              onOpenChatSession={({ sessionId, projectId }) =>
-                launchChat({ sessionId, projectId })
-              }
-            />
-          )}
-          {view === 'employees' && (
-            <EmployeesPage
-              onChatWithEmployee={(employeeId) => launchChat({ employeeId })}
-            />
-          )}
-          {view === 'signals' && (
-            <ProactiveSignalsPage
-              onWakeDigestSession={({ sessionId, employeeId, title, summaryMarkdown }) =>
-                launchChat({
-                  sessionId,
-                  employeeId,
-                  initialBriefing: `### ${title}\n\n${summaryMarkdown}`,
-                  prompt: '请基于上面这条主动感知简报，继续深入排查并给出具体的处理建议。',
-                })
-              }
-            />
-          )}
-          {view === 'approvals' && (
-            <ApprovalsPage
-              onOpenSession={({ sessionId, employeeId }) =>
-                launchChat({ sessionId, employeeId })
-              }
-            />
-          )}
-          {view === 'teams' && <TeamsPage />}
-          {view === 'capabilities' && <CapabilitiesMemoryPage />}
-          {view === 'usage' && (
-            <TokenUsagePage
-              onOpenThread={({ threadId, employeeId }) =>
-                launchChat({ sessionId: threadId, employeeId })
-              }
-            />
-          )}
+          <Suspense fallback={<ViewLoadingFallback />}>
+            {view === 'dashboard' && (
+              <DashboardPage
+                onNavigate={setView}
+                onOpenSettings={openSettings}
+                onLaunchChat={launchChat}
+              />
+            )}
+            {view === 'chat' && (
+              <ChatWorkspacePage
+                key={threadStorageScope ?? 'unauth'}
+                launchDraft={chatDraft}
+                userScope={threadStorageScope}
+                isAuthenticated={isAuthenticated}
+              />
+            )}
+            {view === 'workspace' && (
+              <WorkspacePage
+                onOpenChatSession={({ sessionId, projectId }) =>
+                  launchChat({ sessionId, projectId })
+                }
+              />
+            )}
+            {view === 'employees' && (
+              <EmployeesPage
+                onChatWithEmployee={(employeeId) => launchChat({ employeeId })}
+              />
+            )}
+            {view === 'signals' && (
+              <ProactiveSignalsPage
+                onWakeDigestSession={({ sessionId, employeeId, title, summaryMarkdown }) =>
+                  launchChat({
+                    sessionId,
+                    employeeId,
+                    initialBriefing: `### ${title}\n\n${summaryMarkdown}`,
+                    prompt: '请基于上面这条主动感知简报，继续深入排查并给出具体的处理建议。',
+                  })
+                }
+              />
+            )}
+            {view === 'approvals' && (
+              <ApprovalsPage
+                onOpenSession={({ sessionId, employeeId }) =>
+                  launchChat({ sessionId, employeeId })
+                }
+              />
+            )}
+            {view === 'teams' && <TeamsPage />}
+            {view === 'capabilities' && <CapabilitiesMemoryPage />}
+            {view === 'usage' && (
+              <TokenUsagePage
+                onOpenThread={({ threadId, employeeId }) =>
+                  launchChat({ sessionId: threadId, employeeId })
+                }
+              />
+            )}
+          </Suspense>
         </main>
       </div>
 
-      <SettingsModal
-        open={settingsOpen}
-        initialTab={settingsTab}
-        workspaceMode={workspaceMode}
-        onWorkspaceModeChange={handleWorkspaceModeChange}
-        themePreference={themePreference}
-        onThemePreferenceChange={handleThemePreferenceChange}
-        localePreference={localePreference}
-        onLocalePreferenceChange={handleLocalePreferenceChange}
-        onNavigateToEmployees={handleNavigateToEmployees}
-        onClose={() => setSettingsOpen(false)}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            open={settingsOpen}
+            initialTab={settingsTab}
+            workspaceMode={workspaceMode}
+            onWorkspaceModeChange={handleWorkspaceModeChange}
+            themePreference={themePreference}
+            onThemePreferenceChange={handleThemePreferenceChange}
+            localePreference={localePreference}
+            onLocalePreferenceChange={handleLocalePreferenceChange}
+            onNavigateToEmployees={handleNavigateToEmployees}
+            onClose={() => setSettingsOpen(false)}
+          />
+        </Suspense>
+      )}
 
       <AuthModal
         open={authEnabled && (authRequired || meFailed || Boolean(setupStatus?.needs_setup))}
